@@ -10,7 +10,7 @@ import type { Id } from "../../model/types";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/format";
 import type { Quantity } from "../../units/units";
-import { Dialog, NumberField } from "../Dialog";
+import { useWindowItem, Dialog, NumberField } from "../Dialog";
 import { ListPicker } from "./DefineDialogs";
 
 const close = () => useStore.getState().openDialog(null);
@@ -25,7 +25,7 @@ export function SpringPropsDialog({ kind }: { kind: SpringKind }) {
   const U = useUnits();
   const list = (kind === "line" ? model.line_spring_props : model.area_spring_props) ?? [];
   const ids = list.map((p) => p.id);
-  const item = useStore((s) => s.dialogItem);
+  const item = useWindowItem();
   const [selected, setSelected] = useState<Id | null>(item && ids.includes(item) ? item : (ids[0] ?? null));
   const current = list.find((p) => p.id === selected);
   const blank = () => Object.fromEntries(SPRING_KEYS[kind].map((k) => [k, U.show(0, quantity(kind, k))])) as Record<string, string>;

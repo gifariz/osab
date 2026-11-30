@@ -62,7 +62,18 @@ describe("language files", () => {
 
   it("no other program is named in the UI text (OSAB describes features in its own words)", () => {
     const names = /\b(ETABS|SAFE|SAP2000|CSI|OpenSees|Midas|AutoCAD)\b/;
-    const named = [...Object.entries(en), ...Object.entries(id)].filter(([, v]) => names.test(v)).map(([k]) => k);
-    expect(named).toEqual([]);
+    // The one exception (the converter): File > Import and Export name the file types they read and
+    // write; exactly these keys with exactly these texts (the trademark note is in NOTICE, not in the app).
+    const allowed = [
+      "en file.e2k: ETABS text model (.e2k)",
+      "en file.f2k: SAFE text model (.f2k)",
+      "id file.e2k: Model teks ETABS (.e2k)",
+      "id file.f2k: Model teks SAFE (.f2k)",
+    ];
+    const named = [
+      ...Object.entries(en).map(([k, v]) => `en ${k}: ${v}`),
+      ...Object.entries(id).map(([k, v]) => `id ${k}: ${v}`),
+    ].filter((line) => names.test(line.slice(line.indexOf(": ") + 2)));
+    expect(named).toEqual(allowed);
   });
 });

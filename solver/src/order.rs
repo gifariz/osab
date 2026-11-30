@@ -551,6 +551,247 @@ fn merge(a: &[usize], b: &[usize]) -> Vec<usize> {
     out
 }
 
+/// The fill-reducing order of the analysis. The results differ only by rounding; the choice depends on
+/// the model alone (its joints, their positions and connections), never on the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    MinimumDegree,
+    NestedDissection,
+    /// Both, and the one whose factorization takes fewer operations.
+    Smaller,
+}
+
+static METHOD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// Chooses the order for the analyses that follow ([`Method::Smaller`] unless set).
+pub fn set_method(m: Method) {
+    let k = match m {
+        Method::MinimumDegree => 0,
+        Method::NestedDissection => 1,
+        Method::Smaller => 2,
+    };
+    METHOD.store(k, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn method() -> Method {
+    match METHOD.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Method::MinimumDegree,
+        1 => Method::NestedDissection,
+        _ => Method::Smaller,
+    }
+}
+
+/// Pieces of at most this many vertices are ordered by minimum degree.
+const LEAF: usize = 256;
+
+/// A nested dissection order (George 1973; George and Liu, *Computer Solution of Large Sparse Positive
+/// Definite Systems*, 1981, ch. 8) from the vertices' positions `xyz`: a piece of the graph is cut by a
+/// plane across X, Y or Z; the vertices on one side of the cut that have neighbours on the other (the
+/// separator) are ordered last, and each side is ordered the same way, down to pieces of [`LEAF`]
+/// vertices, ordered by [`minimum_degree`]. Of all cuts between two distinct coordinates that leave each
+/// side at least a quarter of the piece's equations, the one with the fewest separator equations is taken
+/// (closest to the middle when equal), found for every cut of an axis in one sweep. Vertices of very high
+/// degree go last, as in [`minimum_degree`].
+pub fn nested_dissection(adj: &[Vec<usize>], weight: &[usize], xyz: &[[f64; 3]]) -> Vec<usize> {
+    let n = adj.len();
+    let dense_degree = 16.max((10.0 * (n as f64).sqrt()) as usize);
+    let dense: Vec<bool> = adj.iter().map(|l| l.len() > dense_degree).collect();
+    let mut nd = Dissection {
+        adj,
+        weight,
+        xyz,
+        inside: vec![false; n],
+        group: vec![0; n],
+        local: vec![NONE; n],
+        out: Vec::with_capacity(n),
+    };
+    let all: Vec<usize> = (0..n).filter(|&v| !dense[v]).collect();
+    nd.dissect(all);
+    nd.out.extend((0..n).filter(|&v| dense[v]));
+    nd.out
+}
+
+struct Dissection<'a> {
+    adj: &'a [Vec<usize>],
+    weight: &'a [usize],
+    xyz: &'a [[f64; 3]],
+    /// Scratch: in the piece being cut; the group of equal coordinates; the index in a leaf.
+    inside: Vec<bool>,
+    group: Vec<usize>,
+    local: Vec<usize>,
+    out: Vec<usize>,
+}
+
+/// A cut of a piece: the axis, the first group on the far side, the separator's side (`true`: the
+/// near side's vertices with far neighbours) and its equations, and how far from the middle it is.
+#[derive(Clone, Copy)]
+struct Cut {
+    axis: usize,
+    at: usize,
+    near: bool,
+    separator: usize,
+    off_middle: usize,
+}
+
+impl Dissection<'_> {
+    fn dissect(&mut self, piece: Vec<usize>) {
+        if piece.len() <= LEAF {
+            return self.leaf(&piece);
+        }
+        for &v in &piece {
+            self.inside[v] = true;
+        }
+        let mut best: Option<Cut> = None;
+        for axis in 0..3 {
+            if let Some(cut) = self.best_cut(&piece, axis) {
+                let better = best
+                    .is_none_or(|b| (cut.separator, cut.off_middle) < (b.separator, b.off_middle));
+                if better {
+                    best = Some(cut);
+                }
+            }
+        }
+        let Some(cut) = best else {
+            for &v in &piece {
+                self.inside[v] = false;
+            }
+            return self.leaf(&piece);
+        };
+        // The groups of the chosen axis again (the last axis tried overwrote them).
+        self.groups(&piece, cut.axis);
+        let far = |g: usize| g >= cut.at;
+        let (mut near_side, mut far_side, mut separator) = (Vec::new(), Vec::new(), Vec::new());
+        for &v in &piece {
+            let on_far = far(self.group[v]);
+            let crosses = self.adj[v]
+                .iter()
+                .any(|&u| self.inside[u] && far(self.group[u]) != on_far);
+            if crosses && on_far != cut.near {
+                separator.push(v);
+            } else if on_far {
+                far_side.push(v);
+            } else {
+                near_side.push(v);
+            }
+        }
+        for &v in &piece {
+            self.inside[v] = false;
+        }
+        drop(piece);
+        self.dissect(near_side);
+        self.dissect(far_side);
+        self.out.extend(separator);
+    }
+
+    /// Numbers the groups of equal coordinates along `axis` of the vertices of `piece` (ascending);
+    /// returns the number of groups and the vertices sorted.
+    fn groups(&mut self, piece: &[usize], axis: usize) -> usize {
+        let mut sorted = piece.to_vec();
+        sorted.sort_unstable_by(|&a, &b| self.xyz[a][axis].total_cmp(&self.xyz[b][axis]));
+        let lo = self.xyz[sorted[0]][axis];
+        let hi = self.xyz[*sorted.last().expect("a vertex")][axis];
+        let tol = 1e-9 * (hi - lo).abs().max(1.0);
+        let mut g = 0;
+        let mut prev = lo;
+        for &v in &sorted {
+            let x = self.xyz[v][axis];
+            if x - prev > tol {
+                g += 1;
+            }
+            prev = x;
+            self.group[v] = g;
+        }
+        g + 1
+    }
+
+    /// The best cut across `axis`, if the piece has two distinct coordinates there.
+    fn best_cut(&mut self, piece: &[usize], axis: usize) -> Option<Cut> {
+        let groups = self.groups(piece, axis);
+        if groups < 2 {
+            return None;
+        }
+        // A cut `at` g puts groups < g on the near side. Vertex v of group a counts in the near-side
+        // separator of the cuts a < g <= (its farthest neighbour's group), and in the far-side separator
+        // of the cuts (its nearest neighbour's group) < g <= a.
+        let mut near = vec![0i64; groups + 1];
+        let mut far = vec![0i64; groups + 1];
+        let mut in_group = vec![0usize; groups];
+        for &v in piece {
+            let a = self.group[v];
+            let w = self.weight[v];
+            in_group[a] += w;
+            let (mut lo, mut hi) = (a, a);
+            for &u in &self.adj[v] {
+                if self.inside[u] {
+                    lo = lo.min(self.group[u]);
+                    hi = hi.max(self.group[u]);
+                }
+            }
+            if hi > a {
+                near[a + 1] += w as i64;
+                near[hi + 1] -= w as i64;
+            }
+            if lo < a {
+                far[lo + 1] += w as i64;
+                far[a + 1] -= w as i64;
+            }
+        }
+        let total: usize = in_group.iter().sum();
+        let (mut sep_near, mut sep_far, mut before) = (0i64, 0i64, 0usize);
+        let mut best: Option<Cut> = None;
+        let mut fallback: Option<Cut> = None;
+        for g in 1..groups {
+            sep_near += near[g];
+            sep_far += far[g];
+            before += in_group[g - 1];
+            let (separator, side) = if sep_near <= sep_far {
+                (sep_near as usize, true)
+            } else {
+                (sep_far as usize, false)
+            };
+            let cut = Cut {
+                axis,
+                at: g,
+                near: side,
+                separator,
+                off_middle: (2 * before).abs_diff(total),
+            };
+            if 4 * before >= total && 4 * (total - before) >= total {
+                if best
+                    .is_none_or(|b| (cut.separator, cut.off_middle) < (b.separator, b.off_middle))
+                {
+                    best = Some(cut);
+                }
+            } else if fallback.is_none_or(|b| cut.off_middle < b.off_middle) {
+                fallback = Some(cut);
+            }
+        }
+        best.or(fallback)
+    }
+
+    /// Orders a small piece by minimum degree on the graph inside it.
+    fn leaf(&mut self, piece: &[usize]) {
+        for (k, &v) in piece.iter().enumerate() {
+            self.local[v] = k;
+        }
+        let adj: Vec<Vec<usize>> = piece
+            .iter()
+            .map(|&v| {
+                self.adj[v]
+                    .iter()
+                    .filter_map(|&u| (self.local[u] != NONE).then_some(self.local[u]))
+                    .collect()
+            })
+            .collect();
+        let weight: Vec<usize> = piece.iter().map(|&v| self.weight[v]).collect();
+        let order = minimum_degree(&adj, &weight);
+        for &v in piece {
+            self.local[v] = NONE;
+        }
+        self.out.extend(order.into_iter().map(|k| piece[k]));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +847,69 @@ mod tests {
             }
         }
         set.into_iter().map(|s| s.into_iter().collect()).collect()
+    }
+
+    /// A box of `nx` x `ny` x `nz` vertices joined like 8-node bricks (each to its 26 neighbours), and
+    /// their positions.
+    fn bricks(nx: usize, ny: usize, nz: usize) -> (Vec<Vec<usize>>, Vec<[f64; 3]>) {
+        let id = |i: usize, j: usize, k: usize| (i * ny + j) * nz + k;
+        let mut adj = vec![Vec::new(); nx * ny * nz];
+        let mut xyz = vec![[0.0; 3]; nx * ny * nz];
+        for i in 0..nx {
+            for j in 0..ny {
+                for k in 0..nz {
+                    xyz[id(i, j, k)] = [i as f64, j as f64, k as f64];
+                    for d in 0..27 {
+                        let (a, b, c) = (
+                            i as i64 + d / 9 - 1,
+                            j as i64 + (d / 3) % 3 - 1,
+                            k as i64 + d % 3 - 1,
+                        );
+                        if d != 13
+                            && (0..nx as i64).contains(&a)
+                            && (0..ny as i64).contains(&b)
+                            && (0..nz as i64).contains(&c)
+                        {
+                            adj[id(i, j, k)].push(id(a as usize, b as usize, c as usize));
+                        }
+                    }
+                }
+            }
+        }
+        (adj, xyz)
+    }
+
+    #[test]
+    fn nested_dissection_is_a_permutation_with_less_work_than_minimum_degree_on_a_solid() {
+        let (adj, xyz) = bricks(24, 24, 24);
+        let one = vec![1; adj.len()];
+        let order = nested_dissection(&adj, &one, &xyz);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..adj.len()).collect::<Vec<_>>());
+        let nd = Symbolic::new(&adj, &one, &order, Relax::NONE).cost(&one);
+        let md = Symbolic::new(&adj, &one, &minimum_degree(&adj, &one), Relax::NONE).cost(&one);
+        eprintln!("bricks: nested dissection {nd:?}, minimum degree {md:?}");
+        assert!(
+            nd.1 < md.1,
+            "nested dissection {nd:?}, minimum degree {md:?}"
+        );
+        // A flat grid with every vertex at the same height, and a joint joined to all (goes last).
+        let mut adj = grid(60, 50);
+        let n = adj.len();
+        for (v, list) in adj.iter_mut().enumerate() {
+            list.push(n);
+            let _ = v;
+        }
+        adj.push((0..n).collect());
+        let xyz: Vec<[f64; 3]> = (0..=n)
+            .map(|v| [(v / 50) as f64, (v % 50) as f64, 0.0])
+            .collect();
+        let order = nested_dissection(&adj, &vec![6; n + 1], &xyz);
+        assert_eq!(order.last(), Some(&n));
+        let mut sorted = order;
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..=n).collect::<Vec<_>>());
     }
 
     #[test]

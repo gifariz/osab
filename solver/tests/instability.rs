@@ -185,3 +185,55 @@ fn stop_option_refuses_an_unstable_model() {
     let saved = serde_json::to_string(&portal(false, json!({"on_instability": "stop"}))).unwrap();
     assert!(saved.contains("\"on_instability\":\"stop\""));
 }
+
+/// A wall piece held by nothing (two elements above each other, as a wall standing on a floor it is
+/// not connected to) beside a frame: its six rigid-body motions, and only they, are without stiffness.
+/// The round-off left in the piece's last joint is far above the usual limit in its rotations (their
+/// own stiffness is small); it must not pass for a tiny stiffness and be reported as an ill-conditioned
+/// joint instead.
+#[test]
+fn a_floating_wall_piece_has_six_directions_without_stiffness() {
+    for (width, height, shear) in [(1.28, 6.25, 0.01), (1.48, 6.25, 0.01), (0.98, 3.0, 1.0)] {
+        let m = model(
+            json!([{"id": "1"}, {"id": "2", "z": 4}, {"id": "3", "x": 6, "z": 4}, {"id": "4", "x": 6},
+                   {"id": "w1", "x": 20.3, "y": 70.3, "z": -6.75},
+                   {"id": "w2", "x": 20.3 + width, "y": 70.3, "z": -6.75},
+                   {"id": "w3", "x": 20.3 + width, "y": 70.3, "z": -6.75 + height / 2.0},
+                   {"id": "w4", "x": 20.3, "y": 70.3, "z": -6.75 + height / 2.0},
+                   {"id": "w5", "x": 20.3 + width, "y": 70.3, "z": -6.75 + height},
+                   {"id": "w6", "x": 20.3, "y": 70.3, "z": -6.75 + height}]),
+            json!([
+                frame("C1", "1", "2"),
+                frame("G", "2", "3"),
+                frame("C2", "4", "3")
+            ]),
+            json!([{"node": "1", "fix": "fixed"}, {"node": "4", "fix": "fixed"}]),
+            json!([{"node": "2", "fx": 20}]),
+            json!({
+                "area_sections": [{"id": "W", "type": "shell-thin", "material": "S", "thickness": 0.2,
+                                   "modifiers": {"f12": shear}}],
+                "areas": [{"id": "A1", "nodes": ["w1", "w2", "w3", "w4"], "section": "W"},
+                          {"id": "A2", "nodes": ["w4", "w3", "w5", "w6"], "section": "W"}],
+            }),
+        );
+        let r = analyze(&m).unwrap();
+        assert_eq!(
+            r.instabilities.len(),
+            6,
+            "{width} x {height}: {:?}",
+            r.instabilities
+        );
+        assert!(
+            r.instabilities
+                .iter()
+                .all(|i| i.node.to_string().starts_with('w')),
+            "{:?}",
+            r.instabilities
+        );
+        assert!(
+            !r.notes.iter().any(|n| n.contains("Ill-conditioned")),
+            "{width} x {height}: {:?}",
+            r.notes
+        );
+    }
+}

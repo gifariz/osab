@@ -8,6 +8,36 @@ use crate::sparse::Pattern;
 
 pub const NDF: usize = 6;
 
+/// What an equation order is made from (see [`DofMap::placed`]).
+#[derive(PartialEq)]
+struct OrderInputs {
+    n_nodes: usize,
+    no_equation: Vec<bool>,
+    connections: Vec<[usize; 2]>,
+    xyz: Option<Vec<[u64; 3]>>,
+}
+
+thread_local! {
+    /// While a [`ReuseOrders`] guard lives on this thread: the last order made, kept for an analysis with
+    /// exactly the same inputs (a cracked case's analyses differ only in the stiffness values).
+    static REUSE: std::cell::RefCell<Option<Option<(OrderInputs, DofMap)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps equation orders for reuse on this thread until dropped (see [`DofMap::placed_reused`]).
+pub struct ReuseOrders(());
+
+pub fn reuse_orders() -> ReuseOrders {
+    REUSE.with(|r| *r.borrow_mut() = Some(None));
+    ReuseOrders(())
+}
+
+impl Drop for ReuseOrders {
+    fn drop(&mut self) {
+        REUSE.with(|r| *r.borrow_mut() = None);
+    }
+}
+
+#[derive(Clone)]
 pub struct DofMap {
     /// Equation number of DOF `node * 6 + d`, or `None` when restrained.
     pub eq: Vec<Option<usize>>,
@@ -20,6 +50,51 @@ impl DofMap {
     /// `no_equation[node * 6 + d]` (restrained, or carried by another joint); `connections` = pairs of
     /// joints that share an element.
     pub fn new(n_nodes: usize, no_equation: &[bool], connections: &[[usize; 2]]) -> Self {
+        Self::placed(n_nodes, no_equation, connections, None)
+    }
+
+    /// [`DofMap::new`] with the joints' positions, which the nested dissection order needs
+    /// ([`crate::order::set_method`]; without positions, minimum degree).
+    /// [`DofMap::placed`], or the order made last with exactly the same inputs while a [`reuse_orders`] guard
+    /// lives on this thread (the same order either way).
+    pub fn placed_reused(
+        n_nodes: usize,
+        no_equation: &[bool],
+        connections: &[[usize; 2]],
+        xyz: Option<&[[f64; 3]]>,
+    ) -> Self {
+        let active = REUSE.with(|r| r.borrow().is_some());
+        if !active {
+            return Self::placed(n_nodes, no_equation, connections, xyz);
+        }
+        let inputs = OrderInputs {
+            n_nodes,
+            no_equation: no_equation.to_vec(),
+            connections: connections.to_vec(),
+            xyz: xyz.map(|p| p.iter().map(|q| q.map(f64::to_bits)).collect()),
+        };
+        let kept = REUSE.with(|r| match &*r.borrow() {
+            Some(Some((k, map))) if *k == inputs => Some(map.clone()),
+            _ => None,
+        });
+        if let Some(map) = kept {
+            return map;
+        }
+        let map = Self::placed(n_nodes, no_equation, connections, xyz);
+        REUSE.with(|r| {
+            if let Some(slot) = r.borrow_mut().as_mut() {
+                *slot = Some((inputs, map.clone()));
+            }
+        });
+        map
+    }
+
+    pub fn placed(
+        n_nodes: usize,
+        no_equation: &[bool],
+        connections: &[[usize; 2]],
+        xyz: Option<&[[f64; 3]]>,
+    ) -> Self {
         // The graph of the joints with equations, each weighted by its number of equations.
         let free = |n: usize| (0..NDF).filter(move |&d| !no_equation[n * NDF + d]);
         let mut vertex = vec![None; n_nodes];
@@ -46,7 +121,8 @@ impl DofMap {
             list.sort_unstable();
             list.dedup();
         }
-        let pattern = Arc::new(Pattern::new(&adj, &weight));
+        let at: Option<Vec<[f64; 3]>> = xyz.map(|xyz| nodes.iter().map(|&n| xyz[n]).collect());
+        let pattern = Arc::new(Pattern::chosen(&adj, &weight, at.as_deref()));
         let mut eq = vec![None; n_nodes * NDF];
         for (v, &n) in nodes.iter().enumerate() {
             for (i, d) in free(n).enumerate() {

@@ -1,17 +1,17 @@
 [workspace]
-members = ["solver", "mesh", "cli", "web", "gui/src-tauri"]
+members = ["solver", "mesh", "convert", "cli", "web", "gui/src-tauri"]
 # The desktop app needs extra system libraries on Linux; plain `cargo test` covers the other crates.
-default-members = ["solver", "mesh", "cli", "web"]
+default-members = ["solver", "mesh", "convert", "cli", "web"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 
 [profile.release]

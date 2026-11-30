@@ -4,15 +4,16 @@
 // summary's geometry, and a mode's shape the same way when a view shows the mode; the browser keeps them
 // in the solver worker. Only a few cases and shapes stay loaded.
 
-import { DOFS, FORCES, SHELL_COMPONENTS, type CaseResult, type ElementResult, type Id, type ModeShape, type Results, type ShellResult, type Station, type Vec3 } from "../model/types";
+import { DOFS, FORCES, RESULT_KINDS, SHELL_COMPONENTS, type CaseResult, type ElementResult, type Id, type ModeShape, type ResultKind, type Results, type ShellResult, type Station, type Vec3 } from "../model/types";
 
 /** A case of the summary as it comes from the solver side: no values yet. */
-export type CaseHead = Pick<CaseResult, "id" | "combination" | "step" | "spectrum" | "equilibrium" | "base_reaction" | "story_drifts" | "story_forces" | "pier_forces" | "spandrel_forces"> & {
-  has_shells?: boolean;
-};
+export type CaseHead = Pick<CaseResult, "id" | "combination" | "step" | "spectrum" | "equilibrium" | "base_reaction" | "lateral_loads" | "wind_response" | "has_shells" | "has_frames" | "has_links">;
 
-/** The head of a case: everything but its values (joint drifts are values: one per joint at a level; story,
- * pier and spandrel forces are few and come with the head). */
+/**
+ * The head of a case: everything but its values (story, pier and spandrel results are values of their kinds). The
+ * automatic lateral loads are few (a row per pattern, story and diaphragm) and come with the head, as does the wind
+ * response (a row per pattern and story).
+ */
 export function headOf(c: CaseResult): CaseHead {
   return {
     id: c.id,
@@ -21,28 +22,75 @@ export function headOf(c: CaseResult): CaseHead {
     ...(c.spectrum ? { spectrum: c.spectrum } : {}),
     ...(c.equilibrium ? { equilibrium: c.equilibrium } : {}),
     ...(c.base_reaction ? { base_reaction: c.base_reaction } : {}),
-    ...(c.story_drifts?.length ? { story_drifts: c.story_drifts } : {}),
-    ...(c.story_forces?.length ? { story_forces: c.story_forces } : {}),
-    ...(c.pier_forces?.length ? { pier_forces: c.pier_forces } : {}),
-    ...(c.spandrel_forces?.length ? { spandrel_forces: c.spandrel_forces } : {}),
+    ...(c.lateral_loads?.length ? { lateral_loads: c.lateral_loads } : {}),
+    ...(c.wind_response?.length ? { wind_response: c.wind_response } : {}),
     ...(c.shells?.length || c.has_shells ? { has_shells: true } : {}),
+    ...(c.frames.length || c.has_frames ? { has_frames: true } : {}),
+    ...(c.links?.length || c.has_links ? { has_links: true } : {}),
   };
 }
 
 /** The results without the cases' values (as the solver side sends them; the desktop app adds the geometry). */
 export type ResultsSummary = Omit<Results, "cases"> & { cases: CaseHead[]; geometry?: Geometry };
 
-/** The summary of full results (the browser worker sends this). */
+/** The summary of full results (the browser worker sends this), with the run's flags of the tables. */
 export function summarize(r: Results): ResultsSummary {
   return {
     ...r,
+    ...(r.cases.some((c) => c.story_drifts?.length || c.story_forces?.length || c.diaphragm_cm?.length) ? { has_stories: true } : {}),
+    ...(r.cases.some((c) => c.pier_forces?.length) ? { has_piers: true } : {}),
+    ...(r.cases.some((c) => c.spandrel_forces?.length) ? { has_spandrels: true } : {}),
     cases: r.cases.map(headOf),
   };
 }
 
 /** A case whose values are not here yet: empty tables until it is loaded. */
 export function pendingCase(h: CaseHead): CaseResult {
-  return { ...h, displacements: [], reactions: [], frames: [], links: [], shells: [], pending: true };
+  return { ...headOf({ ...h, displacements: [], reactions: [], frames: [] }), displacements: [], reactions: [], frames: [], links: [], shells: [], pending: true, kinds: [] };
+}
+
+/** The fields of each kind. */
+export const KIND_FIELDS: Record<ResultKind, readonly (keyof CaseResult)[]> = {
+  primary: ["displacements", "reactions", "cracked", "cracked_beams"],
+  frames: ["frames", "links"],
+  shells: ["shells"],
+  stories: ["story_forces", "story_drifts", "joint_drifts", "diaphragm_cm", "diaphragm_accelerations"],
+  piers: ["pier_forces", "spandrel_forces"],
+};
+
+/** A kind of a whole case (the browser keeps whole cases). */
+export function casePart(c: CaseResult, kind: ResultKind): Partial<CaseResult> {
+  const out: Partial<CaseResult> = {};
+  for (const f of KIND_FIELDS[kind]) if (c[f] !== undefined) (out as Record<string, unknown>)[f] = c[f];
+  return out;
+}
+
+/** Whether a case's values of `kind` are here. */
+export const hasKind = (c: CaseResult, kind: ResultKind) => !c.pending && (!c.kinds || c.kinds.includes(kind));
+
+/** The case with a kind's values in place. */
+export function withKind(c: CaseResult, kind: ResultKind, part: Partial<CaseResult>): CaseResult {
+  const { pending: _, ...rest } = c;
+  const kinds = [...new Set([...(c.kinds ?? []), kind])];
+  return { ...rest, ...part, kinds };
+}
+
+/** The kinds a case of these results has anything of (a kind it has nothing of is not asked for). */
+export function kindsOfCase(r: Results, c: CaseResult): ResultKind[] {
+  return RESULT_KINDS.filter((k) => {
+    switch (k) {
+      case "primary":
+        return true;
+      case "frames":
+        return c.has_frames !== false || c.has_links === true;
+      case "shells":
+        return !!c.has_shells;
+      case "stories":
+        return !!r.has_stories;
+      case "piers":
+        return !!(r.has_piers || r.has_spandrels);
+    }
+  });
 }
 
 /** Results from a summary: every case pending, and every mode shape the summary leaves out. */
@@ -173,37 +221,53 @@ const STATION_KEYS = ["x", "P", "V2", "V3", "T", "M2", "M3", "ux", "uy", "uz"] a
 const StationValues = rowsOf(STATION_KEYS);
 
 /**
- * A case from the bytes the desktop app sends: `OWB1` and the numbers in the geometry's order, or `OWJ1`
- * and the case as JSON (a case whose objects differ from the geometry). The same objects as from JSON.
+ * A kind of a case from the bytes the desktop app sends (`result_kind`): `OWK1`, the kind's number, a JSON part
+ * (padded to 8 bytes) and the floats in the geometry's order, read in place; or `OWJ1` and the kind's fields as JSON.
  */
-export function decodeCase(buf: ArrayBuffer, head: CaseHead, g: Geometry | undefined): CaseResult {
+export function decodeKind(buf: ArrayBuffer, kind: ResultKind, g: Geometry | undefined): Partial<CaseResult> {
   const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 4));
-  if (magic === "OWJ1") return JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8))) as CaseResult;
-  if (magic !== "OWB1" || !g) throw new Error(`unknown case data (${magic})`);
-  // Rows read the numbers where they are (above); `k` walks them in the geometry's order.
-  const v = new Float64Array(buf, 8);
+  if (magic === "OWJ1") return JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8))) as Partial<CaseResult>;
+  if (magic !== "OWK1" || !g) throw new Error(`unknown case data (${magic})`);
+  const n = Number(new DataView(buf).getBigUint64(8, true));
+  const text = new TextDecoder().decode(new Uint8Array(buf, 16, n)).trim();
+  const table = (text ? JSON.parse(text) : {}) as Partial<CaseResult>;
+  const v = new Float64Array(buf, 16 + n);
   let k = 0;
-  const take = (n: number) => {
+  const take = (count: number) => {
     const o = k;
-    k += n;
+    k += count;
     return o;
   };
-  const displacements = g.displacements.map((node) => new DispValues(node, v, take(DOFS.length)));
-  const reactions = g.reactions.map((node) => new ForceValues(node, v, take(FORCES.length)));
-  const elements = (list: ElementGeometry[]): ElementResult[] =>
-    list.map((e) => {
-      const n = v[k++];
-      const stations: Station[] = [];
-      for (let s = 0; s < n; s++) stations.push(new StationValues(v, take(STATION_KEYS.length)) as unknown as Station);
-      return { ...e, stations };
-    });
-  const frames = elements(g.frames);
-  const links = elements(g.links);
-  const shells: ShellResult[] = g.shells.map((s) => {
-    const { corners, ...rest } = s;
-    return { ...rest, corners: corners.map((node) => new CornerValues(node, v, take(SHELL_COMPONENTS.length))) };
-  });
-  const joint_drifts = (g.joint_drifts ?? []).map((d) => ({ ...d, drift: [v[k++], v[k++]] as [number, number] }));
-  const { has_shells: _, ...h } = head;
-  return { ...h, displacements, reactions, frames, links, ...(shells.length ? { shells } : {}), ...(joint_drifts.length ? { joint_drifts } : {}) };
+  switch (kind) {
+    case "primary":
+      return {
+        // A cracked case's factors come in the table.
+        ...table,
+        displacements: g.displacements.map((node) => new DispValues(node, v, take(DOFS.length))),
+        reactions: g.reactions.map((node) => new ForceValues(node, v, take(FORCES.length))),
+      };
+    case "frames": {
+      const all = [...g.frames, ...g.links];
+      const counts = all.map(() => v[k++]);
+      const elements: ElementResult[] = all.map((e, i) => {
+        const stations: Station[] = [];
+        for (let s = 0; s < counts[i]; s++) stations.push(new StationValues(v, take(STATION_KEYS.length)) as unknown as Station);
+        return { ...e, stations };
+      });
+      return { frames: elements.slice(0, g.frames.length), links: elements.slice(g.frames.length) };
+    }
+    case "shells":
+      return {
+        shells: g.shells.map((s): ShellResult => {
+          const { corners, ...rest } = s;
+          return { ...rest, corners: corners.map((node) => new CornerValues(node, v, take(SHELL_COMPONENTS.length))) };
+        }),
+      };
+    case "stories": {
+      const joint_drifts = (g.joint_drifts ?? []).map((d) => ({ ...d, drift: [v[k++], v[k++]] as [number, number] }));
+      return { ...table, ...(joint_drifts.length ? { joint_drifts } : {}) };
+    }
+    case "piers":
+      return table;
+  }
 }

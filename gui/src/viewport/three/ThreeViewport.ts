@@ -14,11 +14,11 @@ import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import type { Vec3 } from "../../model/types";
 import { pickKey, type Bounds, type PickRef, type PickStyle, type SceneData } from "../../scene/types";
 import type { ViewSpec } from "../../state/store";
-import type { Interaction, Viewport, ViewportEvents } from "../Viewport";
+import { DEFAULT_DRAW_SIZES, FRAME_LINE_PX, JOINT_DOT_PX, type DrawSizes, type Interaction, type Viewport, type ViewportEvents } from "../Viewport";
 import { t } from "../../i18n";
 import { dotTexture } from "./icons";
 import { NavCube } from "./navCube";
-import { SceneLayer, rgb } from "./layer";
+import { GLYPH_PX, SceneLayer, rgb, type ScreenScaleAt } from "./layer";
 import { MaterialPool, type Shared } from "./materials";
 import { PickItemsBuilder, ScreenPicker, barycentric, joinPickItems, noPickItems, projectAll, type PickItems } from "./picking";
 
@@ -74,6 +74,9 @@ function viewAxes(kind: ViewSpec["kind"]): { forward: THREE.Vector3; up: THREE.V
 export class ThreeViewport implements Viewport {
   private renderer: THREE.WebGLRenderer;
   private labels: CSS2DRenderer;
+  /** Grid bubbles' diameter in model length (0: sized as other texts), and in pixels now. */
+  private gridBubble = 0;
+  private gridPx = -1;
   private scene = new THREE.Scene();
   private persp = new THREE.PerspectiveCamera(40, 1, 0.01, 1000);
   private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.001, 1000);
@@ -95,7 +98,17 @@ export class ThreeViewport implements Viewport {
     swing: { value: 1 },
     dashSize: { value: 1 },
     gapSize: { value: 1 },
+    jointScale: { value: 1 },
+    symbolScale: { value: 1 },
   };
+  /** Sizes of texts, joint dots, lines and symbols (Preferences). */
+  private sizes: DrawSizes = DEFAULT_DRAW_SIZES;
+  /** Screen pixels per model length unit at the last zoom to fit (texts grow from it). */
+  private fitScale = 0;
+  /** What the fixed-size items were last placed for (camera, symbol size, layers). */
+  private screenFor: number[] = [];
+  /** The text size last set on the texts, px. */
+  private textPx = 0;
   private pool = new MaterialPool(this.shared);
   private baseLayer: SceneLayer | null = null;
   private overlayLayer: SceneLayer | null = null;
@@ -129,7 +142,7 @@ export class ThreeViewport implements Viewport {
   private rubber: LineSegments2;
   private snapMarker: THREE.Points;
   private pivotMarker: THREE.Points;
-  private listeners: Listeners = { hover: new Set(), click: new Set(), box: new Set(), cursor: new Set(), finish: new Set() };
+  private listeners: Listeners = { hover: new Set(), click: new Set(), box: new Set(), cursor: new Set(), context: new Set() };
   private resizeObserver: ResizeObserver;
   private renderPending = false;
   private width = 1;
@@ -274,6 +287,8 @@ export class ThreeViewport implements Viewport {
     // Opaque parts in the order they had as separate objects: the rubber band (0), the model, the results
     // over it, then the hover highlight (1).
     if (newBase) {
+      this.gridBubble = base.gridBubble ?? 0;
+      this.gridPx = -1;
       this.baseLayer?.dispose();
       this.baseLayer = new SceneLayer(base, this.pool, 0.1);
       this.baseItems = pickItems(base);
@@ -451,7 +466,87 @@ export class ThreeViewport implements Viewport {
     }
     this.controls.target.copy(center);
     this.controls.update();
+    this.fitScale = this.pixelsPerUnit();
     this.requestRender();
+  }
+
+  /**
+   * Loads drawn at a fixed size on screen (one arrow twice the symbol size long), each at its own depth: placed
+   * again when the camera, the view's size, the symbol size or the layers change.
+   */
+  private placeScreenItems() {
+    const layers = [this.baseLayer, this.overlayLayer].filter((l): l is SceneLayer => !!l?.hasScreenItems);
+    if (!layers.length) return;
+    this.camera.updateMatrixWorld();
+    const { sig } = this.cameraNow();
+    const key = [...sig, this.sizes.symbol, ...layers.map((l) => l.id)];
+    if (key.length === this.screenFor.length && key.every((v, i) => v === this.screenFor[i])) return;
+    this.screenFor = key;
+    const px = 2 * this.sizes.symbol;
+    const v = this.camera.matrixWorldInverse.elements;
+    let scaleAt: ScreenScaleAt;
+    if (this.camera === this.ortho) {
+      const s = (px * (this.ortho.top - this.ortho.bottom)) / (this.ortho.zoom * this.height);
+      scaleAt = () => s;
+    } else {
+      const k = (px * 2 * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2))) / this.height;
+      // Depth along the line of sight (camera space -z), at least a little in front of the camera.
+      scaleAt = (x, y, z) => k * Math.max(this.persp.near, -(v[2] * x + v[6] * y + v[10] * z + v[14]));
+    }
+    for (const l of layers) l.placeScreenItems(scaleAt);
+    this.textsFor = [];
+  }
+
+  /** Screen pixels per model length unit at the camera's target. */
+  private pixelsPerUnit(): number {
+    if (this.camera === this.ortho) return (this.height * this.ortho.zoom) / Math.max(1e-12, this.ortho.top - this.ortho.bottom);
+    const dist = this.persp.position.distanceTo(this.controls.target);
+    return this.height / Math.max(1e-12, 2 * dist * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2)));
+  }
+
+  setSizes(sizes: DrawSizes): void {
+    this.sizes = sizes;
+    this.pool.setLineScale(sizes.line / FRAME_LINE_PX);
+    this.shared.symbolScale.value = sizes.symbol / GLYPH_PX;
+    this.shared.jointScale.value = sizes.joint / JOINT_DOT_PX;
+    this.textPx = 0;
+    this.textsFor = [];
+    this.requestRender();
+  }
+
+  /** Texts for the current zoom: their smallest size at the zoom to fit, growing in step with the zoom up to their largest. */
+  private zoomSizes() {
+    const ratio = this.fitScale > 0 ? this.pixelsPerUnit() / this.fitScale : 1;
+    this.placeScreenItems();
+    const [lo, hi] = this.sizes.text;
+    // Grid bubbles and their names: the grid's bubble size in model length, at this zoom (kept readable).
+    const grid = this.gridBubble > 0 ? Math.round(Math.min(400, Math.max(10, this.gridBubble * this.pixelsPerUnit()))) : 0;
+    if (grid !== this.gridPx) {
+      this.gridPx = grid;
+      const el = this.labels.domElement;
+      el.classList.toggle("grid-sized", grid > 0);
+      el.style.setProperty("--grid-px", `${grid}px`);
+    }
+    const text = Math.round(Math.min(hi, Math.max(lo, lo * ratio)) * 2) / 2;
+    if (text !== this.textPx) {
+      this.textPx = text;
+      this.labels.domElement.style.setProperty("--lbl-size", `${text}px`);
+      this.textsFor = [];
+    }
+  }
+
+  zoomBy(factor: number): void {
+    if (!(factor > 0)) return;
+    if (this.camera === this.ortho) {
+      this.ortho.zoom *= factor;
+      this.ortho.updateProjectionMatrix();
+    } else {
+      const target = this.controls.target;
+      this.persp.position.sub(target).multiplyScalar(1 / factor).add(target);
+      this.persp.updateMatrixWorld();
+    }
+    this.controls.update();
+    this.cameraMoved();
   }
 
   project(p: Vec3): { x: number; y: number } | null {
@@ -494,6 +589,8 @@ export class ThreeViewport implements Viewport {
     for (const child of this.hoverGroup.children) (child as THREE.Mesh).geometry?.dispose();
     this.pool.dispose();
     this.renderer.dispose();
+    // Give the WebGL context back at once (browsers keep only a few; several views and remounts would use them up).
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
     this.labels.domElement.remove();
     this.boxDiv.remove();
@@ -562,6 +659,7 @@ export class ThreeViewport implements Viewport {
   }
 
   private render() {
+    this.zoomSizes();
     this.headlight.position.copy(this.camera.position);
     this.headlight.target.position.copy(this.controls.target);
     // See-through faces back to front for this camera (the matrices as the renderer will have them).
@@ -621,6 +719,10 @@ export class ThreeViewport implements Viewport {
   private local(e: PointerEvent) {
     const r = this.renderer.domElement.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  objectAt(x: number, y: number): PickRef | null {
+    return this.pickAt(x, y);
   }
 
   private pickAt(x: number, y: number): PickRef | null {
@@ -700,6 +802,7 @@ export class ThreeViewport implements Viewport {
       g.setAttribute("position", new THREE.Float32BufferAttribute(dot.position, 3));
       g.setAttribute("color", new THREE.Float32BufferAttribute(c, 3));
       g.setAttribute("psize", new THREE.Float32BufferAttribute([13], 1));
+      g.setAttribute("pjoint", new THREE.Float32BufferAttribute([1], 1));
       g.setAttribute("motion", new THREE.Float32BufferAttribute(dot.motion, 3));
       const pts = new THREE.Points(g, this.pool.dots(true, true));
       pts.renderOrder = 6;
@@ -707,8 +810,10 @@ export class ThreeViewport implements Viewport {
       this.hoverGroup.add(pts);
       return;
     }
-    // Lines of the object thick in the hover colour (moving with a mode animation).
-    const lines = layers.map((l) => l.objectLines(key));
+    // Lines of the object thick in the hover colour (moving with a mode animation). An area under results: its
+    // outline only (the model's), not every element edge of the results over it, which would flash a whole floor.
+    const lineLayers = h.kind === "area" && this.overlayLayer && this.baseLayer ? [this.baseLayer] : layers;
+    const lines = lineLayers.map((l) => l.objectLines(key));
     const n = lines.reduce((s, l) => s + l.position.length / 6, 0);
     if (n) {
       const position = new Float32Array(6 * n);
@@ -736,7 +841,9 @@ export class ThreeViewport implements Viewport {
       obj.renderOrder = 1;
       this.hoverGroup.add(obj);
     }
-    // Its faces, see-through, over everything.
+    // Its faces, see-through, over everything; not an area under results (the tint over the contours would
+    // flash a whole floor as the mouse crosses from one area to the next).
+    if (h.kind === "area" && this.overlayLayer) return;
     const tris = layers.map((l) => l.objectTriangles(key));
     const v = tris.reduce((s, t) => s + t.position.length, 0);
     if (v) {
@@ -821,7 +928,8 @@ export class ThreeViewport implements Viewport {
           width: `${Math.abs(dx)}px`,
           height: `${Math.abs(dy)}px`,
         });
-        this.boxDiv.classList.toggle("crossing", dx < 0);
+        // Shift + drag deselects what the box touches (dashed); a plain drag selects what lies wholly inside.
+        this.boxDiv.classList.toggle("crossing", e.shiftKey);
         return;
       }
     }
@@ -829,7 +937,7 @@ export class ThreeViewport implements Viewport {
     this.setHover(this.pickAt(x, y));
     const { point, snapped } = this.drawPoint(x, y);
     this.snap = snapped ? point : null;
-    if (point && this.interaction.snap) {
+    if (point && this.interaction.snap && (snapped || !this.interaction.snapOnly)) {
       // Bright on a grid point or joint, faint on a free point.
       (this.snapMarker.geometry.getAttribute("position") as THREE.BufferAttribute).setXYZ(0, ...point);
       this.snapMarker.geometry.getAttribute("position").needsUpdate = true;
@@ -857,7 +965,10 @@ export class ThreeViewport implements Viewport {
   private onDown(e: PointerEvent) {
     const { x, y } = this.local(e);
     this.down = { x, y, button: e.button };
-    if (e.button === 2 && this.view.kind === "3d") {
+    // Right drag, or Shift + middle drag, rotates the 3D view (the middle button alone pans).
+    const shiftMiddle = e.button === 1 && e.shiftKey;
+    if (shiftMiddle && this.view.kind === "3d") this.controls.enabled = false;
+    if ((e.button === 2 || shiftMiddle) && this.view.kind === "3d") {
       const pivot = this.pivotAt(x, y);
       this.orbit = { x, y, pivot };
       (this.pivotMarker.geometry.getAttribute("position") as THREE.BufferAttribute).setXYZ(0, pivot.x, pivot.y, pivot.z);
@@ -876,11 +987,12 @@ export class ThreeViewport implements Viewport {
       this.pivotMarker.visible = false;
       this.requestRender();
     }
+    this.controls.enabled = true;
     if (!start) return;
     const { x, y } = this.local(e);
     const moved = Math.hypot(x - start.x, y - start.y) > CLICK_PX;
     if (start.button === 2 && !moved) {
-      this.emit("finish");
+      this.emit("context", { pick: this.pickAt(x, y), clientX: e.clientX, clientY: e.clientY });
       return;
     }
     if (start.button !== 0) return;
@@ -898,7 +1010,8 @@ export class ThreeViewport implements Viewport {
     }
     if (this.boxDiv.style.display === "block") {
       this.boxDiv.style.display = "none";
-      const crossing = x < start.x;
+      // A plain box takes what lies wholly inside it; Shift + box (deselecting) what it touches.
+      const crossing = e.shiftKey;
       const r = { x0: Math.min(x, start.x), x1: Math.max(x, start.x), y0: Math.min(y, start.y), y1: Math.max(y, start.y) };
       this.emit("box", { picks: this.boxPicks(r, crossing), crossing, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
     }

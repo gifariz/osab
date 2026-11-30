@@ -21,7 +21,7 @@ export class BrowserSolver {
   constructor(private startWorker: () => WorkerLike) {}
 
   /** Runs one command in the worker; errors come back in the reply, as from the module itself. */
-  call<T>(command: SolverCommand | "case" | "mode" | "delete", model: unknown, maxJoints: number): Promise<Reply<T>> {
+  call<T>(command: SolverCommand | "kind" | "mode" | "delete", model: unknown, maxJoints: number): Promise<Reply<T>> {
     const worker = (this.worker ??= this.start());
     const id = this.nextId++;
     return new Promise((resolve) => {

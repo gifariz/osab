@@ -19,6 +19,21 @@ describe("response spectrum functions", () => {
     expect(m.spectrum_functions![1]).toEqual({ id: "A", damping: 0.02, asce7_16: { ss: 0.8, s1: 0.35, tl: 8, site_class: "D" } });
   });
 
+  it("adds ASCE 7-22 and KDS 41 17 00 functions as given", () => {
+    let m = setSpectrumFunction(base(), null, { id: "A22", asce7_22: { sds: 1, sd1: 0.6, tl: 8, site_class: "BC" } });
+    m = setSpectrumFunction(m, null, { id: "MCE", asce7_22: { sms: 1.5, sm1: 0.9, tl: 6 } });
+    m = setSpectrumFunction(m, null, { id: "KZ", kds41_17_00: { zone: "I", site: "S4", tl: 8 } });
+    m = setSpectrumFunction(m, null, { id: "KS", kds41_17_00: { s: 0.18, site: "S2", deep_stiff_site: true, tl: 5 } });
+    m = setSpectrumFunction(m, null, { id: "KD", kds41_17_00: { sds: 0.5, sd1: 0.3 } });
+    expect(m.spectrum_functions!.slice(1)).toEqual([
+      { id: "A22", asce7_22: { sds: 1, sd1: 0.6, tl: 8, site_class: "BC" } },
+      { id: "MCE", asce7_22: { sms: 1.5, sm1: 0.9, tl: 6 } },
+      { id: "KZ", kds41_17_00: { zone: "I", site: "S4", tl: 8 } },
+      { id: "KS", kds41_17_00: { s: 0.18, site: "S2", deep_stiff_site: true } },
+      { id: "KD", kds41_17_00: { sds: 0.5, sd1: 0.3 } },
+    ]);
+  });
+
   it("refuses bad tables and inputs", () => {
     const m = base();
     const bad = (f: Parameters<typeof setSpectrumFunction>[2]) => expect(() => setSpectrumFunction(m, null, f)).toThrow(EditError);
@@ -29,6 +44,11 @@ describe("response spectrum functions", () => {
     bad({ id: "X", asce7_16: { ss: 0, s1: 0.3, tl: 8, site_class: "D" } });
     bad({ id: "X", asce7_16: { ss: 1, s1: 0.3, tl: 8, site_class: "F" } });
     bad({ id: "RS", points: [[0, 1]] });
+    bad({ id: "X", asce7_22: { sds: 1, sm1: 0.6, tl: 8 } });
+    bad({ id: "X", asce7_22: { sds: 1, sd1: 0.6, tl: 0 } });
+    bad({ id: "X", kds41_17_00: { zone: "I" } });
+    bad({ id: "X", kds41_17_00: { zone: "I", s: 0.2, site: "S4" } });
+    bad({ id: "X", kds41_17_00: { sds: 0.5 } });
   });
 
   it("renaming follows into the cases; deleting is refused while a case uses it", () => {
@@ -78,10 +98,20 @@ describe("response spectrum cases", () => {
 
   it("are read from files", () => {
     const m = normalizeModel({
-      spectrum_functions: [{ id: 1, points: [["0", 0.4]] }, { id: "A", asce7_16: { ss: 1, s1: 0.4, tl: 8, site_class: "C", fa: 1.2 } }],
+      spectrum_functions: [
+        { id: 1, points: [["0", 0.4]] },
+        { id: "A", asce7_16: { ss: 1, s1: 0.4, tl: 8, site_class: "C", fa: 1.2 } },
+        { id: "B", asce7_22: { sms: "1.5", sm1: 0.9, tl: 6, site_class: "X" } },
+        { id: "K", kds41_17_00: { zone: "II", site: "S5", deep_stiff_site: true, tl: 5 } },
+      ],
       spectrum_cases: [{ id: "E", loads: [{ dir: "y", function: 1, scale: "2", angle: 30 }], directional_combination: "cqc3", eccentricity: 0.05 }],
     });
-    expect(m.spectrum_functions).toEqual([{ id: "1", points: [[0, 0.4]] }, { id: "A", asce7_16: { ss: 1, s1: 0.4, tl: 8, site_class: "C", fa: 1.2 } }]);
+    expect(m.spectrum_functions).toEqual([
+      { id: "1", points: [[0, 0.4]] },
+      { id: "A", asce7_16: { ss: 1, s1: 0.4, tl: 8, site_class: "C", fa: 1.2 } },
+      { id: "B", asce7_22: { sms: 1.5, sm1: 0.9, tl: 6 } },
+      { id: "K", kds41_17_00: { zone: "II", site: "S5", deep_stiff_site: true, tl: 5 } },
+    ]);
     expect(m.spectrum_cases).toEqual([{ id: "E", loads: [{ dir: "Y", function: "1", scale: 2, angle: 30 }], directional_combination: "cqc3", eccentricity: 0.05 }]);
   });
 });

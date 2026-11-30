@@ -88,6 +88,11 @@ export function localXY(p: Vec3[], axes: [Vec3, Vec3, Vec3]): [number, number][]
   return p.map((q) => [dot(sub(q, c), axes[0]), dot(sub(q, c), axes[1])]);
 }
 
+/** Whether every corner of a flat area is under 180 degrees (and not folded flat): it can be one element. */
+export function convexCorners(p: Vec3[]): boolean {
+  return cornerAngles(localXY(p, areaAxes(p))).every((a) => a > 1e-6 && a < 180 - 1e-6);
+}
+
 /** Inside angle (degrees) at each corner, in the area's plane. */
 function cornerAngles(xy: [number, number][]): number[] {
   return xy.map((cur, k) => {
@@ -103,8 +108,9 @@ function cornerAngles(xy: [number, number][]): number[] {
  * Why an area cannot be analysed, or null. A meshed area may have any number of corners (flat, not in one
  * line, edges not crossing; L-shapes are fine: the mesh step's rules). An area analysed as one element
  * (meshing off, or the area's mesh "none" with 3 or 4 corners; with more it is meshed) needs 3 or 4 corners and must be convex.
- * `warpedOk`: a 4-corner area may have its corners off one plane (the analysis takes it as one warped element
- * on its mean plane); editing keeps areas flat.
+ * `warpedOk`: a floor or wall may have its corners off one plane (a 4-corner one is one warped element on its
+ * mean plane, a polygon is meshed on the surface through its edges); openings and null areas must be flat, and
+ * editing keeps areas flat.
  */
 export function shapeProblem(p: Vec3[], meshed = false, warpedOk = false): string | null {
   const s = areaSize(p);
@@ -114,7 +120,7 @@ export function shapeProblem(p: Vec3[], meshed = false, warpedOk = false): strin
   const axes = areaAxes(p);
   const c = centroid(p);
   const off = Math.max(...p.map((q) => Math.abs(dot(sub(q, c), axes[2]))));
-  if (off > FLAT_TOL * s && !(warpedOk && p.length === 4)) return t("chk.areaNotFlat");
+  if (off > FLAT_TOL * s && !warpedOk) return t("chk.areaNotFlat");
   const xy = localXY(p, axes);
   if (meshed) {
     if (edgesCross(xy, 1e-6 * s)) return t("chk.areaEdgesCross");
@@ -233,25 +239,6 @@ export function labelPoint(p: Vec3[]): Vec3 {
   const axes = areaAxes(p);
   const to2 = (q: Vec3): P2 => [dot(q, axes[0]), dot(q, axes[1])];
   return insidePolygon(to2(g), p.map(to2), 0) ? g : biggest.at;
-}
-
-/**
- * True for a poorly shaped area (common shell-element guidelines, docs/SOURCES.md): an aspect ratio above 4 (a triangle's
- * longest side over its shortest), or for quads a corner angle outside 45-135 degrees.
- */
-export function poorShape(p: Vec3[]): boolean {
-  if (p.length > 4) return false;
-  if (p.length === 3) {
-    const sides = [0, 1, 2].map((k) => norm(sub(p[k], p[(k + 1) % 3])));
-    return Math.max(...sides) / Math.min(...sides) > 4;
-  }
-  const xy = localXY(p, areaAxes(p));
-  const mid = (i: number, j: number) => [(xy[i][0] + xy[j][0]) / 2, (xy[i][1] + xy[j][1]) / 2];
-  const d = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  const d1 = d(mid(0, 1), mid(2, 3));
-  const d2 = d(mid(1, 2), mid(3, 0));
-  const aspect = Math.max(d1, d2) / Math.min(d1, d2);
-  return aspect > 4 || cornerAngles(xy).some((a) => a < 45 || a > 135);
 }
 
 /** Point at parameters (u, v) in 0..1 of a quad (bilinear). */

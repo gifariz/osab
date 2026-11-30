@@ -4,13 +4,13 @@
 
 import { expect, test } from "@playwright/test";
 
-import { bench, clickAt, openApp } from "./helpers";
+import { bench, clickAt, openApp, elevation } from "./helpers";
 
 test("one selected member: groups, rows that expand, values edited in place, … opens the window", async ({ page }) => {
   await openApp(page);
   await page.waitForFunction(() => window.__osab !== undefined);
   await page.evaluate((m) => window.__osab!.open(m, "b05.json"), bench("b05_portal_frame", "model.json"));
-  await page.getByRole("button", { name: "Elev X-Z" }).click();
+  await elevation(page, "X-Z");
   await clickAt(page, [3, 0, 4]); // the beam
   const props = page.getByLabel("Assignments and loads");
   for (const g of ["Geometry", "Assignments", "Loads"])

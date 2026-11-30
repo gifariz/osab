@@ -3,8 +3,12 @@
 //!
 //! - A joint drift is (u - u below) / height between them in X and Y, for a joint at a story level (mesh
 //!   joints left out) that has a joint below it: at the same plan position on the level below, or else
-//!   the lower end of a frame object going down from it (wherever that end is; a frame the mesh step
-//!   split counts as the object, so a joint partway along it has no such frame).
+//!   the lower end of a frame object going down from it to the level below or lower (wherever that end
+//!   is in plan; a frame the mesh step split counts as the object, so a joint partway along it has no
+//!   such frame; an end above the level below, like a ramp's foot partway down the story, is no joint
+//!   below). A joint that nothing reaches (no frame, area, link, spring, support or edge tie, and in no
+//!   rigid diaphragm) is left out on either side: it stands still, so its drift would be only the other
+//!   joint's motion.
 //! - A story drift is the largest joint drift of the story in each direction (by size).
 //! - Story forces are the forces the structure below a horizontal cut puts on the part above it, about
 //!   the point (0, 0) at the level's height: P (up), VX, VY, T, MX, MY, at the top of each story (a cut
@@ -84,19 +88,48 @@ impl Stories {
         let level_of = |z: f64| levels.iter().position(|s| (s.z - z).abs() <= tol);
         let key =
             |l: usize, x: f64, y: f64| (l, (x / tol).round() as i64, (y / tol).round() as i64);
-        let object = |n: usize| !model.nodes[n].id.0.starts_with('~');
-        let mut at: HashMap<(usize, i64, i64), usize> = HashMap::new();
-        for (n, node) in model.nodes.iter().enumerate() {
-            if let Some(l) = level_of(node.z).filter(|_| object(n)) {
-                at.entry(key(l, node.x, node.y)).or_insert(n);
-            }
-        }
         let index: HashMap<&Id, usize> = model
             .nodes
             .iter()
             .enumerate()
             .map(|(n, node)| (&node.id, n))
             .collect();
+        // Joints something reaches.
+        let mut reached = vec![false; model.nodes.len()];
+        {
+            let rigid: std::collections::HashSet<&Id> = model
+                .diaphragms
+                .iter()
+                .filter(|d| !d.semi_rigid)
+                .map(|d| &d.id)
+                .collect();
+            let ids = model
+                .frames
+                .iter()
+                .flat_map(|f| f.nodes.iter())
+                .chain(model.areas.iter().flat_map(|a| a.nodes.iter()))
+                .chain(model.links.iter().flat_map(|l| l.nodes.iter()))
+                .chain(model.springs.iter().map(|s| &s.node))
+                .chain(model.supports.iter().map(|s| &s.node))
+                .chain(model.edge_constraints.iter().map(|e| &e.node));
+            for id in ids {
+                if let Some(&n) = index.get(id) {
+                    reached[n] = true;
+                }
+            }
+            for (n, node) in model.nodes.iter().enumerate() {
+                if node.diaphragm.as_ref().is_some_and(|d| rigid.contains(d)) {
+                    reached[n] = true;
+                }
+            }
+        }
+        let object = |n: usize| !model.nodes[n].id.0.starts_with('~') && reached[n];
+        let mut at: HashMap<(usize, i64, i64), usize> = HashMap::new();
+        for (n, node) in model.nodes.iter().enumerate() {
+            if let Some(l) = level_of(node.z).filter(|_| object(n)) {
+                at.entry(key(l, node.x, node.y)).or_insert(n);
+            }
+        }
         // The lowest and the highest joint of each frame object (a frame the mesh step split: of all its
         // pieces), in the order of the frames.
         let object_of =
@@ -120,10 +153,14 @@ impl Stories {
                 }
             }
         }
-        // The lower end of the first frame object going down from each joint.
+        // The lower end of the first frame object going down from each joint at a level to the level below
+        // or lower.
         let mut down: HashMap<usize, usize> = HashMap::new();
         for &[lo, hi] in &ends {
-            if model.nodes[hi].z - model.nodes[lo].z > tol {
+            let below = level_of(model.nodes[hi].z)
+                .filter(|&l| l > 0)
+                .map(|l| levels[l - 1].z);
+            if below.is_some_and(|z| model.nodes[lo].z <= z + tol) {
                 down.entry(hi).or_insert(lo);
             }
         }

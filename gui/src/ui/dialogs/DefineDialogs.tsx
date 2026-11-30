@@ -8,7 +8,7 @@ import { deleteMaterial, deleteSection, upsertMaterial, upsertSection } from "..
 import type { SectionProps } from "../../model/sections";
 import { OPTIONAL_LENGTHS, SHAPES, defaultShape, sectionShape, type FlagKey, type LengthKey, type ShapeKind, type ShapeSpec } from "../../model/sectionShapes";
 import { backend, type ShapeProps } from "../../ipc/backend";
-import { FRAME_MODIFIERS, type FrameModifiers, type Material, type MaterialType, type Section } from "../../model/types";
+import { type BeamBars, FRAME_MODIFIERS, type FrameModifiers, type Material, type MaterialType, type Model, type Section } from "../../model/types";
 import { MATERIAL_TYPES, STRENGTHS, materialType } from "../../model/materials";
 import { inputNumber } from "../../scene/format";
 import { useStore } from "../../state/store";
@@ -16,6 +16,7 @@ import { useUnits } from "../../units/format";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { SectionModifiers, modifierTexts, readModifierTexts } from "./ModifierDialogs";
+import { NonprismaticFields, readSegments, segmentRows, segmentSections } from "./NonprismaticFields";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -26,7 +27,63 @@ export const initialItem = (list: { id: string }[]) => {
 };
 
 /** A list on the left, a form on the right; `null` selection = adding a new item. */
-export function ListPicker(props: { items: string[]; selected: string | null; onSelect(id: string | null): void; label: string }) {
+export function ListPicker(props: {
+  items: string[];
+  selected: string | null;
+  onSelect(id: string | null): void;
+  label: string;
+  /** Deleting an item (it throws while the item is used): the list then offers Delete Unused. */
+  remove?: (m: Model, id: string) => Model;
+}) {
+  const [unused, setUnused] = useState<{ ids: string[]; ticked: Set<string> } | null>(null);
+  const remove = props.remove;
+  // The items nothing uses: those a delete accepts.
+  const findUnused = () => {
+    const m = useStore.getState().model;
+    return props.items.filter((id) => {
+      try {
+        remove!(m, id);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  };
+  if (unused && remove) {
+    const toggle = (id: string) => {
+      const ticked = new Set(unused.ticked);
+      if (ticked.has(id)) ticked.delete(id);
+      else ticked.add(id);
+      setUnused({ ...unused, ticked });
+    };
+    const del = () => {
+      const ids = unused.ids.filter((id) => unused.ticked.has(id));
+      if (ids.length && useStore.getState().edit((m) => ids.reduce((acc, id) => remove(acc, id), m))) {
+        if (props.selected && ids.includes(props.selected)) props.onSelect(props.items.find((x) => !ids.includes(x)) ?? null);
+        useStore.getState().notify(t("df.deletedUnused", { n: ids.length, list: ids.join(", ") }));
+      }
+      setUnused(null);
+    };
+    return (
+      <div className="list-picker unused-picker" role="group" aria-label={t("df.unusedList")}>
+        <p className="hint note">{unused.ids.length ? t("df.unusedHint") : t("df.noUnused")}</p>
+        <div className="unused-list">
+          {unused.ids.map((id) => (
+            <label key={id} className="check">
+              <input type="checkbox" checked={unused.ticked.has(id)} onChange={() => toggle(id)} />
+              {id}
+            </label>
+          ))}
+        </div>
+        <div className="unused-buttons">
+          <button className="primary" disabled={!unused.ticked.size} onClick={del}>
+            {t("df.deleteTicked", { n: unused.ticked.size })}
+          </button>
+          <button onClick={() => setUnused(null)}>{t("dlg.cancel")}</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="list-picker">
       <select size={8} aria-label={props.label} value={props.selected ?? ""} onChange={(e) => props.onSelect(e.target.value)}>
@@ -37,6 +94,16 @@ export function ListPicker(props: { items: string[]; selected: string | null; on
         ))}
       </select>
       <button onClick={() => props.onSelect(null)}>{t("dlg.addNew")}</button>
+      {remove && (
+        <button
+          onClick={() => {
+            const ids = findUnused();
+            setUnused({ ids, ticked: new Set(ids) });
+          }}
+        >
+          {t("df.deleteUnused")}
+        </button>
+      )}
     </div>
   );
 }
@@ -48,7 +115,7 @@ export function MaterialsDialog() {
   return (
     <Dialog title={t("df.materials")} wide buttons={<button onClick={close}>{t("dlg.close")}</button>}>
       <div className="define-layout">
-        <ListPicker label={t("df.materials")} items={model.materials.map((m) => m.id)} selected={selected} onSelect={setSelected} />
+        <ListPicker label={t("df.materials")} items={model.materials.map((m) => m.id)} selected={selected} onSelect={setSelected} remove={deleteMaterial} />
         <MaterialForm key={selected ?? "(new)"} material={current} onSaved={setSelected} />
       </div>
     </Dialog>
@@ -70,6 +137,8 @@ function MaterialForm({ material, onSaved }: { material?: Material; onSaved(id: 
   const [type, setType] = useState<MaterialType>(material ? materialType(material) : "steel");
   // Strengths as typed; blank = not given.
   const [strengths, setStrengths] = useState(() => ({ fy: U.show(material?.fy, "stress"), fu: U.show(material?.fu, "stress"), fc: U.show(material?.fc, "stress") }));
+  // Concrete: the modulus of rupture for cracked cases; blank = from f'c.
+  const [fr, setFr] = useState(U.show(material?.fr, "stress"));
   const [error, setError] = useState("");
   const save = () => {
     const e = U.read(E, "modulus");
@@ -84,6 +153,11 @@ function MaterialForm({ material, onSaved }: { material?: Material; onSaved(id: 
       given[k] = x;
     }
     const mat: Material = { id: id.trim(), type, E: e, ...(mode === "nu" ? { nu: v } : { G: v }), weight: w, ...given };
+    if (type === "concrete" && fr.trim()) {
+      const x = U.read(fr, "stress");
+      if (x === null) return setError(t("dlg.enterNumbers"));
+      mat.fr = x;
+    }
     if (useStore.getState().edit((m) => upsertMaterial(m, material?.id ?? null, mat))) {
       setError("");
       onSaved(mat.id);
@@ -124,8 +198,10 @@ function MaterialForm({ material, onSaved }: { material?: Material; onSaved(id: 
       {STRENGTHS[type].map((k) => (
         <NumberField key={k} label={STRENGTH_SYMBOL[k]} title={t(`df.${k}`)} value={strengths[k]} onChange={(x) => setStrengths({ ...strengths, [k]: x })} unit={U.label("stress")} />
       ))}
+      {type === "concrete" && <NumberField label={t("df.frSymbol")} title={t("df.fr")} value={fr} onChange={setFr} unit={U.label("stress")} />}
       <p className="hint">{t("df.materialHint")}</p>
       <p className="hint">{t("df.strengthHint")}</p>
+      {type === "concrete" && <p className="hint">{t("df.frHint")}</p>}
       {error && <p className="error">{error}</p>}
       <div className="buttons">
         <button className="primary" onClick={save}>
@@ -145,7 +221,7 @@ export function SectionsDialog() {
   return (
     <Dialog title={t("df.frameSections")} wide buttons={<button onClick={close}>{t("dlg.close")}</button>}>
       <div className="define-layout">
-        <ListPicker label={t("df.sectionsList")} items={model.sections.map((m) => m.id)} selected={selected} onSelect={setSelected} />
+        <ListPicker label={t("df.sectionsList")} items={model.sections.map((m) => m.id)} selected={selected} onSelect={setSelected} remove={deleteSection} />
         <SectionForm key={selected ?? "(new)"} section={current} onSaved={setSelected} />
       </div>
     </Dialog>
@@ -162,7 +238,7 @@ const PROP_FIELDS: { key: keyof SectionProps; label: Key; q: Quantity }[] = [
 ];
 
 type Plain = Exclude<ShapeKind, "aisc">;
-type Mode = "general" | ShapeKind;
+type Mode = "general" | "nonprismatic" | ShapeKind;
 
 /** A shape's outline drawn to scale (steel dark, a composite's concrete light), local 3 across, 2 up. */
 export function ShapeDrawing({ props }: { props: ShapeProps }) {
@@ -223,7 +299,10 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
   const model = useStore((s) => s.model);
   const [id, setId] = useState(section?.id ?? "");
   const initialShape = section ? sectionShape(model, section) : defaultShape("rectangle");
-  const [mode, setMode] = useState<Mode>(initialShape?.type ?? "general");
+  const [mode, setMode] = useState<Mode>(section?.nonprismatic ? "nonprismatic" : (initialShape?.type ?? "general"));
+  // A nonprismatic section's segments, as typed; they refer to other, ordinary sections.
+  const eligible = segmentSections(model, section?.id);
+  const [segments, setSegments] = useState(() => segmentRows(section, eligible, U));
   // Lengths as typed (display units), by key; the core of an encased section under "core.".
   const show = (v: number | undefined) => (v === undefined ? "" : U.show(v, "sectionLength"));
   const textsOf = (s: ShapeSpec): Record<string, string> => {
@@ -242,6 +321,26 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
     if (mode !== "aisc" || list) return;
     backend.sectionList().then(setList, (e) => setError(e instanceof Error ? e.message : String(e)));
   }, [mode, list]);
+  const [stiffZone, setStiffZone] = useState(section?.stiff_zone ?? false);
+  // Beam bars for cracked load cases (rectangles): depths of the bar centres and areas, as typed.
+  const [beamBars, setBeamBars] = useState(() => {
+    const b = section?.beam_bars;
+    return {
+      on: !!b,
+      ct: b ? U.show(b.cover_top, "sectionLength") : "",
+      cb: b ? U.show(b.cover_bottom, "sectionLength") : "",
+      top: b?.top ? U.show(b.top, "sectionArea") : "",
+      bottom: b?.bottom ? U.show(b.bottom, "sectionArea") : "",
+    };
+  });
+  /** The beam bars as typed (a rectangle only), or null when a number is missing. */
+  const readBars = (): { beam_bars?: BeamBars } | null => {
+    if (mode !== "rectangle" || !beamBars.on) return {};
+    const [ct, cb] = [U.read(beamBars.ct, "sectionLength"), U.read(beamBars.cb, "sectionLength")];
+    const [top, bottom] = [U.read(beamBars.top, "sectionArea", true), U.read(beamBars.bottom, "sectionArea", true)];
+    if (ct === null || cb === null || top === null || bottom === null) return null;
+    return { beam_bars: { cover_top: ct, cover_bottom: cb, ...(top > 0 ? { top } : {}), ...(bottom > 0 ? { bottom } : {}) } };
+  };
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>(() => ({
     mirror: !!initialShape?.mirror,
     mirror2: !!initialShape?.mirror2,
@@ -276,7 +375,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
 
   /** The shape as typed, or a message saying what is missing. */
   const spec = (): ShapeSpec | string => {
-    if (mode === "general") return "";
+    if (mode === "general" || mode === "nonprismatic") return "";
     if (mode === "aisc") return listName ? { type: "aisc", name: listName } : t("sh.pickList");
     const info = SHAPES[mode];
     const s: ShapeSpec = { type: mode };
@@ -325,11 +424,21 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
 
   const save = async () => {
     const modifiers = readModifierTexts(FRAME_MODIFIERS, mods, false);
-    if (!modifiers) return setError(t("mod.enterNumbers"));
+    if (!modifiers && mode !== "nonprismatic") return setError(t("mod.enterNumbers"));
+    if (mode === "nonprismatic") {
+      const segs = readSegments(segments, U);
+      if (!segs) return setError(t("df.allNumbers"));
+      const sec: Section = { id: id.trim(), A: 0, I22: 0, I33: 0, J: 0, nonprismatic: { segments: segs } };
+      if (useStore.getState().edit((m) => upsertSection(m, section?.id ?? null, sec))) {
+        setError("");
+        onSaved(sec.id);
+      }
+      return;
+    }
     if (mode === "general") {
       const v = Object.fromEntries(PROP_FIELDS.map((f) => [f.key, U.read(props[f.key], f.q, f.key.startsWith("As"))]));
       if (Object.values(v).some((x) => x === null)) return setError(t("df.allNumbers"));
-      const sec: Section = { id: id.trim(), ...(v as unknown as SectionProps), modifiers: modifiers as FrameModifiers };
+      const sec: Section = { id: id.trim(), ...(v as unknown as SectionProps), modifiers: modifiers as FrameModifiers, ...(stiffZone ? { stiff_zone: true } : {}) };
       const [d, b] = [U.read(size.d, "sectionLength", true), U.read(size.b, "sectionLength", true)];
       if (d === null || b === null) return setError(t("df.allNumbers"));
       if (d > 0) sec.depth = d;
@@ -341,6 +450,8 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
       return;
     }
     if (typeof current === "string") return setError(current);
+    const bars = readBars();
+    if (!bars) return setError(t("df.allNumbers"));
     let p: ShapeProps;
     try {
       p = shown?.props ?? (await backend.section(current, materials, model.units?.length));
@@ -361,6 +472,8 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
       ...(p.I23 ? { I23: p.I23 } : {}),
       centroid_offset: p.centroid_offset,
       ...(p.self_weight ? { self_weight: p.self_weight } : {}),
+      ...(stiffZone ? { stiff_zone: true } : {}),
+      ...bars,
     };
     const keep: ShapeSpec = current.type === "aisc" && p.like ? { ...current, like: p.like } : current;
     if (useStore.getState().edit((m) => upsertSection(m, section?.id ?? null, sec, keep)) && alive.current) {
@@ -373,7 +486,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
   };
   const changeMode = (m: Mode) => {
     setMode(m);
-    if (m !== "general" && m !== "aisc") setTexts(textsOf(defaultShape(m)));
+    if (m !== "general" && m !== "aisc" && m !== "nonprismatic") setTexts(textsOf(defaultShape(m)));
   };
   const length = (k: string, label: string) => (
     <NumberField key={k} label={label} value={texts[k] ?? ""} onChange={(v) => setTexts({ ...texts, [k]: v })} unit={U.label("sectionLength")} width={90} />
@@ -390,7 +503,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
       </select>
     </label>
   );
-  const info = mode === "general" || mode === "aisc" ? null : SHAPES[mode];
+  const info = mode === "general" || mode === "aisc" || mode === "nonprismatic" ? null : SHAPES[mode];
   const types = list ? [...new Set(list.map(([, k]) => k))] : [];
   const needle = search.trim().toUpperCase();
   const names = (list ?? []).filter(([n, k]) => (needle ? n.toUpperCase().includes(needle) : k === listType)).map(([n]) => n);
@@ -421,9 +534,12 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
               {t(SHAPES[k].label)}
             </option>
           ))}
+          <option value="nonprismatic">{t("df.shapeNonprismatic")}</option>
         </select>
       </label>
-      {mode === "aisc" ? (
+      {mode === "nonprismatic" ? (
+        <NonprismaticFields rows={segments} onChange={setSegments} eligible={eligible} U={U} />
+      ) : mode === "aisc" ? (
         <>
           {!list ? (
             <p className="hint note">{t("sh.working")}</p>
@@ -503,7 +619,29 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
           ))}
         </div>
       )}
-      <SectionModifiers names={FRAME_MODIFIERS} values={mods} onChange={setMods} />
+      {mode !== "nonprismatic" && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={stiffZone} onChange={(e) => setStiffZone(e.target.checked)} /> {t("df.stiffZone")}
+          </label>
+          <p className="hint">{t("df.stiffZoneHint")}</p>
+        </>
+      )}
+      {mode === "rectangle" && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={beamBars.on} onChange={(e) => setBeamBars({ ...beamBars, on: e.target.checked })} /> {t("df.beamBars")}
+          </label>
+          <div className="field-grid">
+            <NumberField label={t("df.beamCoverTop")} value={beamBars.ct} onChange={(v) => setBeamBars({ ...beamBars, ct: v })} unit={U.label("sectionLength")} width={90} disabled={!beamBars.on} />
+            <NumberField label={t("df.beamCoverBottom")} value={beamBars.cb} onChange={(v) => setBeamBars({ ...beamBars, cb: v })} unit={U.label("sectionLength")} width={90} disabled={!beamBars.on} />
+            <NumberField label={t("df.beamTop")} value={beamBars.top} onChange={(v) => setBeamBars({ ...beamBars, top: v })} unit={U.label("sectionArea")} width={90} disabled={!beamBars.on} />
+            <NumberField label={t("df.beamBottom")} value={beamBars.bottom} onChange={(v) => setBeamBars({ ...beamBars, bottom: v })} unit={U.label("sectionArea")} width={90} disabled={!beamBars.on} />
+          </div>
+          <p className="hint">{t("df.beamBarsHint")}</p>
+        </>
+      )}
+      {mode !== "nonprismatic" && <SectionModifiers names={FRAME_MODIFIERS} values={mods} onChange={setMods} />}
       {error && <p className="error">{error}</p>}
       <div className="buttons">
         <button className="primary" onClick={() => void save()}>

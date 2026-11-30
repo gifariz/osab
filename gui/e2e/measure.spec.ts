@@ -2,7 +2,7 @@
 // view and in an elevation; joints snap, and the model is not changed.
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { clickAt, openApp } from "./helpers";
+import { clickAt, openApp, elevation } from "./helpers";
 
 const repo = new URL("../../", import.meta.url);
 const portal = JSON.parse(readFileSync(new URL("examples/portal_frame.osab", repo), "utf8"));
@@ -22,7 +22,7 @@ test("Measure gives the distance between two clicked joints, in 3D and in an ele
   await expect(page.getByRole("status")).toContainText(/ΔZ 4(\.0+)?\)/);
 
   // An elevation: the column's height.
-  await page.getByRole("button", { name: "Elev X-Z", exact: true }).click();
+  await elevation(page, "X-Z");
   await clickAt(page, [0, 0, 0]);
   await clickAt(page, [0, 0, 4]);
   await expect(page.getByRole("status")).toContainText(/Distance 4(\.0+)? m/);

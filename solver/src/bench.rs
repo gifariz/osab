@@ -127,7 +127,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         node: Id,
         dof: String,
         value: f64,
@@ -136,7 +136,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         node: Id,
         dof: String,
         value: f64,
@@ -145,7 +145,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         element: Id,
         at: At,
         /// With `at` "i" or "j": the distance from end i the reference read the end value at (past an
@@ -160,7 +160,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         nodes: Vec<Id>,
         dof: String,
         value: f64,
@@ -169,7 +169,7 @@ pub enum RefValue {
     JointDrift {
         case: Id,
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         node: Id,
         dir: String,
         value: f64,
@@ -178,7 +178,7 @@ pub enum RefValue {
     StoryDrift {
         case: Id,
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         story: String,
         dir: String,
         value: f64,
@@ -187,7 +187,7 @@ pub enum RefValue {
     StoryForce {
         case: Id,
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         story: String,
         at: String,
         comp: String,
@@ -197,7 +197,7 @@ pub enum RefValue {
     Pier {
         case: Id,
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         story: String,
         label: Id,
         at: String,
@@ -207,7 +207,7 @@ pub enum RefValue {
     Spandrel {
         case: Id,
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         story: String,
         label: Id,
         at: String,
@@ -219,7 +219,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         dof: String,
         value: f64,
     },
@@ -227,7 +227,7 @@ pub enum RefValue {
         case: Id,
         /// "max" or "min" for a combination with both (step type).
         #[serde(default)]
-        step: Option<String>,
+        step: Option<serde_json::Value>,
         area: Id,
         /// Shell element of a meshed area (missing: the area's own element).
         #[serde(default)]
@@ -395,19 +395,25 @@ impl RefValue {
             | RefValue::ModeShape { .. }
             | RefValue::Centre { .. } => return Ok(None),
         };
-        match s.as_deref() {
+        match s {
             None => Ok(None),
-            Some("max") => Ok(Some(Step::Max)),
-            Some("min") => Ok(Some(Step::Min)),
-            Some(other) => Err(format!("unknown step \"{other}\" (max or min)")),
+            Some(serde_json::Value::String(t)) if t == "max" => Ok(Some(Step::Max)),
+            Some(serde_json::Value::String(t)) if t == "min" => Ok(Some(Step::Min)),
+            Some(serde_json::Value::Number(n)) if n.as_u64().is_some_and(|n| n >= 1) => {
+                Ok(Some(Step::Number(n.as_u64().unwrap() as usize)))
+            }
+            Some(other) => Err(format!(
+                "unknown step {other} (max, min or a step number from 1)"
+            )),
         }
     }
 
     fn label(&self) -> String {
         let step = match self.step() {
-            Ok(Some(Step::Max)) => " (max)",
-            Ok(Some(Step::Min)) => " (min)",
-            _ => "",
+            Ok(Some(Step::Max)) => " (max)".to_string(),
+            Ok(Some(Step::Min)) => " (min)".to_string(),
+            Ok(Some(Step::Number(n))) => format!(" (step {n})"),
+            _ => String::new(),
         };
         format!("{}{step}", self.label_without_step())
     }

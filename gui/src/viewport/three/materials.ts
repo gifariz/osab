@@ -7,7 +7,7 @@
 import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 
-import { RAMP_STOPS } from "../../scene/areas";
+import { CONTOUR_RGB, CONTOUR_BANDS } from "../../scene/areas";
 import { dotTexture, glyphTexture } from "./icons";
 import type { SceneGlyph } from "../../scene/types";
 
@@ -19,6 +19,10 @@ export interface Shared {
   swing: { value: number };
   dashSize: { value: number };
   gapSize: { value: number };
+  /** Joint dots drawn at this many times their size (Preferences: joint dot size). */
+  jointScale: { value: number };
+  /** Symbols (supports, springs, release dots and other dots that are not joints) at this many times their size. */
+  symbolScale: { value: number };
 }
 
 /** Replaces `find` in a shader (it must be there: a newer three.js with other shader text fails loudly). */
@@ -74,17 +78,24 @@ const PULL = `
 \tgl_Position = projectionMatrix * mvPosition;`;
 
 /**
- * Round joint dots with a colour and a size (`psize`, CSS pixels; 0: not drawn) per dot: hidden by solid objects in
- * front of them and dimmed by see-through faces, or (`onTop`, the hover highlight) drawn over everything.
+ * Round dots with a colour and a size (`psize`, CSS pixels; 0: not drawn) per dot, a joint's (`pjoint` 1) times
+ * `jointScale`, any other's times `symbolScale`: hidden by solid objects in front of them and dimmed by see-through
+ * faces, or (`onTop`, the hover highlight) drawn over everything.
  */
 export function dotMaterial(shared: Shared, motion: boolean, onTop = false): THREE.PointsMaterial {
   const m = new THREE.PointsMaterial({ vertexColors: true, size: 1, sizeAttenuation: false, map: dotTexture(), transparent: true, alphaTest: 0.4, depthTest: !onTop });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.view = shared.view;
-    shader.vertexShader = edit(shader.vertexShader, "#include <common>", "#include <common>\nattribute float psize;\nuniform vec2 view;");
+    shader.uniforms.jointScale = shared.jointScale;
+    shader.uniforms.symbolScale = shared.symbolScale;
+    shader.vertexShader = edit(
+      shader.vertexShader,
+      "#include <common>",
+      "#include <common>\nattribute float psize;\nattribute float pjoint;\nuniform vec2 view;\nuniform float jointScale;\nuniform float symbolScale;",
+    );
     shader.vertexShader = edit(shader.vertexShader, "#include <project_vertex>", `#include <project_vertex>${PULL}`);
     // `size` is 1 times the pixel ratio: the dot's size in device pixels.
-    shader.vertexShader = edit(shader.vertexShader, "gl_PointSize = size;", "gl_PointSize = size * psize;\n\tif ( psize <= 0.0 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );");
+    shader.vertexShader = edit(shader.vertexShader, "gl_PointSize = size;", "gl_PointSize = size * psize * ( pjoint > 0.5 ? jointScale : symbolScale );\n\tif ( psize <= 0.0 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );");
     if (motion) withMotion(shader, shared);
   };
   m.customProgramCacheKey = () => `osab-dots-${motion}`;
@@ -99,29 +110,49 @@ export function dotMaterial(shared: Shared, motion: boolean, onTop = false): THR
 export function glyphMaterial(shared: Shared, kind: SceneGlyph["kind"], color: string, px: number): THREE.PointsMaterial {
   const m = new THREE.PointsMaterial({ size: px, sizeAttenuation: false, map: glyphTexture(kind, color), transparent: true, alphaTest: 0.1 });
   // The symbol's middle, in CSS pixels from the joint (screen y up).
-  const anchor = kind === "spring" ? new THREE.Vector2(-px / 2, 0) : new THREE.Vector2(0, -px / 2);
+  const anchor = kind === "spring" ? new THREE.Vector2(-px / 2, 0) : kind === "link" ? new THREE.Vector2(0, 0) : new THREE.Vector2(0, -px / 2);
   m.onBeforeCompile = (shader) => {
     shader.uniforms.anchor = { value: anchor };
     shader.uniforms.view = shared.view;
-    shader.vertexShader = edit(shader.vertexShader, "#include <common>", "#include <common>\nuniform vec2 anchor;\nuniform vec2 view;");
-    shader.vertexShader = edit(shader.vertexShader, "#include <project_vertex>", `#include <project_vertex>${PULL}\n\tgl_Position.xy += anchor * 2.0 / view * gl_Position.w;`);
+    shader.uniforms.symbolScale = shared.symbolScale;
+    shader.vertexShader = edit(shader.vertexShader, "#include <common>", "#include <common>\nuniform vec2 anchor;\nuniform vec2 view;\nuniform float symbolScale;");
+    shader.vertexShader = edit(shader.vertexShader, "#include <project_vertex>", `#include <project_vertex>${PULL}\n\tgl_Position.xy += anchor * symbolScale * 2.0 / view * gl_Position.w;`);
+    shader.vertexShader = edit(shader.vertexShader, "gl_PointSize = size;", "gl_PointSize = size * symbolScale;");
+    if (kind !== "link") return;
+    // A link's symbol turned along the link on screen: the angle of the line to its end j (`toward`).
+    shader.vertexShader = edit(shader.vertexShader, "#include <common>", "#include <common>\nattribute vec3 toward;\nvarying float vAngle;");
+    shader.vertexShader = edit(
+      shader.vertexShader,
+      "#include <project_vertex>",
+      "#include <project_vertex>\n\tvec4 owTo = projectionMatrix * modelViewMatrix * vec4( toward, 1.0 );\n\tvec2 owD = ( owTo.xy / owTo.w - gl_Position.xy / gl_Position.w ) * view;\n\tvAngle = atan( owD.y, owD.x );",
+    );
+    shader.fragmentShader = edit(shader.fragmentShader, "#include <common>", "#include <common>\nvarying float vAngle;");
+    shader.fragmentShader = edit(
+      shader.fragmentShader,
+      "#include <map_particle_fragment>",
+      `vec2 owQ = vec2( gl_PointCoord.x - 0.5, 0.5 - gl_PointCoord.y );
+	vec2 owDir = vec2( cos( vAngle ), sin( vAngle ) );
+	vec2 uv = vec2( dot( owQ, owDir ), dot( owQ, vec2( - owDir.y, owDir.x ) ) ) + 0.5;
+	if ( uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ) discard;
+	diffuseColor *= texture2D( map, uv );`,
+    );
   };
-  m.customProgramCacheKey = () => "osab-glyph";
+  m.customProgramCacheKey = () => (kind === "link" ? "osab-glyph-link" : "osab-glyph");
   return m;
 }
 
-/** GLSL of the contour colour ramp (the stops of `rampColor`). */
+/** GLSL of the contour colours in bands (`contourBand` and CONTOUR_COLORS). */
 function rampGlsl(): string {
   const v = (c: readonly number[]) => `vec3( ${c.map((x) => x.toFixed(6)).join(", ")} )`;
-  const n = RAMP_STOPS.length;
-  const pick = (offset: number) =>
-    RAMP_STOPS.slice(offset, offset + n - 1)
-      .map((c, i) => (i < n - 2 ? `i < ${i}.5 ? ${v(c)} : ` : v(c)))
-      .join("");
+  const n = CONTOUR_RGB.length;
+  const inside = CONTOUR_RGB.slice(1, n - 1)
+    .map((c, i) => (i < n - 3 ? `b < ${i}.5 ? ${v(c)} : ` : v(c)))
+    .join("");
   return `vec3 owRamp( float t ) {
-\tfloat x = clamp( t, 0.0, 1.0 ) * ${(n - 1).toFixed(1)};
-\tfloat i = min( floor( x ), ${(n - 2).toFixed(1)} );
-\treturn mix( ${pick(0)}, ${pick(1)}, x - i );
+\tif ( t < -1e-9 ) return ${v(CONTOUR_RGB[0])};
+\tif ( t > 1.0 + 1e-9 ) return ${v(CONTOUR_RGB[n - 1])};
+\tfloat b = clamp( floor( t * ${CONTOUR_BANDS.toFixed(1)} ), 0.0, ${(CONTOUR_BANDS - 1).toFixed(1)} );
+\treturn ${inside};
 }`;
 }
 
@@ -182,7 +213,20 @@ export function coneMaterial(): THREE.MeshBasicMaterial {
 /** Materials of a viewport, made once per kind and reused by every scene. */
 export class MaterialPool {
   private made = new Map<string, THREE.Material>();
+  /** Lines drawn at this many times their width, at least 1 pixel (Preferences: line thickness). */
+  private lineScale = 1;
   constructor(readonly shared: Shared) {}
+
+  /** A line `width` drawn at the current line scale. */
+  private lineWidth(width: number) {
+    return Math.max(1, width * this.lineScale);
+  }
+
+  /** Changes the line scale of every line material made and to be made. */
+  setLineScale(scale: number) {
+    this.lineScale = scale;
+    for (const [key, m] of this.made) if (key.startsWith("line|")) (m as LineMaterial).linewidth = this.lineWidth(Number(key.split("|")[1]));
+  }
 
   private get<T extends THREE.Material>(key: string, make: () => T): T {
     let m = this.made.get(key) as T | undefined;
@@ -191,7 +235,7 @@ export class MaterialPool {
   }
 
   line(width: number, opacity: number, motion: boolean): LineMaterial {
-    return this.get(`line|${width}|${opacity}|${motion}`, () => lineMaterial(this.shared, width, opacity, motion));
+    return this.get(`line|${width}|${opacity}|${motion}`, () => lineMaterial(this.shared, this.lineWidth(width), opacity, motion));
   }
 
   dots(motion: boolean, onTop = false): THREE.PointsMaterial {

@@ -31,6 +31,8 @@ const MODEL_DARK = {
   axes: ["#ff4d4d", "#f5f5f5", "#33d6e0"],
   sections: ["#5cc8ff", "#c56cf0", "#eccc68", "#70a1ff", "#ff6b81", "#a4b0be", "#ffa8d9", "#2ed573"],
   areas: ["#4f8fbf", "#9a7fd1", "#c9a64a", "#4fb39a", "#d07a8f", "#8796a8", "#c58ad8", "#6fbf5f"],
+  /** Colours by object type (the default): columns blue, beams purple, braces amber, floors grey, walls red. */
+  types: { column: "#5cc8ff", beam: "#c56cf0", brace: "#eccc68", floor: "#a4adb8", wall: "#e0605a", opening: "#a4adb8" },
 };
 
 const MODEL_LIGHT: typeof MODEL_DARK = {
@@ -54,6 +56,7 @@ const MODEL_LIGHT: typeof MODEL_DARK = {
   axes: ["#e53935", "#4a4a4a", "#00838f"],
   sections: ["#1e88e5", "#8e24aa", "#b28704", "#3949ab", "#d81b60", "#546e7a", "#c2185b", "#2e7d32"],
   areas: ["#64a6d9", "#a58fd8", "#d9b44f", "#5fbfa5", "#de8aa0", "#97a6b8", "#cf98df", "#7dc96c"],
+  types: { column: "#1e88e5", beam: "#8e24aa", brace: "#b28704", floor: "#8a949e", wall: "#c62828", opening: "#8a949e" },
 };
 
 const RESULTS_DARK = {
@@ -67,6 +70,10 @@ const RESULTS_DARK = {
   /** Centres of mass and of rigidity in plan views. */
   centreMass: "#c084fc",
   centreRigidity: "#4dd0e1",
+  /** The automatic lateral loads a case applied (the colour of loads on the model). */
+  lateral: "#ff9f43",
+  /** Beams that cannot be designed (the cracked view's designed bars). */
+  failed: "#8b949e",
 };
 
 const RESULTS_LIGHT: typeof RESULTS_DARK = {
@@ -79,6 +86,8 @@ const RESULTS_LIGHT: typeof RESULTS_DARK = {
   link: "#5d6b7a",
   centreMass: "#7e22ce",
   centreRigidity: "#00838f",
+  lateral: "#d35400",
+  failed: "#9aa3ad",
 };
 
 /** Model colours of the current theme (dark until `setSceneTheme` is called). */

@@ -765,6 +765,11 @@ pub fn shear_rigidity(e: f64, nu: f64, t: f64) -> f64 {
     KAPPA * e / (2.0 * (1.0 + nu)) * t
 }
 
+/// kappa G t of a transverse shear modulus `g` (an orthotropic material's g13 or g23).
+pub fn transverse_rigidity(g: f64, t: f64) -> f64 {
+    KAPPA * g * t
+}
+
 #[cfg(test)]
 mod triangle_compatibility_tests {
     use super::*;

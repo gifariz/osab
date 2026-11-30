@@ -4,6 +4,8 @@ export interface MenuItem {
   label: string;
   run(): void;
   enabled?: boolean;
+  /** A tick before the label (an option that is on). */
+  checked?: boolean;
 }
 
 /** A right-click menu at a screen position. "-" entries are separators. */
@@ -13,7 +15,12 @@ export function ContextMenu(props: { x: number; y: number; items: (MenuItem | "-
     const close = (e: Event) => {
       if (!ref.current?.contains(e.target as Node)) props.onClose();
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && props.onClose();
+    // Esc closes the menu and nothing else (it would also end a drawing chain or clear the selection).
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      props.onClose();
+    };
     window.addEventListener("mousedown", close, true);
     window.addEventListener("keydown", key, true);
     window.addEventListener("wheel", props.onClose, true);
@@ -42,7 +49,7 @@ export function ContextMenu(props: { x: number; y: number; items: (MenuItem | "-
               item.run();
             }}
           >
-            <span className="check" />
+            <span className="check">{item.checked ? "✓" : ""}</span>
             <span className="label">{item.label}</span>
           </button>
         ),

@@ -1,0 +1,728 @@
+{
+  "title": "B78 nonprismatic frame sections (tapered cantilevers, a jump, variable lengths, end offsets, modifiers, a haunched fixed beam)",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "C",
+      "E": 25000000.0,
+      "nu": 0.2,
+      "weight": 25.0
+    }
+  ],
+  "sections": [
+    {
+      "id": "R1",
+      "A": 0.24,
+      "As2": 0.19999997200000358,
+      "As3": 0.19999997200000358,
+      "J": 0.005508134264954422,
+      "I22": 0.0017999999999999984,
+      "I33": 0.012799999999999987,
+      "depth": 0.8,
+      "width": 0.3
+    },
+    {
+      "id": "R2",
+      "A": 0.12,
+      "As2": 0.09999998600000179,
+      "As3": 0.09999998600000179,
+      "J": 0.0019527902806242283,
+      "I22": 0.0008999999999999992,
+      "I33": 0.0015999999999999983,
+      "depth": 0.4,
+      "width": 0.3
+    },
+    {
+      "id": "R3",
+      "A": 0.048,
+      "As2": 0.0399999944000014,
+      "As3": 0.03999999440000083,
+      "J": 0.0002731840106449752,
+      "I22": 0.0003600000000000001,
+      "I33": 0.00010239999999999995,
+      "depth": 0.16,
+      "width": 0.3
+    },
+    {
+      "id": "R1M",
+      "A": 0.24,
+      "As2": 0.19999997200000358,
+      "As3": 0.19999997200000358,
+      "J": 0.005508134264954422,
+      "I22": 0.0017999999999999984,
+      "I33": 0.012799999999999987,
+      "depth": 0.8,
+      "width": 0.3,
+      "modifiers": {
+        "I33": 0.5
+      }
+    },
+    {
+      "id": "R2M",
+      "A": 0.12,
+      "As2": 0.09999998600000179,
+      "As3": 0.09999998600000179,
+      "J": 0.0019527902806242283,
+      "I22": 0.0008999999999999992,
+      "I33": 0.0015999999999999983,
+      "depth": 0.4,
+      "width": 0.3,
+      "modifiers": {
+        "I33": 0.5
+      }
+    },
+    {
+      "id": "NP1",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R2",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "var_length": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP2",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R3",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "var_length": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP3",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R2",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "length": 1.5
+          },
+          {
+            "start": "R2",
+            "end": "R2",
+            "ei33": "linear",
+            "ei22": "linear",
+            "var_length": 1
+          },
+          {
+            "start": "R2",
+            "end": "R1",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "length": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP4",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R1",
+            "ei33": "linear",
+            "ei22": "linear",
+            "length": 2.0
+          },
+          {
+            "start": "R2",
+            "end": "R2",
+            "ei33": "linear",
+            "ei22": "linear",
+            "var_length": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP5",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R2",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "var_length": 1
+          },
+          {
+            "start": "R2",
+            "end": "R2",
+            "ei33": "linear",
+            "ei22": "linear",
+            "var_length": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP6",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1",
+            "end": "R2",
+            "ei33": "parabolic",
+            "ei22": "linear",
+            "var_length": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "NP1B",
+      "nonprismatic": {
+        "segments": [
+          {
+            "start": "R1M",
+            "end": "R2M",
+            "ei33": "cubic",
+            "ei22": "linear",
+            "var_length": 1
+          }
+        ]
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "id": "N1A",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "N1B",
+      "x": 4.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "N2A",
+      "x": 0.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "N2B",
+      "x": 4.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "N4A",
+      "x": 0.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "N4B",
+      "x": 4.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "N5A",
+      "x": 0.0,
+      "y": 30.0,
+      "z": 3.0
+    },
+    {
+      "id": "N5B",
+      "x": 4.0,
+      "y": 30.0,
+      "z": 3.0
+    },
+    {
+      "id": "N6A",
+      "x": 0.0,
+      "y": 40.0,
+      "z": 3.0
+    },
+    {
+      "id": "N6B",
+      "x": 4.0,
+      "y": 40.0,
+      "z": 3.0
+    },
+    {
+      "id": "N7A",
+      "x": 0.0,
+      "y": 50.0,
+      "z": 3.0
+    },
+    {
+      "id": "N7B",
+      "x": 4.0,
+      "y": 50.0,
+      "z": 3.0
+    },
+    {
+      "id": "N13A",
+      "x": 0.0,
+      "y": 60.0,
+      "z": 3.0
+    },
+    {
+      "id": "N13B",
+      "x": 4.0,
+      "y": 60.0,
+      "z": 3.0
+    },
+    {
+      "id": "N3A",
+      "x": 0.0,
+      "y": 70.0,
+      "z": 3.0
+    },
+    {
+      "id": "N3B",
+      "x": 8.0,
+      "y": 70.0,
+      "z": 3.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "N1A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N2A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N4A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N5A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N6A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N7A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N13A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N3A",
+      "fix": "fixed"
+    },
+    {
+      "node": "N3B",
+      "fix": "fixed"
+    }
+  ],
+  "frames": [
+    {
+      "id": "N1",
+      "type": "frame",
+      "nodes": [
+        "N1A",
+        "N1B"
+      ],
+      "material": "C",
+      "section": "NP1"
+    },
+    {
+      "id": "N2",
+      "type": "frame",
+      "nodes": [
+        "N2A",
+        "N2B"
+      ],
+      "material": "C",
+      "section": "NP2"
+    },
+    {
+      "id": "N4",
+      "type": "frame",
+      "nodes": [
+        "N4A",
+        "N4B"
+      ],
+      "material": "C",
+      "section": "NP4"
+    },
+    {
+      "id": "N5",
+      "type": "frame",
+      "nodes": [
+        "N5A",
+        "N5B"
+      ],
+      "material": "C",
+      "section": "NP5"
+    },
+    {
+      "id": "N6",
+      "type": "frame",
+      "nodes": [
+        "N6A",
+        "N6B"
+      ],
+      "material": "C",
+      "section": "NP6"
+    },
+    {
+      "id": "N7",
+      "type": "frame",
+      "nodes": [
+        "N7A",
+        "N7B"
+      ],
+      "material": "C",
+      "section": "NP1",
+      "end_offsets": {
+        "i": 0.4,
+        "j": 0.3
+      }
+    },
+    {
+      "id": "N13",
+      "type": "frame",
+      "nodes": [
+        "N13A",
+        "N13B"
+      ],
+      "material": "C",
+      "section": "NP1B"
+    },
+    {
+      "id": "N3",
+      "type": "frame",
+      "nodes": [
+        "N3A",
+        "N3B"
+      ],
+      "material": "C",
+      "section": "NP3"
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "TZ",
+      "node_loads": [
+        {
+          "node": "N1B",
+          "fz": -10.0
+        },
+        {
+          "node": "N2B",
+          "fz": -10.0
+        },
+        {
+          "node": "N4B",
+          "fz": -10.0
+        },
+        {
+          "node": "N5B",
+          "fz": -10.0
+        },
+        {
+          "node": "N6B",
+          "fz": -10.0
+        },
+        {
+          "node": "N7B",
+          "fz": -10.0
+        },
+        {
+          "node": "N13B",
+          "fz": -10.0
+        }
+      ],
+      "frame_loads": []
+    },
+    {
+      "id": "TY",
+      "node_loads": [
+        {
+          "node": "N1B",
+          "fy": 10.0
+        },
+        {
+          "node": "N2B",
+          "fy": 10.0
+        },
+        {
+          "node": "N4B",
+          "fy": 10.0
+        },
+        {
+          "node": "N5B",
+          "fy": 10.0
+        },
+        {
+          "node": "N6B",
+          "fy": 10.0
+        },
+        {
+          "node": "N7B",
+          "fy": 10.0
+        },
+        {
+          "node": "N13B",
+          "fy": 10.0
+        }
+      ],
+      "frame_loads": []
+    },
+    {
+      "id": "TX",
+      "node_loads": [
+        {
+          "node": "N1B",
+          "fx": 10.0
+        },
+        {
+          "node": "N2B",
+          "fx": 10.0
+        },
+        {
+          "node": "N4B",
+          "fx": 10.0
+        },
+        {
+          "node": "N5B",
+          "fx": 10.0
+        },
+        {
+          "node": "N6B",
+          "fx": 10.0
+        },
+        {
+          "node": "N7B",
+          "fx": 10.0
+        },
+        {
+          "node": "N13B",
+          "fx": 10.0
+        }
+      ],
+      "frame_loads": []
+    },
+    {
+      "id": "TT",
+      "node_loads": [
+        {
+          "node": "N1B",
+          "mx": 5.0
+        },
+        {
+          "node": "N2B",
+          "mx": 5.0
+        },
+        {
+          "node": "N4B",
+          "mx": 5.0
+        },
+        {
+          "node": "N5B",
+          "mx": 5.0
+        },
+        {
+          "node": "N6B",
+          "mx": 5.0
+        },
+        {
+          "node": "N7B",
+          "mx": 5.0
+        },
+        {
+          "node": "N13B",
+          "mx": 5.0
+        }
+      ],
+      "frame_loads": []
+    },
+    {
+      "id": "TM",
+      "node_loads": [
+        {
+          "node": "N1B",
+          "my": 5.0
+        },
+        {
+          "node": "N2B",
+          "my": 5.0
+        },
+        {
+          "node": "N4B",
+          "my": 5.0
+        },
+        {
+          "node": "N5B",
+          "my": 5.0
+        },
+        {
+          "node": "N6B",
+          "my": 5.0
+        },
+        {
+          "node": "N7B",
+          "my": 5.0
+        },
+        {
+          "node": "N13B",
+          "my": 5.0
+        }
+      ],
+      "frame_loads": []
+    },
+    {
+      "id": "UZ",
+      "node_loads": [],
+      "frame_loads": [
+        {
+          "type": "uniform",
+          "frame": "N1",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N2",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N4",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N5",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N6",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N7",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N13",
+          "dir": "Z",
+          "w": -10.0
+        },
+        {
+          "type": "uniform",
+          "frame": "N3",
+          "dir": "Z",
+          "w": -10.0
+        }
+      ]
+    },
+    {
+      "id": "PZ",
+      "node_loads": [],
+      "frame_loads": [
+        {
+          "type": "point",
+          "frame": "N1",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N2",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N4",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N5",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N6",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N7",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N13",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        },
+        {
+          "type": "point",
+          "frame": "N3",
+          "dir": "Z",
+          "p": -20.0,
+          "at": 3.0
+        }
+      ]
+    },
+    {
+      "id": "SW",
+      "self_weight": 1.0
+    }
+  ],
+  "mass_source": {
+    "elements": true,
+    "joint_masses": false,
+    "lateral_only": false,
+    "lump_at_stories": false
+  },
+  "modal": {
+    "id": "Modal",
+    "modes": 21
+  }
+}

@@ -101,10 +101,7 @@ pub fn expand(model: &Model) -> Result<(Model, Stored), Error> {
             corners.push(xyz[*i]);
         }
         let ax = area_axes(&corners, a.angle);
-        let plane = Plane {
-            origin: corners[0],
-            axes: ax,
-        };
+        let plane = Plane::flat(corners[0], ax);
         let slope = axes::dot(ax[2], [0.0, 0.0, 1.0])
             .abs()
             .clamp(0.0, 1.0)
@@ -207,6 +204,8 @@ pub fn expand(model: &Model) -> Result<(Model, Stored), Error> {
                 area_spring: a.area_spring.clone(),
                 pier: a.pier.clone(),
                 spandrel: a.spandrel.clone(),
+                cracking: a.cracking,
+                load_set: a.load_set.clone(),
                 diaphragm: a.diaphragm.clone(),
                 opening: false,
                 mesh: Some(AreaMesh::Word(AreaMeshWord::None)),
@@ -334,10 +333,7 @@ pub fn expand(model: &Model) -> Result<(Model, Stored), Error> {
             .filter(|b| !b.opening && !b.section.is_empty())
             .filter_map(|b| {
                 let c = corners_of(b)?;
-                let plane = Plane {
-                    origin: c[0],
-                    axes: area_axes(&c, b.angle),
-                };
+                let plane = Plane::flat(c[0], area_axes(&c, b.angle));
                 let c2 = c.iter().map(|q| plane.to2(*q)).collect();
                 Some((b.user_mesh.is_some(), plane, c2))
             })

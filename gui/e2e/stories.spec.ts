@@ -3,7 +3,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { clickAt, menu, openApp } from "./helpers";
+import { clickAt, menu, openApp, elevation } from "./helpers";
 
 /** Stories Base 0, Story1 3, Story2 6: columns at x = 0 and 6 on both stories and a beam at each level. */
 async function openFrame(page: Page) {
@@ -43,7 +43,7 @@ const model = (page: Page) => page.evaluate(() => window.__osab!.state().model);
 test("Story Data: a new height moves the stories above, a new story and a deleted one", async ({ page }) => {
   await openFrame(page);
   await menu(page, "Define", "Story Data");
-  const dlg = page.getByRole("dialog", { name: "Story Data" });
+  const dlg = page.getByRole("dialog", { name: "Stories and Grid" });
   await dlg.getByLabel("Story height 1").fill("4");
   await dlg.getByRole("button", { name: "OK" }).click();
   let m = await model(page);
@@ -73,7 +73,7 @@ test("Story Data: a new height moves the stories above, a new story and a delete
 
 test("labels show in Properties; All stories selects the same label on every story", async ({ page }) => {
   await openFrame(page);
-  await page.getByRole("button", { name: "Elev X-Z" }).click();
+  await elevation(page, "X-Z");
   await clickAt(page, [0, 0, 1.5]); // the Story1 column at x = 0
   const props = page.getByLabel("Assignments and loads");
   await expect(props).toContainText("C1");

@@ -91,6 +91,7 @@ impl From<Error> for ErrorReport {
                 }));
                 "too_big_for_memory"
             }
+            Error::TempFile(_) => "io",
         };
         r
     }
@@ -121,15 +122,18 @@ pub fn orient_value(model: serde_json::Value) -> Result<Oriented, ErrorReport> {
     Ok(Oriented { model, reversed })
 }
 
-/// A spectrum function's points as an analysis uses them, and for ASCE 7-16 its coefficients.
+/// A spectrum function's points as an analysis uses them, and for ASCE 7-16 and KDS 41 17 00 its
+/// coefficients.
 #[derive(Debug, Serialize)]
 pub struct SpectrumPoints {
     pub points: Vec<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asce7_16: Option<AsceValues>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kds41_17_00: Option<AsceValues>,
 }
 
-/// Fa, Fv, SDS and SD1 of an ASCE 7-16 function.
+/// Fa, Fv, SDS and SD1 of an ASCE 7-16 or KDS function (Fa and Fv 0 where SDS and SD1 are given).
 #[derive(Debug, Serialize)]
 pub struct AsceValues {
     pub fa: f64,
@@ -153,9 +157,15 @@ pub fn spectrum_value(function: serde_json::Value) -> Result<SpectrumPoints, Err
             sd1,
         }
     });
+    let kds41_17_00 = f.kds41_17_00.as_ref().and_then(|k| {
+        let (fa, fv) = k.coefficients().unwrap_or((0.0, 0.0));
+        let (sds, sd1) = k.sds_sd1()?;
+        Some(AsceValues { fa, fv, sds, sd1 })
+    });
     Ok(SpectrumPoints {
         points: f.table(),
         asce7_16,
+        kds41_17_00,
     })
 }
 
@@ -188,6 +198,32 @@ mod tests {
         )
         .contains("fa and fv"));
         assert!(err(json!({"id": "E", "points": []})).contains("no points"));
+        // KDS: S from the zone, Fa and Fv by the site class (S4 at S 0.22: 1.36, 1.96).
+        let p =
+            spectrum_value(json!({"id": "K", "kds41_17_00": {"zone": "I", "site": "S4"}})).unwrap();
+        let k = p.kds41_17_00.unwrap();
+        assert!((k.fa - 1.36).abs() < 1e-12 && (k.fv - 1.96).abs() < 1e-12);
+        assert!((k.sds - 2.0 / 3.0 * 2.5 * 1.36 * 0.22).abs() < 1e-12);
+        assert!((p.points[0][1] - 0.4 * k.sds).abs() < 1e-12);
+        let p = spectrum_value(json!({"id": "A", "asce7_22": {"sds": 1.0, "sd1": 0.6, "tl": 8}}))
+            .unwrap();
+        assert_eq!(p.points[1], [0.12, 1.0]);
+        assert!(
+            err(json!({"id": "B", "asce7_22": {"sds": 1.0, "sm1": 0.6, "tl": 8}}))
+                .contains("sms and sm1")
+        );
+        assert!(
+            err(json!({"id": "C", "kds41_17_00": {"zone": "III", "site": "S4"}}))
+                .contains("I or II")
+        );
+        assert!(
+            err(json!({"id": "D", "kds41_17_00": {"sds": 0.5, "sd1": 0.3, "site": "S4"}}))
+                .contains("not both")
+        );
+        assert!(err(
+            json!({"id": "E", "points": [[0, 1]], "asce7_22": {"sds": 1, "sd1": 1, "tl": 8}})
+        )
+        .contains("one of points"));
     }
 
     fn beam(fix: serde_json::Value) -> serde_json::Value {

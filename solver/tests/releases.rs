@@ -115,9 +115,11 @@ fn releases_follow_the_end_order() {
     assert!(c.reaction(&"2".into()).unwrap().my.abs() < 1e-9);
 }
 
+/// Releases that leave the member a mechanism of its own (a component released at both ends) are taken (the
+/// rule in docs/SOURCES.md); a truss takes no releases.
 #[test]
-fn unstable_releases_and_trusses_are_refused() {
-    let refused = |rel: Value, kind: &str| {
+fn both_end_releases_are_taken_and_trusses_take_none() {
+    let model = |rel: Value, kind: &str| {
         Model::from_json(
             &json!({
                 "materials": [{"id": "S", "E": E, "nu": 0.3}],
@@ -129,19 +131,18 @@ fn unstable_releases_and_trusses_are_refused() {
             })
             .to_string(),
         )
+    };
+    for rel in [
+        json!({"i": ["T"], "j": ["T"]}),
+        json!({"i": ["P"], "j": ["P"]}),
+        json!({"i": ["V2"], "j": ["V2"]}),
+        json!({"i": ["M3", "V2"], "j": ["M3"]}),
+        json!({"i": ["M2"], "j": ["M2", "V3"]}),
+    ] {
+        assert!(model(rel.clone(), "frame").is_ok(), "{rel}");
+    }
+    assert!(model(json!({"i": ["M3"]}), "truss")
         .unwrap_err()
         .to_string()
-    };
-    assert!(
-        refused(json!({"i": ["T"], "j": ["T"]}), "frame").contains("T is released at both ends")
-    );
-    assert!(
-        refused(json!({"i": ["P"], "j": ["P"]}), "frame").contains("P is released at both ends")
-    );
-    assert!(refused(json!({"i": ["V2"], "j": ["V2"]}), "frame").contains("V2 is released"));
-    assert!(refused(json!({"i": ["M3", "V2"], "j": ["M3"]}), "frame")
-        .contains("M3 is released at both ends and V2"));
-    assert!(refused(json!({"i": ["M2"], "j": ["M2", "V3"]}), "frame")
-        .contains("M2 is released at both ends and V3"));
-    assert!(refused(json!({"i": ["M3"]}), "truss").contains("truss"));
+        .contains("truss"));
 }

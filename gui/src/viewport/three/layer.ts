@@ -20,6 +20,44 @@ import type { MaterialPool } from "./materials";
 
 /** Support symbols' size in CSS pixels. */
 export const GLYPH_PX = 26;
+
+type GlyphKind = SceneData["glyphs"][number]["kind"];
+const SUPPORTS: ReadonlySet<GlyphKind> = new Set(["fixed", "pinned", "roller", "partial"]);
+
+/**
+ * A support as a small 3D figure of lines below its joint, in arrow lengths (the view scales them to the screen):
+ * pinned a pyramid with its tip at the joint, fixed a box under it, roller a pyramid on a second base, partial a
+ * small cube. Seen from above they read as a support in plan too.
+ */
+export function supportLines(kind: GlyphKind): [Vec3, Vec3][] {
+  const square = (w: number, z: number): Vec3[] => [
+    [-w, -w, z],
+    [w, -w, z],
+    [w, w, z],
+    [-w, w, z],
+  ];
+  const ring = (q: Vec3[]): [Vec3, Vec3][] => q.map((p, k) => [p, q[(k + 1) % q.length]]);
+  const pyramid = (w: number, h: number): [Vec3, Vec3][] => [...ring(square(w, -h)), ...square(w, -h).map((p): [Vec3, Vec3] => [[0, 0, 0], p])];
+  const box = (w: number, z0: number, z1: number): [Vec3, Vec3][] => {
+    const [a, b] = [square(w, z0), square(w, z1)];
+    return [...ring(a), ...ring(b), ...a.map((p, k): [Vec3, Vec3] => [p, b[k]])];
+  };
+  switch (kind) {
+    case "pinned":
+      return pyramid(0.22, 0.4);
+    case "fixed": {
+      const base = square(0.25, -0.3);
+      // The box, with the diagonals of its bottom (hatching seen from below and the side).
+      return [...box(0.25, 0, -0.3), [base[0], base[2]], [base[1], base[3]]];
+    }
+    case "roller":
+      return [...pyramid(0.22, 0.4), ...ring(square(0.22, -0.5))];
+    case "partial":
+      return box(0.12, 0, -0.24);
+    default:
+      return [];
+  }
+}
 /** Batches of see-through faces with more objects than this are sorted only when the view is at rest. */
 const SORT_WHILE_MOVING = 50000;
 
@@ -75,6 +113,20 @@ interface ObjectItems {
   dots: number[];
 }
 
+/** Items drawn at a fixed size on screen: their anchors and offsets (3 numbers per point), moved by `placeScreenItems`. */
+interface ScreenItems {
+  lines: LineSegments2 | null;
+  lineAnchor: Float32Array;
+  lineOffset: Float32Array;
+  cones: THREE.InstancedMesh | null;
+  /** Per cone: anchor, offset of its tip, direction, arrow length (in offset units). */
+  coneData: { anchor: THREE.Vector3; tip: THREE.Vector3; dir: THREE.Vector3; len: number }[];
+  labels: { object: CSS2DObject; anchor: Vec3; offset: Vec3 }[];
+}
+
+/** Model length per unit of offset at a point (the view's screen scale there: nearer points get less). */
+export type ScreenScaleAt = (x: number, y: number, z: number) => number;
+
 interface DotGroup {
   object: THREE.Points;
   color: Float32Array;
@@ -83,8 +135,12 @@ interface DotGroup {
   baseSize: Float32Array;
 }
 
+let layerIds = 0;
+
 export class SceneLayer {
   readonly group = new THREE.Group();
+  /** A number of its own, so a view can tell when its layers changed. */
+  readonly id = ++layerIds;
   private lines: LineBatch[] = [];
   private faces: FaceBatch[] = [];
   private dots: DotGroup[] = [];
@@ -92,6 +148,7 @@ export class SceneLayer {
   private styled = new Map<string, PickStyle>();
   private disposables: { dispose(): void }[] = [];
   private opaque = 0;
+  private screen: ScreenItems = { lines: null, lineAnchor: new Float32Array(), lineOffset: new Float32Array(), cones: null, coneData: [], labels: [] };
 
   /**
    * `order`: the render order of the layer's first opaque part (the next ones follow it closely); `styled`:
@@ -109,6 +166,7 @@ export class SceneLayer {
     this.buildDots(d, motion);
     this.buildGlyphs(d);
     this.buildLabels(d);
+    this.buildScreenItems(d);
     if (motion) this.group.traverse((o) => (o.frustumCulled = false));
   }
 
@@ -215,15 +273,133 @@ export class SceneLayer {
     }
   }
 
-  private buildLines(d: SceneData, motion: boolean) {
-    const items: LineItem[] = d.lines.map((l) => ({ ...l, dashed: !!l.dashed, opacity: l.opacity ?? 1 }));
+  /**
+   * Lines, arrows and texts drawn at a fixed size on screen (loads): one buffer of lines and one set of arrow heads,
+   * placed by `placeScreenItems`.
+   */
+  private buildScreenItems(d: SceneData) {
+    const pts: [Vec3, Vec3][] = [];
+    const color: number[] = [];
+    // Supports: their 3D figures, anchored at the joint.
+    for (const gl of d.glyphs) {
+      if (!SUPPORTS.has(gl.kind)) continue;
+      const p = gl.position;
+      const c = rgb(gl.color);
+      for (const [a, b] of supportLines(gl.kind)) {
+        pts.push([p, [p[0] + a[0], p[1] + a[1], p[2] + a[2]]], [p, [p[0] + b[0], p[1] + b[1], p[2] + b[2]]]);
+        color.push(...c, ...c);
+      }
+    }
+
+    let lineWidth = 0;
+    for (const l of d.lines) {
+      if (!l.anchors) continue;
+      pts.push([l.anchors[0], l.a], [l.anchors[1], l.b]);
+      color.push(...rgb(l.color), ...rgb(l.color));
+      lineWidth = Math.max(lineWidth, l.width);
+    }
     for (const ar of d.arrows) {
-      if (ar.tail.every((v, k) => v === ar.head[k])) continue;
+      if (!ar.anchor || ar.tail.every((v, k) => v === ar.head[k])) continue;
+      pts.push([ar.anchor, ar.tail], [ar.anchor, ar.head]);
+      color.push(...rgb(ar.color), ...rgb(ar.color));
+      lineWidth = Math.max(lineWidth, 2);
+    }
+    const S = this.screen;
+    if (pts.length) {
+      S.lineAnchor = new Float32Array(pts.flatMap(([a]) => a));
+      S.lineOffset = new Float32Array(pts.flatMap(([a, p]) => [p[0] - a[0], p[1] - a[1], p[2] - a[2]]));
+      const g = new LineSegmentsGeometry();
+      // A copy: the geometry keeps the array it is given as its buffer.
+      g.setPositions(S.lineAnchor.slice());
+      g.setColors(color);
+      const n = pts.length / 2;
+      const db = new THREE.InstancedInterleavedBuffer(new Float32Array(2 * n), 2, 1);
+      g.setAttribute("instanceDistanceStart", new THREE.InterleavedBufferAttribute(db, 1, 0));
+      g.setAttribute("instanceDistanceEnd", new THREE.InterleavedBufferAttribute(db, 1, 1));
+      g.setAttribute("instanceDash", new THREE.InstancedBufferAttribute(new Float32Array(n), 1));
+      S.lines = new LineSegments2(g, this.pool.line(lineWidth, 1, false));
+      S.lines.frustumCulled = false;
+      this.inOrder(S.lines);
+      this.group.add(S.lines);
+      this.disposables.push(g);
+    }
+    const heads: { anchor: Vec3; head: Vec3; dir: THREE.Vector3; len: number; color: string }[] = [];
+    for (const ar of d.arrows) {
+      if (!ar.anchor) continue;
+      const dir = new THREE.Vector3(...ar.head).sub(new THREE.Vector3(...ar.tail));
+      const len = dir.length();
+      if (len === 0) continue;
+      dir.normalize();
+      heads.push({ anchor: ar.anchor, head: ar.head, dir, len, color: ar.color });
+      if (ar.double) heads.push({ anchor: ar.anchor, head: ar.head.map((v, k) => v - dir.getComponent(k) * len * 0.22) as Vec3, dir, len, color: ar.color });
+    }
+    if (heads.length) {
+      const cone = new THREE.ConeGeometry(1, 1, 12);
+      S.cones = new THREE.InstancedMesh(cone, this.pool.cones(), heads.length);
+      S.cones.frustumCulled = false;
+      heads.forEach((h, i) => {
+        S.coneData.push({ anchor: new THREE.Vector3(...h.anchor), tip: new THREE.Vector3(...h.head).sub(new THREE.Vector3(...h.anchor)), dir: h.dir, len: h.len });
+        S.cones!.setColorAt(i, new THREE.Color(h.color));
+      });
+      this.inOrder(S.cones);
+      this.group.add(S.cones);
+      this.disposables.push(cone, S.cones);
+    }
+    this.placeScreenItems(() => 1);
+  }
+
+  /** Whether the layer has items drawn at a fixed size on screen. */
+  get hasScreenItems() {
+    const S = this.screen;
+    return !!S.lines || !!S.cones || S.labels.length > 0;
+  }
+
+  /** Puts the fixed-size items where they are drawn at the view's screen scale (each at its anchor's). */
+  placeScreenItems(scaleAt: ScreenScaleAt) {
+    const S = this.screen;
+    if (S.lines) {
+      const A = S.lineAnchor;
+      const p = new Float32Array(A.length);
+      for (let i = 0; i < p.length; i += 3) {
+        const s = scaleAt(A[i], A[i + 1], A[i + 2]);
+        for (let k = 0; k < 3; k++) p[i + k] = A[i + k] + S.lineOffset[i + k] * s;
+      }
+      const g = S.lines.geometry as LineSegmentsGeometry;
+      const start = g.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
+      start.data.array.set(p);
+      start.data.needsUpdate = true;
+    }
+    if (S.cones) {
+      const q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      const m = new THREE.Matrix4();
+      const at = new THREE.Vector3();
+      S.coneData.forEach((c, i) => {
+        q.setFromUnitVectors(up, c.dir);
+        const s = scaleAt(c.anchor.x, c.anchor.y, c.anchor.z);
+        const len = c.len * s;
+        at.copy(c.anchor).addScaledVector(c.tip, s).addScaledVector(c.dir, -len * 0.11);
+        m.compose(at, q, new THREE.Vector3(len * 0.07, len * 0.22, len * 0.07));
+        S.cones!.setMatrixAt(i, m);
+      });
+      S.cones.instanceMatrix.needsUpdate = true;
+    }
+    for (const l of S.labels) {
+      const s = scaleAt(...l.anchor);
+      l.object.position.set(l.anchor[0] + l.offset[0] * s, l.anchor[1] + l.offset[1] * s, l.anchor[2] + l.offset[2] * s);
+    }
+  }
+
+  private buildLines(d: SceneData, motion: boolean) {
+    const items: LineItem[] = d.lines.filter((l) => !l.anchors).map((l) => ({ ...l, dashed: !!l.dashed, opacity: l.opacity ?? 1 }));
+    for (const ar of d.arrows) {
+      if (ar.anchor || ar.tail.every((v, k) => v === ar.head[k])) continue;
       items.push({ a: ar.tail, b: ar.head, color: ar.color, width: 2, dashed: false, opacity: 1 });
     }
     // Arrow heads: copies of one cone (radius 0.07 and height 0.22 of the arrow, its tip at the head).
     const heads: { at: THREE.Vector3; dir: THREE.Vector3; len: number; color: string }[] = [];
     for (const ar of d.arrows) {
+      if (ar.anchor) continue;
       const tail = new THREE.Vector3(...ar.tail);
       const head = new THREE.Vector3(...ar.head);
       const dir = head.clone().sub(tail);
@@ -339,6 +515,7 @@ export class SceneLayer {
       const position = new Float32Array(3 * n);
       const color = new Float32Array(3 * n);
       const size = new Float32Array(n);
+      const joint = new Float32Array(n);
       const moved = motion ? new Float32Array(3 * n) : null;
       const gi = this.dots.length;
       list.forEach((i, k) => {
@@ -346,6 +523,7 @@ export class SceneLayer {
         position.set(p.position, 3 * k);
         color.set(rgb(p.color), 3 * k);
         size[k] = p.size;
+        joint[k] = p.pick?.kind === "node" ? 1 : 0;
         if (moved && p.motion) moved.set(p.motion, 3 * k);
         this.items(p.pick)?.dots.push(gi, k);
       });
@@ -353,6 +531,8 @@ export class SceneLayer {
       g.setAttribute("position", new THREE.BufferAttribute(position, 3));
       g.setAttribute("color", new THREE.BufferAttribute(color, 3));
       g.setAttribute("psize", new THREE.BufferAttribute(size, 1));
+      // Joints grow with the zoom; other dots (release dots, centres) follow the symbol size.
+      g.setAttribute("pjoint", new THREE.BufferAttribute(joint, 1));
       if (moved) g.setAttribute("motion", new THREE.BufferAttribute(moved, 3));
       const object = new THREE.Points(g, this.pool.dots(motion));
       // Before the see-through faces, which then dim the dots behind them.
@@ -364,16 +544,21 @@ export class SceneLayer {
   }
 
   private buildGlyphs(d: SceneData) {
-    const kinds = new Map<string, { kind: (typeof d.glyphs)[number]["kind"]; color: string; at: number[] }>();
+    const kinds = new Map<string, { kind: (typeof d.glyphs)[number]["kind"]; color: string; at: number[]; toward: number[] }>();
     for (const gl of d.glyphs) {
+      // Supports are drawn in 3D with the fixed-size items.
+      if (SUPPORTS.has(gl.kind)) continue;
       const key = `${gl.kind}|${gl.color}`;
       let k = kinds.get(key);
-      if (!k) kinds.set(key, (k = { kind: gl.kind, color: gl.color, at: [] }));
+      if (!k) kinds.set(key, (k = { kind: gl.kind, color: gl.color, at: [], toward: [] }));
       k.at.push(...gl.position);
+      k.toward.push(...(gl.toward ?? gl.position));
     }
     for (const k of kinds.values()) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(k.at, 3));
+      // Links: the symbol is turned towards the link's end j.
+      if (k.kind === "link") g.setAttribute("toward", new THREE.Float32BufferAttribute(k.toward, 3));
       const object = new THREE.Points(g, this.pool.glyph(k.kind, k.color, GLYPH_PX));
       // Before the see-through faces, which then dim the symbols behind them.
       object.renderOrder = -3;
@@ -396,6 +581,7 @@ export class SceneLayer {
       div.textContent = lb.text;
       const obj = new CSS2DObject(div);
       obj.position.set(...lb.position);
+      if (lb.anchor) this.screen.labels.push({ object: obj, anchor: lb.anchor, offset: lb.position.map((v, k) => v - lb.anchor![k]) as Vec3 });
       if (lb.className === "lbl-node") obj.center.set(-0.25, 1.15);
       else if (lb.className === "lbl-elem") obj.center.set(0.5, 1.2);
       // A diaphragm's name: below and to the right of its centre dot, clear of member texts above it.

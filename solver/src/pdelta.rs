@@ -18,6 +18,10 @@ pub const TOLERANCE: f64 = 1e-4;
 /// Constant-stiffness iterations first, then Newton iterations, at most.
 pub const CONSTANT_STIFFNESS: usize = 10;
 pub const NEWTON: usize = 40;
+/// A P-Delta load that does not converge: the iteration with the lowest relative unbalance is used when
+/// that unbalance is at most this; above it the results are without P-Delta (an iterate that far from
+/// balance has meaningless axial forces).
+pub const USABLE: f64 = 0.1;
 
 /// Whether the constant-stiffness iterations stop, given the relative unbalance of each so far: when
 /// they run out, or when the unbalance has grown twice in a row (the first iteration's not compared).
@@ -109,8 +113,13 @@ pub fn mean_axial(end: &[f64; 12], loads: &[LocalLoad], l: f64) -> f64 {
 pub fn relative_unbalance(r: &[f64], loads: &[f64], reactions: &[f64]) -> f64 {
     let sq = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>();
     let f = (sq(loads) + sq(reactions)).sqrt();
+    let rr = sq(r).sqrt();
+    // Displacements gone infinite (a part held by almost nothing, or buckling) never count as converged.
+    if !(f.is_finite() && rr.is_finite()) {
+        return f64::INFINITY;
+    }
     if f > 0.0 {
-        sq(r).sqrt() / f
+        rr / f
     } else {
         0.0
     }
@@ -119,6 +128,20 @@ pub fn relative_unbalance(r: &[f64], loads: &[f64], reactions: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn infinite_or_nan_forces_are_never_converged() {
+        assert_eq!(relative_unbalance(&[f64::NAN], &[1.0], &[]), f64::INFINITY);
+        assert_eq!(
+            relative_unbalance(&[1.0], &[f64::INFINITY], &[]),
+            f64::INFINITY
+        );
+        assert_eq!(
+            relative_unbalance(&[0.0], &[0.0], &[f64::NAN]),
+            f64::INFINITY
+        );
+        assert!(relative_unbalance(&[1e-6], &[1.0], &[]) < 1e-5);
+    }
 
     #[test]
     fn newton_gives_up_after_four_steps_without_a_new_lowest_unbalance() {

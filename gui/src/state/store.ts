@@ -2,6 +2,7 @@
 // Model edits go through `edit`, which records undo, marks the file changed, brings the objects' labels
 // up to date and clears results.
 
+import { consumeConversion } from "../model/fileUnits";
 import { create } from "zustand";
 
 import { t } from "../i18n";
@@ -11,7 +12,8 @@ import { filteredOut } from "../scene/mesh";
 import type { PickRef } from "../scene/types";
 import { defaultViewOptions, viewOptionsOf, type ViewOptions } from "../scene/viewOptions";
 import type { CaseResult, Component, FrameKind, Id, MeshInfo, ModeShape, Model, Results, ShellView, Vec3 } from "../model/types";
-import { LOADED_CASES, LOADED_MODES, headOf, pendingCase } from "../ipc/resultCases";
+import { LOADED_CASES, LOADED_MODES, headOf, pendingCase, withKind } from "../ipc/resultCases";
+import type { ResultKind } from "../model/types";
 import { unitSystemOf, type UnitSystem } from "../units/units";
 
 export type { PickRef };
@@ -31,7 +33,9 @@ export interface ViewSpec {
   at: number;
 }
 
-export type DisplayMode = "model" | "deformed" | "forces" | "shells" | "reactions" | "modes";
+export type DisplayMode = "model" | "deformed" | "forces" | "shells" | "cracked" | "reactions" | "lateral" | "modes";
+/** Which loads of the pattern shown are drawn: joint (and user wind) point loads, frame loads, area loads, or all. */
+export type LoadTypes = "all" | "point" | "frame" | "area";
 
 export interface Display {
   mode: DisplayMode;
@@ -45,15 +49,31 @@ export interface Display {
   tensionSide: boolean;
   /** Load case whose loads are drawn on the model (null = none). */
   loadsPattern: Id | null;
+  /** Which of its loads are drawn. */
+  loadTypes: LoadTypes;
   /** View > Set Display Options (Ctrl+W): texts, symbols, object types and effects (saved in the model file). */
   options: ViewOptions;
   /** Shell force shown as contours (Display > Shell Forces). */
   shellComponent: ShellView;
   /** Contours averaged at joints (smooth) or per element corner (not averaged). */
   averaged: boolean;
+  /** Cracked factors shown: of local direction 1 (m11) or 2 (m22). */
+  crackedDir: "m11" | "m22";
+  /** The cracked view shows the factors, or the designed floor bars at the bottom or top (direction from crackedDir). */
+  crackedShow: "factors" | "bottom" | "top";
+  /** Designed bars shown of the floors or the beams (when both have them). */
+  crackedOf: "floors" | "beams";
   /** Display > Mode Shape: the mode shown (1-based) and whether it moves. */
   modeNumber: number;
   animate: boolean;
+  /** Decimals of the load and result values shown (null: automatic, 4 significant digits). */
+  decimals: number | null;
+  /** Reaction components drawn (all six by default). */
+  reactionComponents: string[];
+  /** Colour range of shell contours (null: Auto, from the values shown). */
+  contourRange: { min: number; max: number } | null;
+  /** Deformed shape: areas coloured by a displacement ("none": plain). */
+  deformedContour: "none" | "U" | "UX" | "UY" | "UZ";
 }
 
 /** Joints, members, links and areas (by id). */
@@ -105,18 +125,24 @@ export type DialogName =
   | "jointMasses"
   | "massSource"
   | "pDelta"
+  | "cracking"
   | "spectrumFunctions"
   | "areaModifiers"
   | "areaSections"
   | "areaAssign"
   | "areaLoads"
+  | "divideFrames"
   | "divideAreas"
+  | "mergeFloorAreas"
   | "jointCoords"
   | "grid"
   | "storyData"
   | "tables"
   | "about"
   | "examples"
+  | "importReport"
+  | "exportText"
+  | "exportReport"
   | "welcome"
   | "check"
   | "preferences"
@@ -127,10 +153,20 @@ export type DialogName =
   | "spandrelLabels"
   | "meshSettings"
   | "angleLimits"
+  | "beamTorsion"
   | "areaMesh"
+  | "areaCracking"
+  | "frameCracking"
+  | "frameOutputStations"
+  | "loadSets"
+  | "assignLoadSet"
+  | "objectProps"
+  | "snapOptions"
   | "floorMeshing"
   | "specialJoint"
   | "lineSpringProps"
+  | "linkProps"
+  | "toolbars"
   | "areaSpringProps"
   | "lineSprings"
   | "areaSprings"
@@ -150,6 +186,8 @@ export interface PointPick {
 export interface Notice {
   text: string;
   level: "info" | "error";
+  /** Stays until clicked, with a Copy button (errors of the app's own code, to report). */
+  sticky?: boolean;
 }
 
 export interface DrawProps {
@@ -160,6 +198,8 @@ export interface DrawProps {
   areaSection: Id;
   /** Draw Area draws openings (the "Opening" choice of the area section list). */
   opening?: boolean;
+  /** Draw Link: the link property of new links ("" or absent = rigid links). */
+  linkProperty?: Id;
 }
 
 interface State {
@@ -182,6 +222,11 @@ interface State {
   /** Points being picked for a dialog (it is hidden meanwhile); null when not picking. */
   pick: PointPick | null;
   view: ViewSpec;
+  /** Every view of the model (several side by side, or as tabs); `view` is the active one's. */
+  views: ViewSpec[];
+  activeView: number;
+  /** Several views: side by side, or one at a time as tabs. */
+  viewLayout: "side" | "tabs";
   results: Results | null;
   /** Goes up with every new set of results (a run, or results opened with the model). */
   resultsRun: number;
@@ -193,6 +238,8 @@ interface State {
   meshView: MeshInfo | null;
   running: boolean;
   display: Display;
+  /** Open windows, the one used last at the end. */
+  windows: { name: DialogName; item: Id | null; seq: number }[];
   dialog: DialogName | null;
   notice: Notice | null;
   /** Solver notes from the last run. */
@@ -205,15 +252,18 @@ interface State {
   loadId: number;
   /** Objects hidden in the views (not saved in the model file). */
   hidden: Selection;
+  /** The hidden objects before the last change of what is shown (Restore Previous Visibility). */
+  prevHidden: Selection;
   /** Left panel tab: the model explorer tree or the properties of the current tool/selection. */
-  leftTab: "model" | "properties";
+  leftTab: "model" | "properties" | "results";
   /** One story / All stories: with all stories, a click in the views selects the objects of the same label on every story. */
   allStories: boolean;
   setAllStories(on: boolean): void;
   /** Item a Define dialog opens on (e.g. the material double-clicked in the explorer). */
   dialogItem: Id | null;
 
-  edit(fn: (m: Model) => Model, keepSelection?: boolean): boolean;
+  /** `keepResults`: the results stay (the caller deletes those the change makes wrong). */
+  edit(fn: (m: Model) => Model, keepSelection?: boolean, keepResults?: boolean): boolean;
   /** Display units: saved in the model file, but not an edit (no undo, results stay). */
   setUnitSystem(system: UnitSystem): void;
   /** The cases set not to run (Analyze > Load Cases to Run): saved in the model file, but not an edit (no undo, results stay). */
@@ -224,15 +274,25 @@ interface State {
   redo(): void;
   load(model: Model, fileName: string, filePath: string | null): void;
   markSaved(fileName: string, filePath: string | null): void;
-  select(picks: PickRef[], mode: "replace" | "add" | "toggle"): void;
+  select(picks: PickRef[], mode: "replace" | "add" | "toggle" | "remove"): void;
   clearSelection(): void;
   setTool(tool: Tool): void;
   setMeasureStart(p: Vec3 | null): void;
   setView(view: ViewSpec): void;
+  /** Makes a view the active one (the toolbar's view buttons and PgUp / PgDn act on it). */
+  setActiveView(i: number): void;
+  /** Adds a view (a 3D view; at most four) and makes it the active one. */
+  addView(): void;
+  /** Closes a view (the last one stays). */
+  closeView(i: number): void;
+  setViewLayout(layout: "side" | "tabs"): void;
   setDisplay(patch: Partial<Display>): void;
   setResults(results: Results | null): void;
   /** A case's values, fetched for results on demand; the oldest loaded case beyond a few is dropped again. */
-  putCase(run: number, index: number, values: CaseResult): void;
+  /** A kind of a case's values, fetched for run `run` (dropped when the results changed since). */
+  putCaseKind(run: number, index: number, kind: ResultKind, values: Partial<CaseResult>): void;
+  /** The kinds worked out after the run were deleted: every case keeps its primary results only. */
+  dropDerivedKinds(): void;
   /** A mode's shape, fetched when a view shows the mode; the oldest loaded shape beyond a few is dropped again. */
   putModeShape(run: number, index: number, shape: ModeShape): void;
   setMeshView(mesh: MeshInfo | null): void;
@@ -244,16 +304,25 @@ interface State {
   startPick(need: 1 | 2, done: (points: Vec3[]) => void): void;
   addPickPoint(p: Vec3): void;
   cancelPick(): void;
+  /** Opens a window (or brings it to the front with this item); null closes the window used last. */
   openDialog(d: DialogName | null, item?: Id | null): void;
+  /** Closes one window. */
+  closeDialog(d: DialogName): void;
+  /** Brings a window to the front. */
+  focusDialog(d: DialogName): void;
   /** Hides objects (they leave the selection too). */
   hide(objects: Partial<Selection>): void;
   show(objects: Partial<Selection>): void;
   showAll(): void;
   /** Hides every joint, member and link except these. */
   showOnly(objects: Partial<Selection>): void;
+  /** Shows what is hidden and hides what is shown. */
+  invertVisibility(): void;
+  /** Goes back to what was shown before the last show or hide (a second time goes forward again). */
+  restoreVisibility(): void;
   deselect(objects: Partial<Selection>): void;
-  setLeftTab(tab: "model" | "properties"): void;
-  notify(text: string, level?: Notice["level"]): void;
+  setLeftTab(tab: "model" | "properties" | "results"): void;
+  notify(text: string, level?: Notice["level"], sticky?: boolean): void;
   setRunning(r: boolean): void;
   setMemberPanel(id: Id | null): void;
   setHighlight(h: Partial<Selection>): void;
@@ -281,6 +350,7 @@ function defaultDrawProps(m: Model, current?: DrawProps): DrawProps {
     section: keep(m.sections, current?.section),
     areaSection: keep(m.area_sections, current?.areaSection),
     ...(current?.opening ? { opening: true } : {}),
+    ...(current?.linkProperty && (m.link_properties ?? []).some((p) => p.id === current.linkProperty) ? { linkProperty: current.linkProperty } : {}),
   };
 }
 
@@ -304,6 +374,9 @@ export const useStore = create<State>()((set, get) => {
     measureStart: null,
     pick: null,
     view: defaultView(model),
+    views: [defaultView(model)],
+    activeView: 0,
+    viewLayout: "side",
     results: null,
     resultsRun: 0,
     loadedCases: [],
@@ -318,24 +391,34 @@ export const useStore = create<State>()((set, get) => {
       showValues: true,
       tensionSide: true,
       loadsPattern: null,
+      loadTypes: "all",
       options: defaultViewOptions(),
       shellComponent: "M11",
       averaged: false,
+      crackedDir: "m11",
+      crackedShow: "factors",
+      crackedOf: "floors",
       modeNumber: 1,
       animate: true,
+      reactionComponents: ["FX", "FY", "FZ", "MX", "MY", "MZ"],
+    contourRange: null,
+    deformedContour: "none",
+    decimals: null,
     },
     dialog: null,
+    windows: [],
     notice: null,
     messages: [],
     memberPanel: null,
     highlight: emptySelection,
     loadId: 0,
     hidden: emptySelection,
+    prevHidden: emptySelection,
     leftTab: "model",
     allStories: false,
     dialogItem: null,
 
-    edit(fn, keepSelection = true) {
+    edit(fn, keepSelection = true, keepResults = false) {
       const s = get();
       let next: Model;
       try {
@@ -359,7 +442,7 @@ export const useStore = create<State>()((set, get) => {
       const patterns = new Set(next.load_patterns.map((c) => c.id));
       const display = { ...s.display };
       if (display.loadsPattern !== null && !patterns.has(display.loadsPattern)) display.loadsPattern = null;
-      const hadResults = s.results !== null;
+      const hadResults = s.results !== null && !keepResults;
       if (hadResults) display.mode = "model";
       set({
         model: next,
@@ -370,8 +453,8 @@ export const useStore = create<State>()((set, get) => {
         hidden: filterSelection(s.hidden, (k, id) => ids[k].has(id)),
         chainStart: s.chainStart && nodes.has(s.chainStart) ? s.chainStart : null,
         drawProps: defaultDrawProps(next, s.drawProps),
-        results: null,
-        meshView: null,
+        results: keepResults ? s.results : null,
+        meshView: keepResults ? s.meshView : null,
         memberPanel: null,
         highlight: emptySelection,
         display,
@@ -430,6 +513,8 @@ export const useStore = create<State>()((set, get) => {
 
     load(opened, fileName, filePath) {
       const model = withLabels(opened);
+      // A file read in other units: say so (it is saved in kN and m).
+      const from = consumeConversion();
       set({
         model,
         fileName,
@@ -443,6 +528,8 @@ export const useStore = create<State>()((set, get) => {
         measureStart: null,
         tool: "select",
         view: defaultView(model),
+        views: [defaultView(model)],
+        activeView: 0,
         results: null,
         meshView: null,
         messages: [],
@@ -452,7 +539,9 @@ export const useStore = create<State>()((set, get) => {
         display: { ...get().display, mode: "model", caseId: null, loadsPattern: null, options: viewOptionsOf(model.gui?.viewOptions) },
         loadId: get().loadId + 1,
         hidden: emptySelection,
+        prevHidden: emptySelection,
       });
+      if (from) set({ notice: { text: t("msg.fileConverted", { from }), level: "info" } });
     },
 
     markSaved(fileName, filePath) {
@@ -475,7 +564,7 @@ export const useStore = create<State>()((set, get) => {
       for (const p of picks) {
         const key = selectionKey[p.kind];
         if (s.hidden[key].includes(p.id) || typeOut[key](p.id)) continue;
-        if (mode === "toggle" && sets[key].has(p.id)) sets[key].delete(p.id);
+        if (mode === "remove" || (mode === "toggle" && sets[key].has(p.id))) sets[key].delete(p.id);
         else sets[key].add(p.id);
       }
       set({ selection: mapSelection((k) => [...sets[k]]) });
@@ -495,7 +584,32 @@ export const useStore = create<State>()((set, get) => {
     },
 
     setView(view) {
-      set({ view });
+      const views = [...get().views];
+      views[get().activeView] = view;
+      set({ view, views });
+    },
+
+    setActiveView(i) {
+      const v = get().views[i];
+      if (v && i !== get().activeView) set({ activeView: i, view: v });
+    },
+
+    addView() {
+      const views = get().views;
+      if (views.length >= 4) return;
+      const v: ViewSpec = { kind: "3d", at: 0 };
+      set({ views: [...views, v], activeView: views.length, view: v });
+    },
+
+    closeView(i) {
+      const views = get().views.filter((_, k) => k !== i);
+      if (!views.length) return;
+      const active = Math.min(get().activeView > i ? get().activeView - 1 : get().activeView, views.length - 1);
+      set({ views, activeView: active, view: views[active] });
+    },
+
+    setViewLayout(viewLayout) {
+      set({ viewLayout });
     },
 
     setRunFlags(notRun) {
@@ -537,11 +651,11 @@ export const useStore = create<State>()((set, get) => {
       set({ display: { ...get().display, ...patch } });
     },
 
-    putCase(run, index, values) {
+    putCaseKind(run, index, kind, values) {
       const s = get();
       if (!s.results || s.resultsRun !== run || !s.results.cases[index]) return;
       const cases = [...s.results.cases];
-      cases[index] = values;
+      cases[index] = withKind(cases[index], kind, values);
       const loaded = [...s.loadedCases.filter((i) => i !== index), index];
       while (loaded.length > LOADED_CASES) {
         const old = loaded.shift()!;
@@ -549,6 +663,17 @@ export const useStore = create<State>()((set, get) => {
         cases[old] = pendingCase(headOf(c));
       }
       set({ results: { ...s.results, cases }, loadedCases: loaded });
+    },
+
+    dropDerivedKinds() {
+      const s = get();
+      if (!s.results) return;
+      const cases = s.results.cases.map((c) => {
+        if (c.pending) return c;
+        const p = pendingCase(headOf(c));
+        return c.kinds?.includes("primary") || !c.kinds ? withKind(p, "primary", { displacements: c.displacements, reactions: c.reactions }) : p;
+      });
+      set({ results: { ...s.results, cases } });
     },
 
     putModeShape(run, index, shape) {
@@ -619,7 +744,27 @@ export const useStore = create<State>()((set, get) => {
     },
 
     openDialog(dialog, item = null) {
-      set({ dialog, dialogItem: item, pick: null });
+      // Define > Story Data and Edit > Edit Grid are one window.
+      const name = dialog === "storyData" ? "grid" : dialog;
+      const rest = get().windows.filter((w) => w.name !== name);
+      // `seq`: the order the windows were opened in (their order in the page; the front one is the last in the list).
+      const seq = get().windows.find((w) => w.name === name)?.seq ?? Math.max(0, ...get().windows.map((w) => w.seq)) + 1;
+      const windows = name === null ? get().windows.slice(0, -1) : [...rest, { name, item, seq }];
+      const top = windows[windows.length - 1];
+      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null });
+    },
+
+    closeDialog(name) {
+      const windows = get().windows.filter((w) => w.name !== name && !(name === "storyData" && w.name === "grid"));
+      const top = windows[windows.length - 1];
+      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null });
+    },
+
+    focusDialog(name) {
+      const w = get().windows.find((x) => x.name === name);
+      if (!w) return;
+      const windows = [...get().windows.filter((x) => x.name !== name), w];
+      set({ windows, dialog: w.name, dialogItem: w.item });
     },
 
     hide(objects) {
@@ -628,6 +773,7 @@ export const useStore = create<State>()((set, get) => {
       const sets = Object.fromEntries(SELECTION_KEYS.map((k) => [k, new Set([...s.hidden[k], ...o[k]])])) as Record<SelectionKey, Set<Id>>;
       set({
         hidden: mapSelection((k) => [...sets[k]]),
+        prevHidden: s.hidden,
         selection: filterSelection(s.selection, (k, id) => !sets[k].has(id)),
         memberPanel: s.memberPanel && (sets.frames.has(s.memberPanel) || sets.links.has(s.memberPanel)) ? null : s.memberPanel,
       });
@@ -636,11 +782,11 @@ export const useStore = create<State>()((set, get) => {
     show(objects) {
       const s = get();
       const o = fullSelection(objects);
-      set({ hidden: filterSelection(s.hidden, (k, id) => !o[k].includes(id)) });
+      set({ hidden: filterSelection(s.hidden, (k, id) => !o[k].includes(id)), prevHidden: s.hidden });
     },
 
     showAll() {
-      set({ hidden: emptySelection });
+      set({ hidden: emptySelection, prevHidden: get().hidden });
     },
 
     showOnly(objects) {
@@ -661,6 +807,26 @@ export const useStore = create<State>()((set, get) => {
         links: s.model.links.map((l) => l.id).filter((l) => !keepLinks.has(l)),
         areas: s.model.areas.map((a) => a.id).filter((a) => !keepAreas.has(a)),
       });
+      set({ prevHidden: s.hidden });
+    },
+
+    invertVisibility() {
+      const s = get();
+      const m = s.model;
+      const all: Selection = { nodes: m.nodes.map((n) => n.id), frames: m.frames.map((e) => e.id), links: m.links.map((l) => l.id), areas: m.areas.map((a) => a.id) };
+      const before = Object.fromEntries(SELECTION_KEYS.map((k) => [k, new Set(s.hidden[k])])) as Record<SelectionKey, Set<Id>>;
+      get().showAll();
+      get().hide(filterSelection(all, (k, id) => !before[k].has(id)));
+      set({ prevHidden: s.hidden });
+    },
+
+    restoreVisibility() {
+      const s = get();
+      const m = s.model;
+      const ids: Record<SelectionKey, Set<Id>> = { nodes: new Set(m.nodes.map((n) => n.id)), frames: new Set(m.frames.map((e) => e.id)), links: new Set(m.links.map((l) => l.id)), areas: new Set(m.areas.map((a) => a.id)) };
+      const back = filterSelection(s.prevHidden, (k, id) => ids[k].has(id));
+      const gone = Object.fromEntries(SELECTION_KEYS.map((k) => [k, new Set(back[k])])) as Record<SelectionKey, Set<Id>>;
+      set({ hidden: back, prevHidden: s.hidden, selection: filterSelection(s.selection, (k, id) => !gone[k].has(id)) });
     },
 
     deselect(objects) {
@@ -673,8 +839,8 @@ export const useStore = create<State>()((set, get) => {
       set({ leftTab });
     },
 
-    notify(text, level = "info") {
-      set({ notice: { text, level } });
+    notify(text, level = "info", sticky = false) {
+      set({ notice: { text, level, ...(sticky ? { sticky } : {}) } });
     },
 
     setRunning(running) {

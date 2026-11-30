@@ -22,6 +22,7 @@ pub mod api;
 mod arrange;
 mod boxes;
 mod build;
+pub mod folder;
 mod geom;
 mod grade;
 mod hanging;
@@ -31,6 +32,7 @@ mod panels;
 mod points;
 mod rect;
 pub mod section;
+pub mod stiff_zone;
 mod stitch;
 mod stored;
 mod tri;
@@ -38,7 +40,7 @@ mod tri;
 pub use build::{default_size, mesh, Meshed};
 
 use osab_solver::results::CaseResults;
-use osab_solver::{analyze_each, Error, Model, Results};
+use osab_solver::{Error, Model, Results};
 
 /// Meshes the model, analyses the mesh and returns the results per object (frames whole, shells with
 /// their area, mesh joints in the joint lists, the mesh itself in `mesh`).
@@ -58,6 +60,41 @@ pub fn run_limited(model: &Model, max_joints: Option<usize>) -> Result<Results, 
     Ok(r)
 }
 
+/// One kind of results of every case made again from what the run stored (`osab_solver::later::Replay`),
+/// told in objects as the run tells them, handed to `out` in the run's order.
+pub fn replay(
+    model: &Model,
+    replay: osab_solver::later::Replay,
+    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let m = mesh(model)?;
+    let objects = stitch::Objects::new(&m, &model.frames);
+    osab_solver::replay(&m.model, replay, &mut |mut c| {
+        objects.case(&mut c);
+        out(c)
+    })
+}
+
+/// Results worked out after a run (`osab_solver::later`): the model is meshed as for the run and `session`
+/// gets the function that works out a kind of a case from its displacements (the analysis model's joints,
+/// as the run's results give them), told in objects as the run tells them (frame objects, shells' areas).
+pub fn with_results_context(
+    model: &Model,
+    state: Option<&osab_solver::later::RunState>,
+    session: &mut dyn FnMut(&osab_solver::later::Derive) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let m = mesh(model)?;
+    let objects = stitch::Objects::new(&m, &model.frames);
+    osab_solver::with_results_context(&m.model, state, &mut |derive| {
+        let told = |id: &osab_solver::Id, kind: osab_solver::later::Kind, u: &[f64]| {
+            let mut c = derive(id, kind, u)?;
+            objects.case(&mut c);
+            Ok(c)
+        };
+        session(&told)
+    })
+}
+
 /// Like [`run_limited`], but hands each case's results (told in objects) to `out` as soon as they are
 /// known, in the same order, and returns the rest (`cases` empty): a model with many load cases needs
 /// the memory of a few.
@@ -74,7 +111,7 @@ pub fn run_each(
         return Err(Error::TooBig { joints, limit });
     }
     let objects = stitch::Objects::new(&m, &model.frames);
-    let r = analyze_each(&m.model, &mut |mut c| {
+    let r = osab_solver::cracked::analyze_each(&m.model, &mut |mut c| {
         {
             let _object_time = osab_solver::timing::Span::new("results: frame objects");
             objects.case(&mut c);

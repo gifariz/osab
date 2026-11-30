@@ -1,60 +1,24 @@
 // File, grid and joint dialogs: New Model, Edit Grid, Joint Coordinates, Check Model, About.
 
-import { useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 
 import { LANGUAGES, t, type Key, type Lang } from "../../i18n";
 
-import { createModel, deleteCaseResults, moveJoint, runAnalysis } from "../../actions";
+import { deleteCaseResults, moveJoint, runAnalysis } from "../../actions";
 import { checkModel } from "../../model/check";
-import { letters, makeGrid, parseSpacings, round, spacingText } from "../../model/grid";
-import { addNode, combosNotRun, finishedCases, gridOf, nodeById, runCaseIds, setDimension, setGrid } from "../../model/ops";
-import type { Dimension, Grid } from "../../model/types";
-import { DEFAULT_PREFS, usePrefs, type ThemeChoice } from "../../state/prefs";
+import { BackendError, backend, type MemoryEstimate } from "../../ipc/backend";
+import { addNode, combosNotRun, finishedCases, nodeById, runCaseIds, setDimension,
+  setOnInstability } from "../../model/ops";
+import { refusedIssue, usableGb } from "../../model/runChecks";
+import type { Dimension, SolverError } from "../../model/types";
+import { DEFAULT_PREFS, SIZE_LIMITS, checkSizes, usePrefs, type ThemeChoice } from "../../state/prefs";
 import { useStore } from "../../state/store";
-import { unitFormat, useUnits } from "../../units/format";
+import { useUnits } from "../../units/format";
 import { UNIT_SYSTEMS, unitSystemOf, type UnitSystem } from "../../units/units";
+import { VERSION } from "../../version";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
-
-export function NewModelDialog() {
-  const [units, setUnits] = useState<UnitSystem>(() => unitSystemOf(useStore.getState().model.gui?.units));
-  const [xs, setXs] = useState("6");
-  const [ys, setYs] = useState("6");
-  const [zs, setZs] = useState("4");
-  const [error, setError] = useState("");
-  const U = unitFormat(units);
-  const ok = async () => {
-    // Spacings are typed in the chosen display units; the model keeps metres.
-    const inBase = (v: number[] | null) => v && v.map((s) => U.read(String(s), "distance") ?? NaN);
-    const x = inBase(parseSpacings(xs));
-    const y = inBase(parseSpacings(ys));
-    const z = inBase(parseSpacings(zs));
-    if (!x || !y || !z) return setError(t("md2.spacingsError"));
-    if (await createModel({ xSpacings: x, ySpacings: y, storyHeights: z, units })) close();
-  };
-  return (
-    <Dialog
-      title={t("md2.newModel")}
-      buttons={
-        <>
-          <button className="primary" onClick={ok}>
-            {t("dlg.ok")}
-          </button>
-          <button onClick={close}>{t("dlg.cancel")}</button>
-        </>
-      }
-    >
-      <UnitSystemSelect value={units} onChange={setUnits} />
-      <p className="hint">{t("md2.newHint", { unit: U.label("distance") })}</p>
-      <NumberField label={t("md2.xSpacings")} value={xs} onChange={setXs} width={160} />
-      <NumberField label={t("md2.ySpacings")} value={ys} onChange={setYs} width={160} />
-      <NumberField label={t("md2.storyHeights")} value={zs} onChange={setZs} width={160} />
-      <p className="hint">{t("md2.newHint2")}</p>
-      {error && <p className="error">{error}</p>}
-    </Dialog>
-  );
-}
 
 /** The display unit system: SI, MKS or US. */
 export function UnitSystemSelect(props: { value: UnitSystem; onChange(v: UnitSystem): void }) {
@@ -69,61 +33,6 @@ export function UnitSystemSelect(props: { value: UnitSystem; onChange(v: UnitSys
         ))}
       </select>
     </label>
-  );
-}
-
-function coordsText(v: number[], U: ReturnType<typeof useUnits>) {
-  return v.map((x) => U.show(x, "distance")).join(", ");
-}
-
-function parseCoords(text: string, U: ReturnType<typeof useUnits>): number[] | null {
-  const parts = text.split(/[,;\s]+/).filter(Boolean);
-  const v = parts.map((p) => U.read(p, "distance") ?? NaN);
-  if (!v.length || v.some((x) => !Number.isFinite(x))) return null;
-  return [...new Set(v.map(round))].sort((a, b) => a - b);
-}
-
-export function GridDialog() {
-  const model = useStore((s) => s.model);
-  const g = gridOf(model);
-  const U = useUnits();
-  const [xs, setXs] = useState(coordsText(g.x.map((l) => l.coord), U));
-  const [ys, setYs] = useState(coordsText(g.y.map((l) => l.coord), U));
-  const [error, setError] = useState("");
-  const ok = () => {
-    const x = parseCoords(xs, U);
-    const y = parseCoords(ys, U);
-    if (!x || !y) return setError(t("md2.gridError"));
-    const grid: Grid = makeGrid([], [], []);
-    grid.x = x.map((coord, i) => ({ label: letters(i), coord }));
-    grid.y = y.map((coord, i) => ({ label: String(i + 1), coord }));
-    // Story levels stay (Define > Story Data edits them).
-    grid.stories = g.stories.map((s) => ({ ...s }));
-    if (useStore.getState().edit((m) => setGrid(m, grid))) close();
-  };
-  return (
-    <Dialog
-      title={t("md2.editGrid")}
-      buttons={
-        <>
-          <button className="primary" onClick={ok}>
-            {t("dlg.ok")}
-          </button>
-          <button onClick={close}>{t("dlg.cancel")}</button>
-        </>
-      }
-    >
-      <p className="hint">
-        {t("md2.gridHint", {
-          unit: U.label("distance"),
-          x: spacingText(g.x.map((l) => U.value(l.coord, "distance"))) || "-",
-        })}
-      </p>
-      <NumberField label={t("md2.xLines")} value={xs} onChange={setXs} width={220} />
-      <NumberField label={t("md2.yLines")} value={ys} onChange={setYs} width={220} />
-      <p className="hint">{t("md2.gridHint2")}</p>
-      {error && <p className="error">{error}</p>}
-    </Dialog>
   );
 }
 
@@ -191,11 +100,32 @@ export function JointCoordsDialog() {
   );
 }
 
+/** GB with two decimals, or three below 0.1. */
+const gb = (v: number) => (v < 0.1 ? v.toFixed(3) : v.toFixed(2));
+
 export function CheckDialog() {
   const model = useStore((s) => s.model);
-  const issues = checkModel(model);
+  const checked = checkModel(model);
+  // The analysis' memory need, worked out by the mesh step and the solver's plan (a model without errors), or why
+  // not: the solver's refusal of the model is an error of its own (a run would stop with it).
+  const [memory, setMemory] = useState<MemoryEstimate | SolverError | null>(null);
+  const failed = memory && "kind" in memory ? memory : null;
+  const refused = failed ? refusedIssue(failed) : null;
+  const issues = refused ? [...checked, refused] : checked;
   const errors = issues.filter((i) => i.level === "error");
   const warnings = issues.filter((i) => i.level === "warning");
+  useEffect(() => {
+    if (checked.some((i) => i.level === "error") || !model.nodes.length) return;
+    let live = true;
+    backend.estimate(model).then(
+      (e) => live && setMemory(e),
+      (e) => live && setMemory(e instanceof BackendError ? e.report : { kind: "unknown", message: String(e) }),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model]);
   return (
     <Dialog
       title={t("md2.checkModel")}
@@ -228,6 +158,20 @@ export function CheckDialog() {
         </ul>
       )}
       {issues.some((i) => i.nodes?.length || i.frames?.length) && <p className="hint note">{t("md2.shownRed")}</p>}
+      {!errors.length && model.nodes.length > 0 && (
+        <p className={memory && !("kind" in memory) && !memory.fits ? "warning" : "hint note"} data-testid="memory-estimate">
+          {memory === null
+            ? t("md2.memoryWorking")
+            : "kind" in memory
+              ? t("md2.memoryFailed", { why: memory.message })
+              : !memory.fits
+                ? t("md2.memoryTooBig", { need: gb(memory.needed), free: gb(memory.free ?? 0), usable: gb(usableGb(memory.free ?? 0)), n: memory.equations })
+                : memory.free !== null
+                  ? t("md2.memory", { need: gb(memory.needed), free: gb(memory.free), n: memory.equations })
+                  : t("md2.memoryNoFree", { need: gb(memory.needed), n: memory.equations })}
+          {memory && !("kind" in memory) && memory.note ? ` ${t("md2.memoryNote", { note: memory.note })}` : ""}
+        </p>
+      )}
     </Dialog>
   );
 }
@@ -235,7 +179,7 @@ export function CheckDialog() {
 export function AboutDialog() {
   return (
     <Dialog title={t("md2.about")} buttons={<button onClick={close}>{t("dlg.close")}</button>}>
-      <p>{t("md2.aboutLine1", { name: "OSAB" })}</p>
+      <p>{t("md2.aboutLine1", { name: "OSAB", version: VERSION })}</p>
       <p>{t("md2.aboutLine2")}</p>
       <p>{t("md2.aboutWarning")}</p>
       <p className="hint note">{t("md2.aboutLicense")}</p>
@@ -246,8 +190,10 @@ export function AboutDialog() {
 export function AnalysisOptionsDialog() {
   const model = useStore((s) => s.model);
   const [dim, setDim] = useState<Dimension>(model.dimension);
+  const [stop, setStop] = useState(model.on_instability === "stop");
   const ok = () => {
-    if (dim === model.dimension || useStore.getState().edit((m) => setDimension(m, dim))) close();
+    if (dim === model.dimension && stop === (model.on_instability === "stop")) return close();
+    if (useStore.getState().edit((m) => setOnInstability(setDimension(m, dim), stop ? "stop" : "continue"))) close();
   };
   return (
     <Dialog
@@ -268,6 +214,7 @@ export function AnalysisOptionsDialog() {
             ["3D", "md2.space"],
             ["2D", "md2.plane"],
             ["grid", "md2.grid"],
+            ["gravity", "md2.gravity"],
           ] as [Dimension, Key][]
         ).map(([d, label]) => (
           <label key={d}>
@@ -277,6 +224,15 @@ export function AnalysisOptionsDialog() {
       </div>
       <p className="hint">{t("md2.planeHint")}</p>
       <p className="hint">{t("md2.planeGridHint")}</p>
+      <p>{t("md2.instability")}</p>
+      <div className="radio-list">
+        <label>
+          <input type="radio" name="instability" checked={!stop} onChange={() => setStop(false)} /> {t("md2.instabilityContinue")}
+        </label>
+        <label>
+          <input type="radio" name="instability" checked={stop} onChange={() => setStop(true)} /> {t("md2.instabilityStop")}
+        </label>
+      </div>
     </Dialog>
   );
 }
@@ -387,11 +343,20 @@ export function PreferencesDialog() {
   const [lang, setLang] = useState<Lang>(usePrefs.getState().lang);
   const [theme, setTheme] = useState<ThemeChoice>(usePrefs.getState().theme);
   const [units, setUnits] = useState<UnitSystem>(() => unitSystemOf(useStore.getState().model.gui?.units));
+  // Sizes as texts: smallest and largest text, joint dot, line, symbol.
+  const sizeTexts = (z: typeof DEFAULT_PREFS.sizes) => [...z.text, z.joint, z.line, z.symbol].map(String);
+  const [sizes, setSizes] = useState<string[]>(() => sizeTexts(usePrefs.getState().sizes));
+  const setSize = (i: number) => (v: string) => setSizes((s) => s.map((x, k) => (k === i ? v : x)));
   const [error, setError] = useState("");
+  const [storeDerived, setStoreDerived] = useState(usePrefs.getState().storeDerived);
   const ok = () => {
     const v = parseNumber(text);
     if (v === null || !(v > 0)) return setError(t("md2.snapError"));
-    usePrefs.getState().set({ snapMm: v, lang, theme });
+    const n = sizes.map((x) => parseNumber(x) ?? NaN);
+    const drawSizes = checkSizes({ text: [n[0], n[1]], joint: n[2], line: n[3], symbol: n[4] });
+    const L = SIZE_LIMITS;
+    if (!drawSizes) return setError(t("md2.sizesError", { t0: L.text[0], t1: L.text[1], j0: L.joint[0], j1: L.joint[1], l0: L.line[0], l1: L.line[1], s0: L.symbol[0], s1: L.symbol[1] }));
+    usePrefs.getState().set({ snapMm: v, lang, theme, sizes: drawSizes, storeDerived });
     useStore.getState().setUnitSystem(units);
     close();
   };
@@ -430,6 +395,19 @@ export function PreferencesDialog() {
       <p className="hint">{t("units.hint")}</p>
       <NumberField label={t("md2.snap")} value={text} onChange={setText} unit="mm" width={90} />
       <p className="hint">{t("md2.snapHint", { mm: DEFAULT_PREFS.snapMm })}</p>
+      <label className="check">
+        <input type="checkbox" checked={storeDerived} onChange={(e) => setStoreDerived(e.target.checked)} />
+        {t("md2.storeDerived")}
+      </label>
+      <p className="hint">{t("md2.storeDerivedHint")}</p>
+      <h4>{t("md2.graphics")}</h4>
+      <NumberField label={t("md2.textMin")} value={sizes[0]} onChange={setSize(0)} unit="px" width={60} />
+      <NumberField label={t("md2.textMax")} value={sizes[1]} onChange={setSize(1)} unit="px" width={60} />
+      <NumberField label={t("md2.jointSize")} value={sizes[2]} onChange={setSize(2)} unit="px" width={60} />
+      <NumberField label={t("md2.lineWidth")} value={sizes[3]} onChange={setSize(3)} unit="px" width={60} />
+      <NumberField label={t("md2.symbolSize")} value={sizes[4]} onChange={setSize(4)} unit="px" width={60} />
+      <p className="hint">{t("md2.sizesHint")}</p>
+      <button onClick={() => setSizes(sizeTexts(DEFAULT_PREFS.sizes))}>{t("md2.sizesDefault")}</button>
       {error && <p className="error">{error}</p>}
     </Dialog>
   );

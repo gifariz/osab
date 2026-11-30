@@ -89,7 +89,8 @@ export function AssignDiaphragmDialog() {
       <label className="row">
         <span>{t("dia.diaphragm")}</span>
         <select aria-label={t("dia.diaphragm")} value={value} onChange={(e) => setValue(e.target.value)}>
-          <option value="">{t("dia.none")}</option>
+          <option value="">{t(sel.nodes.length && !sel.areas.length ? "dia.fromFloors" : "dia.none")}</option>
+          {sel.nodes.length > 0 && <option value="disconnect">{t("dia.disconnect")}</option>}
           {ids.map((id) => (
             <option key={id} value={id}>
               {id}
@@ -98,6 +99,7 @@ export function AssignDiaphragmDialog() {
         </select>
       </label>
       {new Set(own).size > 1 && <p className="hint note">{t("dia.mixed")}</p>}
+      {value === "disconnect" && <p className="hint">{t("dia.disconnectHint")}</p>}
       <p className="hint">{t("dia.assignHint")}</p>
     </Dialog>
   );

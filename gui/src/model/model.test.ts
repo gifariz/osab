@@ -278,6 +278,15 @@ describe("edit operations", () => {
     expect(setPlaneFrame(m, false).dimension).toBe("3D");
   });
 
+  it("vertical loads only (gravity): any levels and areas, lateral loads refused; kept in the file", () => {
+    let m = setDimension(portal(), "gravity");
+    expect(normalizeModel(JSON.parse(JSON.stringify(m))).dimension).toBe("gravity");
+    // Joints on two levels and vertical columns: no plane errors (only the frame's missing supports).
+    expect(checkModel(m).filter((i) => i.level === "error" && /plane|Lateral/.test(i.message))).toEqual([]);
+    m = setNodeLoads(m, "Dead", ["2"], { fx: 5 }, "add");
+    expect(checkModel(m).some((i) => i.level === "error" && i.message.includes("Lateral loads"))).toBe(true);
+  });
+
   it("a plane grid (X-Y) keeps UZ, RX, RY: joints at one Z, horizontal areas, vertical loads", () => {
     // B1 alone, supported at both ends, as a grid at z = 4.
     let m = deleteObjects(portal(), ["1", "4"], []);
@@ -568,6 +577,17 @@ describe("load patterns and cases", () => {
     // Not Wind any more: the user wind loads go.
     expect(upsertLoadPattern(m, "WX", { id: "WX", type: "other" }).load_patterns.find((p) => p.id === "WX")!.wind_loads).toBeUndefined();
     expect(setWindLoads(m, "WX", []).load_patterns.find((p) => p.id === "WX")!.auto).toBeUndefined();
+    // Every rule for semi-rigid diaphragms is kept through open and save; an unknown one is dropped.
+    for (const rule of ["mass", "nearest-joint", "mass-moments"] as const) {
+      const k = setWindLoads(m, "WX", [row], { wind_semi_rigid: rule });
+      expect(k.load_patterns.find((p) => p.id === "WX")!.wind_semi_rigid).toBe(rule);
+      expect(normalizeModel(JSON.parse(JSON.stringify(k)))).toEqual(k);
+    }
+    const file = JSON.parse(JSON.stringify(setWindLoads(m, "WX", [row])));
+    file.load_patterns.find((p: { id: string }) => p.id === "WX").wind_semi_rigid = "mass-moments";
+    expect(normalizeModel(file).load_patterns.find((p) => p.id === "WX")!.wind_semi_rigid).toBe("mass-moments");
+    file.load_patterns.find((p: { id: string }) => p.id === "WX").wind_semi_rigid = "sideways";
+    expect(normalizeModel(file).load_patterns.find((p) => p.id === "WX")!.wind_semi_rigid).toBeUndefined();
   });
 });
 

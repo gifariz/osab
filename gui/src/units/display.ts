@@ -17,6 +17,8 @@ export interface UnitFormat {
   fmt(v: number, q: Quantity, ref?: number, digits?: number): string;
   /** A base value in display units. */
   value(v: number, q: Quantity): number;
+  /** A shown value (load or result): `decimals` places, or `fmt`'s 4 significant digits when null. */
+  num(v: number, q: Quantity, decimals: number | null | undefined, ref?: number): string;
 }
 
 export function unitFormat(system: UnitSystem): UnitFormat {
@@ -32,6 +34,13 @@ export function unitFormat(system: UnitSystem): UnitFormat {
     },
     fmt: (v, q, ref = 0, digits = 4) => fmtNumber(toDisplay(v, q, system), toDisplay(ref, q, system), digits),
     value: (v, q) => toDisplay(v, q, system),
+    num(v, q, decimals, ref = 0) {
+      if (decimals === null || decimals === undefined) return fmtNumber(toDisplay(v, q, system), toDisplay(ref, q, system), 4);
+      const d = toDisplay(v, q, system);
+      const text = d.toFixed(decimals);
+      // No "-0.00" for a value that rounds to zero.
+      return Number(text) === 0 ? (0).toFixed(decimals) : text;
+    },
   };
 }
 
@@ -47,5 +56,5 @@ export function frameQuantity(c: Component): Quantity {
 
 /** The quantity of a shell force component: moments per length (M…) or forces per length. */
 export function shellQuantity(c: ShellView): Quantity {
-  return c.startsWith("M") ? "momentPerLength" : "forcePerLength";
+  return c.startsWith("S") ? "stress" : c.startsWith("M") ? "momentPerLength" : "forcePerLength";
 }

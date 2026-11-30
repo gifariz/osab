@@ -7,6 +7,8 @@ export interface RefValue {
   case: string;
   kind: string;
   node?: string;
+  /** A sum of reactions (`reaction_sum`): its joints. */
+  nodes?: string[];
   dof?: string;
   element?: string;
   area?: string;
@@ -33,7 +35,7 @@ function quantityClass(v: RefValue): string {
   if (v.kind === "mass_ratio") return "mass ratio";
   if (v.kind === "mode_shape") return v.dof!.startsWith("u") ? "mode shape translation" : "mode shape rotation";
   if (v.kind === "disp") return v.dof!.startsWith("u") ? "translation" : "rotation";
-  if (v.kind === "reaction" || v.kind === "base_reaction") return v.dof!.startsWith("f") ? "force" : "moment";
+  if (v.kind === "reaction" || v.kind === "base_reaction" || v.kind === "reaction_sum") return v.dof!.startsWith("f") ? "force" : "moment";
   if (v.kind === "joint_drift" || v.kind === "story_drift") return "drift";
   if (v.kind === "story_force") return v.comp!.startsWith("M") || v.comp === "T" ? "story moment" : "story force";
   if (v.kind === "pier" || v.kind === "spandrel") return v.comp!.startsWith("M") || v.comp === "T" ? "wall moment" : "wall force";
@@ -125,6 +127,12 @@ export function referenceChecks(results: Results, refs: RefValue[], ids: IdMap =
       got = ends[String(v.at)]?.[i] ?? NaN;
     } else if (v.kind === "disp") got = (tb.disp.get(node(v.node!)) as unknown as Record<string, number>)[v.dof!];
     else if (v.kind === "reaction") got = (tb.react.get(node(v.node!)) as unknown as Record<string, number>)[v.dof!];
+    // A sum of joints' reactions (a support line or a wall's base; "*": every supported joint).
+    else if (v.kind === "reaction_sum") {
+      const all = v.nodes!.length === 1 && v.nodes![0] === "*";
+      const rows = all ? [...tb.react.values()] : v.nodes!.map((n) => tb.react.get(node(n)));
+      got = rows.reduce((sum, r) => sum + ((r as unknown as Record<string, number> | undefined)?.[v.dof!] ?? NaN), 0);
+    }
     else if (v.kind === "shell") {
       // A meshed area's values belong to one of its elements; an area analysed as one element is that element.
       const sh = v.element ? tb.shellEl.get((ids.shell ?? same)(v.element!))! : tb.shellArea.get(area(v.area!))!;

@@ -75,3 +75,33 @@ test("F4 goes back to the default display: no loads, labels, extrusion, local ax
   await page.locator(".toolbar").getByRole("button", { name: "Model", exact: true }).click();
   expect(await display()).toEqual(defaults);
 });
+
+test("load types: the dialog draws one type only, and the explorer lists a pattern's types", async ({ page }) => {
+  await openApp(page);
+  // B05 (an older file: loads in its cases): DEAD has frame loads; a joint load is added so it has two types.
+  const m = bench("b05_portal_frame", "model.json");
+  const dead = m.load_cases.find((p: { id: string }) => p.id === "DEAD");
+  dead.node_loads = [{ node: m.nodes[1].id, fx: 10 }];
+  await page.evaluate((x) => window.__osab!.open(x, "b05.json"), m);
+  const labels = () => page.locator(".lbl-load").allTextContents();
+
+  await menu(page, "Display", "Show Loads");
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("Load pattern").selectOption("DEAD");
+  await dlg.getByLabel("Load types").selectOption("frame");
+  await dlg.getByRole("button", { name: "OK" }).click();
+  await expect.poll(async () => (await labels()).length).toBeGreaterThan(0);
+  expect((await labels()).some((s) => s.includes("FX"))).toBe(false);
+
+  // The explorer: DEAD has Point loads (1) and Frame loads (1), no Area loads (WIND follows with its Point loads);
+  // double-click shows that type only.
+  await expandTree(page);
+  const tree = page.getByRole("tree", { name: "Model explorer" });
+  const names = await tree.getByRole("treeitem").allTextContents();
+  const deadRow = names.findIndex((n) => n.endsWith("DEAD"));
+  expect(names.slice(deadRow + 1, deadRow + 3)).toEqual(["Point loads (1)", "Frame loads (1)"]);
+  await expect(tree.getByRole("treeitem", { name: "Area loads" })).toHaveCount(0);
+  await tree.getByRole("treeitem", { name: "Point loads", exact: true }).first().dblclick();
+  await expect.poll(labels).toEqual(["FX 10"]);
+  expect(await page.evaluate(() => window.__osab!.state().display.loadTypes)).toBe("point");
+});

@@ -4,10 +4,11 @@
 // when selected or highlighted comes from the same rules (`modelStyles`), so a view can draw the model once
 // and change only the looks of the objects a selection touches.
 
+import { DEFAULT_BUBBLE, mainSystem, planLines, systemAt } from "../model/gridSystems";
 import { areaAxes, centroid, labelPoint } from "../model/area";
 import { add, localAxes, pos, scale, sub, unit } from "../model/geometry";
 import { t } from "../i18n";
-import { AREA_TYPES, FRAME_TYPES, objectTypes } from "../model/objectTypes";
+import { objectTypes } from "../model/objectTypes";
 import { areaMidPlaneOffset, insertionText } from "../model/insertion";
 import { endOffsets } from "../model/offsets";
 import { gridOf, restraintsOf, springsOf, withStories } from "../model/ops";
@@ -20,6 +21,7 @@ import { modelUnits } from "../units/display";
 import { COLORS } from "./palette";
 import { emptyScene, pickKey, type Bounds, type PickStyle, type SceneData, type SceneGlyph } from "./types";
 import { defaultViewOptions, type ViewOptions } from "./viewOptions";
+import { storyBelowEdges } from "./storyBelow";
 import { boundsSize, inView, modelBounds } from "./view";
 
 export { COLORS };
@@ -43,6 +45,18 @@ export interface ModelSceneOptions {
   options?: ViewOptions;
   /** View > Show Analysis Mesh: the mesh to draw on the areas. */
   mesh?: MeshInfo | null;
+  /** Decimals of the load values (null or missing: automatic). */
+  decimals?: number | null;
+  /** Which loads of the pattern are drawn (missing: all). */
+  loadTypes?: "all" | "point" | "frame" | "area";
+  /** The automatic stiff zones (`stiff_zone` on sections), drawn dashed over their columns and walls. */
+  stiffZones?: StiffZone[];
+}
+
+/** An automatic stiff zone: the column or wall it sits on and its corners (from the mesh step). */
+export interface StiffZone {
+  of: Id;
+  corners: Vec3[];
 }
 
 export interface ModelScene {
@@ -79,7 +93,7 @@ interface Looks {
 function looksOf(m: Model, o: ModelSceneOptions): Looks {
   const vo = o.options ?? defaultViewOptions();
   const types = objectTypes(m);
-  // Colours: by section (the default), object type or material.
+  // Colours: by object type (the default), section or material.
   const pick = (list: string[], i: number) => list[Math.max(i, 0) % list.length];
   const byIndex = (ids: Id[], list: string[]) => new Map(ids.map((id, i) => [id, pick(list, i)]));
   const sectionColor = byIndex(m.sections.map((x) => x.id), COLORS.sections);
@@ -89,13 +103,19 @@ function looksOf(m: Model, o: ModelSceneOptions): Looks {
   const areaSectionMaterial = new Map(m.area_sections.map((x) => [x.id, x.material]));
   const frameColor = (e: Frame) => {
     if (!e.section) return COLORS.node;
-    if (vo.colorBy === "types") return pick(COLORS.sections, FRAME_TYPES.indexOf(types.frames.get(e.id) ?? "beam"));
+    if (vo.colorBy === "types") {
+      const ty = types.frames.get(e.id) ?? "beam";
+      return ty === "null" ? COLORS.node : COLORS.types[ty];
+    }
     if (vo.colorBy === "materials") return frameMaterial.get(e.material) ?? COLORS.node;
     return sectionColor.get(e.section) ?? COLORS.node;
   };
   const areaFill = (a: Area) => {
     if (!a.section) return COLORS.node;
-    if (vo.colorBy === "types") return pick(COLORS.areas, AREA_TYPES.indexOf(types.areas.get(a.id) ?? "floor"));
+    if (vo.colorBy === "types") {
+      const ty = types.areas.get(a.id) ?? "floor";
+      return ty === "null" ? COLORS.node : COLORS.types[ty];
+    }
     if (vo.colorBy === "materials") return areaMaterial.get(areaSectionMaterial.get(a.section) ?? "") ?? COLORS.node;
     return areaColor.get(a.section) ?? COLORS.node;
   };
@@ -119,7 +139,7 @@ function looksOf(m: Model, o: ModelSceneOptions): Looks {
       return { color, opacity: vo.fill ? (sel ? 0.55 : 0.4) : sel ? 0.2 : 0.03, dashed: sel };
     },
     node: (n, sel, hi) => ({
-      color: colorOf(sel, hi, () => (diaphragms && n.diaphragm ? COLORS.diaphragm : COLORS.node)),
+      color: colorOf(sel, hi, () => (diaphragms && n.diaphragm && n.diaphragm !== "disconnect" ? COLORS.diaphragm : COLORS.node)),
       dashed: false,
       // Invisible joints: no dot, unless selected or highlighted.
       size: sel || hi ? 9 : vo.jointsInvisible ? 0 : 6,
@@ -150,11 +170,18 @@ export function modelStyles(m: Model, o: ModelSceneOptions): Map<string, PickSty
   return out;
 }
 
+/** A floor (not an opening, a wall or a deck): cracked load cases may crack it. */
+function floorTest(m: Model): (a: Area) => boolean {
+  const kind = new Map(m.area_sections.map((s) => [s.id, s.property_type ?? "slab"]));
+  return (a) => !a.opening && !!a.section && !["wall", "deck"].includes(kind.get(a.section) ?? "slab");
+}
+
 export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   const scene = emptyScene();
   const bounds = modelBounds(m);
   const size = boundsSize(bounds);
   const vo = o.options ?? defaultViewOptions();
+  const isFloor = floorTest(m);
   if (vo.grid) addGrid(scene, m, o.view, bounds, size);
   const looks = looksOf(m, o);
 
@@ -173,9 +200,10 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   const extrudeAreas = vo.extrudeAreas && !o.dimmed;
   const shrink = vo.shrink && !o.dimmed;
   const diaphragms = vo.diaphragms && !o.dimmed;
-  const axisLen = 0.05 * size;
+  // Local axes at a fixed size on screen: 0.75 of an arrow length (the view scales arrow lengths to its zoom).
+  const axisLen = 0.75;
   const addAxes = (at: Vec3, axes: [Vec3, Vec3, Vec3]) =>
-    axes.forEach((d, k) => scene.arrows.push({ tail: at, head: add(at, scale(d, axisLen)), color: COLORS.axes[k] }));
+    axes.forEach((d, k) => scene.arrows.push({ tail: at, head: add(at, scale(d, axisLen)), color: COLORS.axes[k], anchor: at }));
   // Object texts: one label per object with its texts stacked, at most MAX_TEXTS labels.
   let texts = 0;
   let textsLeftOut = 0;
@@ -209,7 +237,7 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
       dashed,
       pick: { kind: "frame", id: e.id },
     });
-    if (extrudeFrames && !isNull) scene.meshes.push({ positions: frameSolid(m, e.id), color, opacity: 1, shaded: true, pick: { kind: "frame", id: e.id } });
+    if (extrudeFrames && !isNull) scene.meshes.push({ positions: frameSolid(m, e.id, offsets.get(e.id)), color, opacity: 1, shaded: true, pick: { kind: "frame", id: e.id } });
     // End length offsets: the offset parts drawn thicker.
     const [oi, oj] = offsets.get(e.id) ?? [0, 0];
     const full = Math.hypot(...sub(pos(nb), pos(na)));
@@ -240,7 +268,8 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
     );
   }
 
-  // Rigid links: thick lines in their own colour.
+  // Links: lines in their own colour with a zigzag on their middle. A linear link's property and local axes
+  // (turned by its angle) are its own; a rigid link is named Rigid and has no angle.
   for (const l of m.links) {
     const na = nodeOf(m, l.nodes[0]);
     const nb = nodeOf(m, l.nodes[1]);
@@ -249,9 +278,11 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
     const [a, b] = shrink ? shrunk([pos(na), pos(nb)], mid) : [pos(na), pos(nb)];
     const { color, dashed } = looks.link(l, selLinks.has(l.id), hiLinks.has(l.id));
     scene.lines.push({ a, b, color, width: o.dimmed ? 1.5 : 5, dashed, pick: { kind: "link", id: l.id } });
-    if (vo.link.localAxes && !o.dimmed) addAxes(mid, localAxes(pos(na), pos(nb), 0));
+    if (!o.dimmed) scene.glyphs.push({ position: mid, kind: "link", color: COLORS.link, toward: pos(nb) });
+    const linear = l.type === "linear";
+    if (vo.link.localAxes && !o.dimmed) addAxes(mid, localAxes(pos(na), pos(nb), linear ? (l.angle ?? 0) : 0));
     const k = vo.link;
-    addText(mid, [k.labels && (l.label ?? l.id), k.ids && l.id, k.properties && t("vo.rigid")], "lbl-elem");
+    addText(mid, [k.labels && (l.label ?? l.id), k.ids && l.id, k.properties && (linear ? (l.property ?? "") : t("vo.rigid"))], "lbl-elem");
   }
 
   // Areas: a see-through face in the section's colour with its edges (picked after members).
@@ -297,6 +328,8 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
         ar.springs && !!a.area_spring && t("vo.springTag", { id: a.area_spring }),
         ar.piers && !!a.pier && t("vo.pierTag", { id: a.pier }),
         ar.spandrels && !!a.spandrel && t("vo.spandrelTag", { id: a.spandrel }),
+        // Floors: whether cracked load cases crack them.
+        ar.cracking && isFloor(a) && t(a.cracking === false ? "vo.crackNo" : "vo.crackYes"),
       ],
       "lbl-elem",
     );
@@ -304,6 +337,27 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
     // One-way floors (decks, one-way Membranes) show their span direction in plan views.
     if (o.view.kind === "plan" && !o.dimmed && !a.opening && m.area_sections.find((x) => x.id === a.section)?.one_way) {
       for (const [q, r] of spanSymbol(corners, a.angle ?? 0)) scene.lines.push({ a: q, b: r, color: COLORS.span, width: 1.5 });
+    }
+  }
+  // Plan views: the columns and walls of the story below, as their outlines at the plan's level.
+  if (o.view.kind === "plan") {
+    const at = o.view.at;
+    const lower = gridOf(m).stories.map((s) => s.z).filter((z) => z < at - 1e-6);
+    const below = lower.length ? Math.max(...lower) : null;
+    const frameById = new Map(m.frames.map((e) => [e.id, e]));
+    const areaById = new Map(m.areas.map((a) => [a.id, a]));
+    for (const e of storyBelowEdges(m, at, below, 1e-6 * size, (id) => hidElems.has(id), (id) => hidAreas.has(id))) {
+      const { color, dashed } = e.kind === "frame"
+        ? looks.frame(frameById.get(e.id)!, selElems.has(e.id), hiElems.has(e.id))
+        : looks.area(areaById.get(e.id)!, selAreas.has(e.id), hiAreas.has(e.id));
+      scene.lines.push({ a: e.a, b: e.b, color, width: o.dimmed ? 1 : 1.5, dashed, pick: { kind: e.kind, id: e.id } });
+    }
+  }
+  // Automatic stiff zones: dashed outlines over the columns and walls shown.
+  if (!o.dimmed) {
+    for (const z of o.stiffZones ?? []) {
+      if (hidElems.has(z.of) || hidAreas.has(z.of) || z.corners.length < 3 || !z.corners.every((q) => inView(q, o.view))) continue;
+      z.corners.forEach((a, k) => scene.lines.push({ a, b: z.corners[(k + 1) % z.corners.length], color: COLORS.offset, width: 1.5, dashed: true }));
     }
   }
   // The analysis mesh on the areas shown; stored meshes are always drawn.
@@ -339,7 +393,8 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   // Joint masses: an arrow along each translation that has mass, with its value.
   if (vo.joint.masses && jointsShown && !o.dimmed) {
     const U = modelUnits(m);
-    const len = 0.06 * size;
+    // At a fixed size on screen: one arrow length from the joint, scaled by the view to its zoom.
+    const len = 1;
     for (const ms of m.masses ?? []) {
       const n = shownNode(ms.node);
       if (!n) continue;
@@ -349,8 +404,8 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
         const d: Vec3 = [0, 0, 0];
         d[k] = 1;
         const head = add(pos(n), scale(d, len));
-        scene.arrows.push({ tail: pos(n), head, color: COLORS.mass });
-        scene.labels.push({ position: add(head, scale(d, len * 0.15)), text: `${DOFS[k].toUpperCase()} ${U.fmt(v, "mass")}`, className: "lbl-mass" });
+        scene.arrows.push({ tail: pos(n), head, color: COLORS.mass, anchor: pos(n) });
+        scene.labels.push({ position: add(head, scale(d, len * 0.15)), text: `${DOFS[k].toUpperCase()} ${U.fmt(v, "mass")}`, className: "lbl-mass", anchor: pos(n) });
       }
     }
   }
@@ -358,8 +413,9 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   if (diaphragms) addDiaphragmExtents(scene, m, o.view, hidNodes, jointsShown, shownArea);
 
   if (!o.dimmed && o.loadsPattern !== null) {
-    addLoads(scene, m, o.loadsPattern, o.view, size, hidNodes, hidElems);
-    addAreaLoads(scene, m, o.loadsPattern, (id) => shownArea.get(id) ?? null);
+    const types = o.loadTypes ?? "all";
+    addLoads(scene, m, o.loadsPattern, o.view, size, hidNodes, hidElems, o.decimals ?? null, types);
+    if (types === "all" || types === "area") addAreaLoads(scene, m, o.loadsPattern, (id) => shownArea.get(id) ?? null, o.decimals ?? null);
   }
   // Fit to the grid with room for its bubbles and labels.
   const margin = Math.max(0.06 * size, 0.5) * 1.8;
@@ -434,7 +490,7 @@ function addDiaphragmExtents(scene: SceneData, m: Model, view: ViewSpec, hidNode
     if (!groups.has(key)) groups.set(key, { id, points: [] });
     groups.get(key)!.points.push(p);
   };
-  if (jointsShown) for (const n of m.nodes) if (n.diaphragm && !hidNodes.has(n.id) && inView(pos(n), view)) put(n.diaphragm, pos(n));
+  if (jointsShown) for (const n of m.nodes) if (n.diaphragm && n.diaphragm !== "disconnect" && !hidNodes.has(n.id) && inView(pos(n), view)) put(n.diaphragm, pos(n));
   for (const a of m.areas) {
     const p = a.diaphragm ? shownArea.get(a.id) : undefined;
     if (p) p.forEach((q) => put(a.diaphragm!, q));
@@ -460,19 +516,36 @@ function addGrid(scene: SceneData, m: Model, view: ViewSpec, b: Bounds, size: nu
   const pad = Math.max(0.06 * size, 0.5);
   const line = (a: Vec3, c: Vec3) => scene.lines.push({ a, b: c, color: COLORS.grid, width: 1 });
   const label = (p: Vec3, text: string) => scene.labels.push({ position: p, text, className: "lbl-grid" });
+  const levelLabel = (p: Vec3, text: string) => scene.labels.push({ position: p, text, className: "lbl-grid lbl-level" });
+  // Bubbles are as wide as the grid's bubble size (model length), centred just past the line's end.
+  const d = g.bubble ?? DEFAULT_BUBBLE;
+  scene.gridBubble = d;
   const [x0, x1] = [b.min[0] - pad, b.max[0] + pad];
   const [y0, y1] = [b.min[1] - pad, b.max[1] + pad];
   const [z0, z1] = [b.min[2] - pad, b.max[2] + pad];
   const ys = g.y.map((l) => l.coord);
+  const shownX = g.x.filter((l) => l.visible !== false);
+  const shownY = g.y.filter((l) => l.visible !== false);
   const flat = (z: number, labels: boolean) => {
     const yLong = ys.length > 1 || view.kind === "plan";
-    for (const l of g.x) {
+    for (const l of shownX) {
       if (yLong) line([l.coord, y0, z], [l.coord, y1, z]);
-      if (labels) label([l.coord, yLong ? y0 - pad * 0.4 : (ys[0] ?? 0), z], l.label);
+      // The name at the line's bubble end: its low end (start) or its high end (end).
+      const end = (l.bubble ?? "end") === "end";
+      if (labels) label([l.coord, yLong ? (end ? y1 + d / 2 : y0 - d / 2) : (ys[0] ?? 0), z], l.label);
     }
-    for (const l of g.y) {
+    for (const l of shownY) {
       line([x0, l.coord, z], [x1, l.coord, z]);
-      if (labels && ys.length > 1) label([x0 - pad * 0.4, l.coord, z], l.label);
+      const end = (l.bubble ?? "start") === "end";
+      if (labels && ys.length > 1) label([end ? x1 + d / 2 : x0 - d / 2, l.coord, z], l.label);
+    }
+    // The main grid's general lines, and the further systems on this level.
+    const extra = [{ ...mainSystem(g), x: [], y: [] }, ...(g.systems ?? []).filter((s) => systemAt(g, s, z))];
+    for (const s of extra) {
+      for (const pl of planLines(s, pad, d)) {
+        line([...pl.a, z], [...pl.b, z]);
+        if (labels && pl.bubble) label([...pl.bubble, z], pl.label);
+      }
     }
   };
   switch (view.kind) {
@@ -485,16 +558,22 @@ function addGrid(scene: SceneData, m: Model, view: ViewSpec, b: Bounds, size: nu
     case "elev-xz":
     case "elev-yz": {
       const k = view.kind === "elev-xz" ? 0 : 1;
-      const lines = view.kind === "elev-xz" ? g.x : g.y;
+      const lines = (view.kind === "elev-xz" ? g.x : g.y).filter((l) => l.visible !== false);
       const along = (c: number, z: number): Vec3 => (k === 0 ? [c, view.at, z] : [view.at, c, z]);
       const [c0, c1] = k === 0 ? [x0, x1] : [y0, y1];
       for (const l of lines) {
         line(along(l.coord, z0), along(l.coord, z1));
-        label(along(l.coord, z1 + pad * 0.4), l.label);
+        label(along(l.coord, z1 + d / 2), l.label);
       }
       for (const s of g.stories) {
         line(along(c0, s.z), along(c1, s.z));
-        label(along(c1 + pad * 0.9, s.z), s.label);
+        levelLabel(along(c1 + pad * 0.9, s.z), s.label);
+      }
+      // Reference planes: their height and name, beyond the stories' names.
+      for (const p of g.planes ?? []) {
+        if (g.stories.some((s) => Math.abs(s.z - p.z) < 1e-9)) continue;
+        line(along(c0, p.z), along(c1, p.z));
+        levelLabel(along(c1 + pad * 0.9, p.z), p.label);
       }
       break;
     }
@@ -519,10 +598,12 @@ function loadVector(dir: LoadDir, axes: [Vec3, Vec3, Vec3]): Vec3 {
   }
 }
 
-function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, size: number, hidNodes: Set<Id>, hidElems: Set<Id>) {
+function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, size: number, hidNodes: Set<Id>, hidElems: Set<Id>, decimals: number | null, types: "all" | "point" | "frame" | "area") {
   const c = m.load_patterns.find((x) => x.id === patternId);
   if (!c) return;
-  const len = 0.07 * size;
+  // Loads are drawn at a fixed size on screen: lengths here are in arrow lengths from an anchor point on the
+  // object, which the view scales to its zoom.
+  const len = 1;
   const color = COLORS.load;
   const U = modelUnits(m);
   // Forces and moments at a point: arrows towards it, double arrows for moments, and the values.
@@ -532,32 +613,33 @@ function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, siz
       if (f[k] === 0) continue;
       const d: Vec3 = [0, 0, 0];
       d[k] = Math.sign(f[k]);
-      scene.arrows.push({ tail: sub(p, scale(d, len)), head: p, color });
-      texts.push(`${FORCES[k].toUpperCase()} ${U.fmt(f[k], "force")}`);
+      scene.arrows.push({ tail: sub(p, scale(d, len)), head: p, color, anchor: p });
+      texts.push(`${FORCES[k].toUpperCase()} ${U.num(f[k], "force", decimals)}`);
     }
     for (let k = 0; k < 3; k++) {
       if (mo[k] === 0) continue;
       const d: Vec3 = [0, 0, 0];
       d[k] = Math.sign(mo[k]);
-      scene.arrows.push({ tail: p, head: add(p, scale(d, len)), color, double: true });
-      texts.push(`${FORCES[k + 3].toUpperCase()} ${U.fmt(mo[k], "moment")}`);
+      scene.arrows.push({ tail: p, head: add(p, scale(d, len)), color, double: true, anchor: p });
+      texts.push(`${FORCES[k + 3].toUpperCase()} ${U.num(mo[k], "moment", decimals)}`);
     }
-    if (texts.length) scene.labels.push({ position: sub(p, [len * 0.3, 0, -len * 0.3]), text: texts.join("\n"), className: "lbl-load" });
+    if (texts.length) scene.labels.push({ position: sub(p, [len * 0.3, 0, -len * 0.3]), text: texts.join("\n"), className: "lbl-load", anchor: p });
   };
-  for (const l of c.node_loads) {
+  const points = types === "all" || types === "point";
+  for (const l of points ? c.node_loads : []) {
     const n = nodeOf(m, l.node);
     if (!n || hidNodes.has(n.id) || !inView(pos(n), view)) continue;
     pointLoad(pos(n), [l.fx ?? 0, l.fy ?? 0, l.fz ?? 0], [l.mx ?? 0, l.my ?? 0, l.mz ?? 0]);
   }
   // User wind loads: at their points on the story's level (no joint is there).
   const stories = withStories(m).stories ?? [];
-  for (const w of c.wind_loads ?? []) {
+  for (const w of points ? (c.wind_loads ?? []) : []) {
     const z = stories.find((s) => s.id === w.story)?.z;
     const p: Vec3 = [w.x, w.y, z ?? 0];
     if (z === undefined || !inView(p, view)) continue;
     pointLoad(p, [w.fx ?? 0, w.fy ?? 0, 0], [0, 0, w.mz ?? 0]);
   }
-  for (const l of c.frame_loads) {
+  for (const l of types === "all" || types === "frame" ? c.frame_loads : []) {
     const e = frameOf(m, l.frame);
     const a = e && nodeOf(m, e.nodes[0]);
     const b = e && nodeOf(m, e.nodes[1]);
@@ -568,8 +650,8 @@ function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, siz
     if (l.type === "point") {
       const d = scale(loadVector(l.dir, axes), Math.sign(l.p));
       const head = at(l.at);
-      scene.arrows.push({ tail: sub(head, scale(d, len)), head, color });
-      scene.labels.push({ position: sub(head, scale(d, len * 1.15)), text: U.fmt(Math.abs(l.p), "force"), className: "lbl-load" });
+      scene.arrows.push({ tail: sub(head, scale(d, len)), head, color, anchor: head });
+      scene.labels.push({ position: sub(head, scale(d, len * 1.15)), text: U.num(Math.abs(l.p), "force", decimals), className: "lbl-load", anchor: head });
     } else {
       const total = Math.hypot(...sub(pos(b), pos(a)));
       const from = l.from ?? 0;
@@ -580,17 +662,19 @@ function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, siz
       const dir = loadVector(l.dir, axes);
       const count = Math.max(2, Math.min(24, Math.round(((to - from) / size) * 14) + 1));
       const tails: Vec3[] = [];
+      const heads: Vec3[] = [];
       for (let i = 0; i < count; i++) {
         const s = i / (count - 1);
         const w = w1 + (w2 - w1) * s;
         const head = at(from + (to - from) * s);
         const tail = sub(head, scale(dir, (len * 0.7 * w) / big));
         tails.push(tail);
-        if (Math.abs(w) > 1e-12 * big) scene.arrows.push({ tail, head, color });
+        heads.push(head);
+        if (Math.abs(w) > 1e-12 * big) scene.arrows.push({ tail, head, color, anchor: head });
       }
-      for (let i = 1; i < tails.length; i++) scene.lines.push({ a: tails[i - 1], b: tails[i], color, width: 1.5 });
+      for (let i = 1; i < tails.length; i++) scene.lines.push({ a: tails[i - 1], b: tails[i], color, width: 1.5, anchors: [heads[i - 1], heads[i]] });
       const label = (x: number, w: number) =>
-        scene.labels.push({ position: sub(at(x), scale(dir, (len * 0.85 * w) / big)), text: U.fmt(Math.abs(w), "forcePerLength"), className: "lbl-load" });
+        scene.labels.push({ position: sub(at(x), scale(dir, (len * 0.85 * w) / big)), text: U.num(Math.abs(w), "forcePerLength", decimals), className: "lbl-load", anchor: at(x) });
       if (l.type === "uniform") label((from + to) / 2, w1);
       else {
         label(from, w1);

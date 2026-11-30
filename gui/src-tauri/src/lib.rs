@@ -1,9 +1,10 @@
 //! OSAB desktop app: the Tauri window plus the commands the web UI calls.
 //! The commands are thin wrappers around `osab_mesh::api` (mesh step, then the solver) and
 //! `osab_solver::api`; errors go back to the UI as data. The results stay here (`results_store`): the UI
-//! gets a summary and asks for each case it shows.
+//! gets a summary and asks for each kind of each case it shows.
 
 mod case_codec;
+mod kinds;
 mod results_store;
 
 use std::path::Path;
@@ -30,47 +31,132 @@ fn analyze(
     r
 }
 
+/// The run: primary results only, each case into a results folder as the solver hands it on; the
+/// window's summary at the end (with the first load case's other kinds, which give the objects).
 fn run_analysis(
     model: serde_json::Value,
     store: &ResultsStore,
 ) -> Result<Box<RawValue>, ErrorReport> {
-    run_analysis_with(model, store, results_store::MEMORY_LIMIT)
-}
-
-/// The run, each case turned into JSON as the solver hands it on (past `limit` bytes, into files).
-fn run_analysis_with(
-    model: serde_json::Value,
-    store: &ResultsStore,
-    limit: usize,
-) -> Result<Box<RawValue>, ErrorReport> {
-    // The previous results go first: their files are in the same folder.
+    // The previous results go first: their folder is removed with them.
     *store.0.lock().unwrap() = None;
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("osab-results-{}-{run}", std::process::id()));
-    let mut collect = Collector::new(dir, limit);
-    let rest = osab_mesh::api::analyze_value_each(model, None, &mut |c| {
+    let dir =
+        std::env::temp_dir().join(format!("osab-results-{}-{run}.results", std::process::id()));
+    let model: Model = serde_json::from_value(model)
+        .map_err(|e| ErrorReport::from(osab_solver::Error::Json(e)))?;
+    let mut collect = Collector::new(dir, &model)?;
+    // The other kinds are worked out when the window asks for them.
+    osab_solver::later::set_at_run(&[]);
+    let rest = osab_mesh::run_each(&model, None, &mut |c| {
         collect.push(c);
         Ok(())
-    })?;
-    let stored = collect.finish(&rest)?;
+    });
+    osab_solver::later::reset_at_run();
+    let stored = collect.finish(&model, rest.map_err(ErrorReport::from)?)?;
     let summary = stored.summary.clone();
     *store.0.lock().unwrap() = Some(stored);
     Ok(summary)
 }
 
-/// One case's values (its index in the summary's cases) of the results kept here.
-#[tauri::command(async)]
-fn result_case(index: usize, store: Store) -> Result<tauri::ipc::Response, ErrorReport> {
-    case_of(index, &store).map(tauri::ipc::Response::new)
+fn no_results(index: usize) -> ErrorReport {
+    ErrorReport::io(format!(
+        "no results for case {index}: run the analysis again"
+    ))
 }
 
-fn case_of(index: usize, store: &ResultsStore) -> Result<Vec<u8>, ErrorReport> {
-    match store.0.lock().unwrap().as_ref() {
-        Some(s) => s.case(index),
-        None => Err(ErrorReport::io(format!(
-            "no results for case {index}: run the analysis again"
-        ))),
+/// One kind of one case's values (`kinds`: primary, frames, shells, stories, piers) of the results kept
+/// here: the window asks for what a view shows. A kind not there yet is worked out (seconds at most).
+#[tauri::command(async)]
+fn result_kind(
+    index: usize,
+    kind: String,
+    store: Store,
+) -> Result<tauri::ipc::Response, ErrorReport> {
+    kind_of(index, &kind, &store).map(tauri::ipc::Response::new)
+}
+
+fn kind_of(index: usize, kind: &str, store: &ResultsStore) -> Result<Vec<u8>, ErrorReport> {
+    let keep = STORE_DERIVED.load(std::sync::atomic::Ordering::Relaxed);
+    match store.0.lock().unwrap().as_mut() {
+        Some(s) => s.case_kind(index, kind, keep),
+        None => Err(no_results(index)),
+    }
+}
+
+/// Whether kinds worked out after the run are stored with the results (the window's setting; on until it
+/// says otherwise).
+static STORE_DERIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Set by `stop_results`: the `make_results` running stops after the case it is on.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Works out and keeps a kind of many cases (tables over all cases, envelopes), reporting
+/// `results-progress {kind, done, total}` after each (the last with `done == total`, or `stopped: true`).
+/// Returns the indices whose kind is ready, for the window to read with `result_kind`.
+#[tauri::command(async)]
+fn make_results(
+    indices: Vec<usize>,
+    kind: String,
+    app: tauri::AppHandle,
+    store: Store,
+) -> Result<Vec<usize>, ErrorReport> {
+    use tauri::Emitter;
+    make_in(&indices, &kind, &store, &mut |done, stopped| {
+        let _ = app.emit(
+            "results-progress",
+            serde_json::json!({"kind": kind, "done": done, "total": indices.len(), "stopped": stopped}),
+        );
+    })
+}
+
+fn make_in(
+    indices: &[usize],
+    kind: &str,
+    store: &ResultsStore,
+    progress: &mut dyn FnMut(usize, bool),
+) -> Result<Vec<usize>, ErrorReport> {
+    kinds::number(kind)?;
+    STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    let keep = STORE_DERIVED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut ready = Vec::with_capacity(indices.len());
+    for &i in indices {
+        if STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            progress(ready.len(), true);
+            return Ok(ready);
+        }
+        match store.0.lock().unwrap().as_mut() {
+            Some(s) => s.make(i, kind, keep)?,
+            None => return Err(no_results(i)),
+        }
+        ready.push(i);
+        progress(ready.len(), false);
+    }
+    if indices.is_empty() {
+        progress(0, false);
+    }
+    Ok(ready)
+}
+
+/// Stops a `make_results` that is running (what is done is kept).
+#[tauri::command]
+fn stop_results() {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The window's setting: store kinds worked out after the run with the results, or keep them in memory
+/// only.
+#[tauri::command]
+fn results_settings(store_derived: bool) {
+    STORE_DERIVED.store(store_derived, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Deletes the stored kinds worked out after the run (primary results kept).
+#[tauri::command(async)]
+fn delete_derived(store: Store) -> Result<(), ErrorReport> {
+    match store.0.lock().unwrap().as_mut() {
+        Some(s) => s.delete_derived(),
+        None => Ok(()),
     }
 }
 
@@ -126,6 +212,20 @@ fn mesh_model(model: serde_json::Value) -> Result<osab_mesh::api::MeshView, Erro
     osab_mesh::api::mesh_value(model)
 }
 
+/// The analysis' memory need before a run (Check Model shows it).
+#[tauri::command(async)]
+fn estimate_memory(
+    model: serde_json::Value,
+) -> Result<osab_mesh::api::MemoryEstimate, ErrorReport> {
+    osab_mesh::api::estimate_value(model)
+}
+
+/// The automatic stiff zones' outlines (the model view draws them).
+#[tauri::command(async)]
+fn stiff_zones(model: serde_json::Value) -> Result<Vec<osab_mesh::api::StiffZone>, ErrorReport> {
+    osab_mesh::api::stiff_zones_value(model)
+}
+
 /// Applies the frame end-order rule, mirroring member loads of reversed members.
 #[tauri::command]
 fn orient_model(model: serde_json::Value) -> Result<Oriented, ErrorReport> {
@@ -138,6 +238,23 @@ fn section_shape(
     input: serde_json::Value,
 ) -> Result<osab_mesh::section::SectionProps, ErrorReport> {
     osab_mesh::section::section_value(input)
+}
+
+/// Reads a text model (File > Import): the model and the converter's report.
+#[tauri::command(async)]
+fn import_text_model(path: String) -> Result<osab_convert::api::ImportReply, ErrorReport> {
+    let bytes =
+        std::fs::read(&path).map_err(|e| ErrorReport::io(format!("cannot read {path}: {e}")))?;
+    osab_convert::api::import_text_model(&bytes)
+}
+
+/// Writes the model as a text model (File > Export): the text and the converter's report; the window saves the
+/// text with `write_file`.
+#[tauri::command(async)]
+fn export_text_model(
+    request: osab_convert::api::ExportRequest,
+) -> Result<osab_convert::api::ExportReply, ErrorReport> {
+    osab_convert::api::export_text_model(request)
 }
 
 /// Writes a file the window made (Display > Tables > Export): the bytes are the request's body, the path
@@ -235,7 +352,7 @@ fn save_with_results(
     std::fs::write(path, text + "\n")
         .map_err(|e| ErrorReport::io(format!("cannot save {}: {e}", path.display())))?;
     if with_results {
-        if let Some(stored) = store.0.lock().unwrap().as_ref() {
+        if let Some(stored) = store.0.lock().unwrap().as_mut() {
             // Fingerprinted as the file reads back, so reopening it finds them.
             results_store::save(path, &read_model(path)?, stored)?;
         }
@@ -260,22 +377,36 @@ pub fn run() {
         .manage(ResultsStore::default())
         .invoke_handler(tauri::generate_handler![
             analyze,
-            result_case,
+            result_kind,
+            make_results,
+            stop_results,
+            results_settings,
+            delete_derived,
             result_mode,
             delete_results,
             open_results,
             mesh_model,
+            stiff_zones,
+            estimate_memory,
             orient_model,
             spectrum_function,
             section_shape,
             section_list,
             write_file,
+            import_text_model,
+            export_text_model,
             open_model,
             save_model,
             startup_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running OSAB");
+        .build(tauri::generate_context!())
+        .expect("error while running OSAB")
+        .run(|app, event| {
+            // The last run's results folder in the temporary folder goes when the app closes (saved results stay).
+            if let tauri::RunEvent::Exit = event {
+                tauri::Manager::state::<ResultsStore>(app).clear();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -291,120 +422,99 @@ mod tests {
         serde_json::from_str(raw.get()).unwrap()
     }
 
-    /// Case `k` of the results kept in `store`, read back as JSON the way the window reads it.
-    fn case_json(k: usize, store: &ResultsStore) -> serde_json::Value {
-        let bytes = case_of(k, store).unwrap();
-        let guard = store.0.lock().unwrap();
-        let summary = json(&guard.as_ref().unwrap().summary);
-        case_codec::decode(&bytes, &summary["cases"][k], &summary["geometry"])
-    }
-
-    #[test]
-    fn cases_read_back_from_their_bytes_equal_the_solver_results() {
-        // Frames and shells (B24: a slab on columns).
-        let slab: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/benchmarks/b24_slab_on_columns/model.json"
-        ))
-        .unwrap();
-        // Spectrum cases, base reactions and story results (B64: a two-story building).
-        let building: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/benchmarks/b64_spectrum_building/model.json"
-        ))
-        .unwrap();
-        // Pier and spandrel forces (B67: a wall with a door and a header).
-        let wall: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/benchmarks/b67_pier_spandrel/model.json"
-        ))
-        .unwrap();
-        for model in [example(), slab, building, wall] {
-            // One run: each case kept as it is and handed to the store.
-            let mut cases = Vec::new();
-            let mut collect = Collector::new(std::env::temp_dir(), usize::MAX);
-            let rest = osab_mesh::api::analyze_value_each(model, None, &mut |c| {
-                cases.push(c.clone());
-                collect.push(c);
-                Ok(())
-            })
-            .unwrap();
-            let store = ResultsStore::default();
-            *store.0.lock().unwrap() = Some(collect.finish(&rest).unwrap());
-            for (k, c) in cases.iter().enumerate() {
-                // Through JSON text (read exactly: `float_roundtrip`), as the summary's numbers are.
-                let want: serde_json::Value =
-                    serde_json::from_str(&serde_json::to_string(c).unwrap()).unwrap();
-                assert_eq!(case_json(k, &store), want, "case {}", c.id);
-                assert_eq!(&case_of(k, &store).unwrap()[..4], b"OWB1");
+    /// Every kind of every case the window can ask for, from the results kept in `store`, against the
+    /// solver's full results of the same model (every kind made at the run).
+    fn kinds_equal_a_full_run(model: serde_json::Value, store: &ResultsStore) {
+        let m: Model = serde_json::from_value(model).unwrap();
+        let full = osab_mesh::run(&m).unwrap();
+        for (k, c) in full.cases.iter().enumerate() {
+            for (i, kind) in kinds::KINDS.iter().enumerate() {
+                let bytes = kind_of(k, kind, store).unwrap();
+                let (n, table, floats) = kinds::tests::parts(&bytes);
+                let (want_table, want_floats) = kinds::tests::expected(c, kind);
+                assert_eq!(n as usize, i + 1);
+                assert_eq!(
+                    serde_json::to_string(&table).unwrap(),
+                    serde_json::to_string(&want_table).unwrap(),
+                    "case {} {kind}",
+                    c.id
+                );
+                let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&floats), bits(&want_floats), "case {} {kind}", c.id);
             }
         }
     }
 
-    /// Mode `k`'s shape of the results kept in `store`, read back as JSON the way the window reads it.
-    fn mode_json(k: usize, store: &ResultsStore) -> serde_json::Value {
-        let bytes = mode_of(k, store).unwrap();
-        let guard = store.0.lock().unwrap();
-        let summary = json(&guard.as_ref().unwrap().summary);
-        case_codec::decode_shape(&bytes, &summary["modal"]["joints"])
+    fn benchmark(name: &str) -> serde_json::Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/benchmarks")
+            .join(name)
+            .join("model.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[test]
-    fn mode_shapes_come_one_by_one_and_read_back_equal_the_solver_results() {
-        // B53: a building with a modal case of several modes.
-        let model: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/benchmarks/b53_modal_building/model.json"
-        ))
-        .unwrap();
-        let mut collect = Collector::new(std::env::temp_dir(), usize::MAX);
-        let rest = osab_mesh::api::analyze_value_each(model.clone(), None, &mut |c| {
-            collect.push(c);
-            Ok(())
-        })
-        .unwrap();
-        let store = ResultsStore::default();
-        *store.0.lock().unwrap() = Some(collect.finish(&rest).unwrap());
-        let summary = json(&store.0.lock().unwrap().as_ref().unwrap().summary);
-        // Through JSON text, as the summary's numbers are: the modal results without the shapes.
-        let want: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&rest.modal).unwrap()).unwrap();
-        let modes = want["modes"].as_array().unwrap();
-        assert!(modes.len() > 1);
-        for (k, m) in modes.iter().enumerate() {
-            let mut head = m.clone();
-            head.as_object_mut().unwrap().remove("shape");
-            assert_eq!(summary["modal"]["modes"][k], head, "mode {}", k + 1);
-            assert_eq!(mode_json(k, &store), m["shape"], "mode {}", k + 1);
-            assert_eq!(&mode_of(k, &store).unwrap()[..4], b"OWB1");
-        }
-        for key in [
-            "id",
-            "masses",
-            "free_mass",
-            "centre_of_mass",
-            "load_participation",
+    fn every_kind_worked_out_on_request_equals_the_solver_results() {
+        // Frames (the example), shells (B24), spectrum cases with stories (B64), piers and spandrels (B67),
+        // combinations (B26), P-Delta (B70), cracked floor cases (probe p8).
+        for model in [
+            example(),
+            benchmark("b24_slab_on_columns"),
+            benchmark("b64_spectrum_building"),
+            benchmark("b67_pier_spandrel"),
+            benchmark("b26_load_combinations"),
+            benchmark("b70_p_delta_building"),
         ] {
-            assert_eq!(summary["modal"][key], want[key], "{key}");
+            let store = ResultsStore::default();
+            let summary = json(&run_analysis(model.clone(), &store).unwrap());
+            kinds_equal_a_full_run(model.clone(), &store);
+            // The tables offer themselves by the summary's flags.
+            let m: Model = serde_json::from_value(model).unwrap();
+            let full = osab_mesh::run(&m).unwrap();
+            let any =
+                |f: &dyn Fn(&osab_solver::results::CaseResults) -> bool| full.cases.iter().any(f);
+            let flag = |key: &str| summary[key].as_bool().unwrap_or(false);
+            assert_eq!(
+                flag("has_stories"),
+                any(&|c| !(c.story_forces.is_empty() && c.story_drifts.is_empty()))
+            );
+            assert_eq!(flag("has_piers"), any(&|c| !c.pier_forces.is_empty()));
+            assert_eq!(
+                flag("has_spandrels"),
+                any(&|c| !c.spandrel_forces.is_empty())
+            );
         }
-        assert_eq!(mode_of(modes.len(), &store).unwrap_err().kind, "io");
-        // Saved with the model and reopened: the same shapes, from their files.
-        let dir = std::env::temp_dir().join(format!("osab-gui-modes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("b53.json");
-        save_with_results(&path, model, true, &store).unwrap();
-        let opened = ResultsStore::default();
-        assert_eq!(
-            json(&saved_results(&path, &opened).unwrap().unwrap()),
-            summary
-        );
-        for (k, m) in modes.iter().enumerate() {
-            assert_eq!(mode_json(k, &opened), m["shape"]);
-        }
-        // Deleting the modal results deletes the shapes.
-        delete_results_in(&[], true, &opened);
-        assert_eq!(mode_of(0, &opened).unwrap_err().kind, "io");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn analyze_returns_a_summary_and_each_case_on_request() {
+    fn mode_shapes_come_one_by_one_and_equal_the_solver_results() {
+        let model = benchmark("b64_spectrum_building");
+        let store = ResultsStore::default();
+        run_analysis(model.clone(), &store).unwrap();
+        let m: Model = serde_json::from_value(model).unwrap();
+        let modal = osab_mesh::run(&m).unwrap().modal.unwrap();
+        for (k, mode) in modal.modes.iter().enumerate() {
+            let bytes = mode_of(k, &store).unwrap();
+            assert_eq!(&bytes[..8], case_codec::BINARY);
+            let want: Vec<u64> = mode
+                .shape
+                .iter()
+                .flat_map(|d| d.values.as_array())
+                .map(f64::to_bits)
+                .collect();
+            let got: Vec<u64> = bytes[8..]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| f64::from_le_bytes(*b).to_bits())
+                .collect();
+            assert_eq!(got, want, "mode {}", k + 1);
+        }
+        assert_eq!(mode_of(modal.modes.len(), &store).unwrap_err().kind, "io");
+    }
+
+    #[test]
+    fn analyze_returns_a_summary_and_each_kind_on_request() {
         let store = ResultsStore::default();
         let r = json(&run_analysis(example(), &store).unwrap());
         let cases = r["cases"].as_array().unwrap();
@@ -413,10 +523,14 @@ mod tests {
         assert!(cases
             .iter()
             .all(|c| c["equilibrium"].is_object() && c.get("displacements").is_none()));
-        let first = case_json(0, &store);
-        assert_eq!(first["id"], cases[0]["id"]);
-        assert!(!first["displacements"].as_array().unwrap().is_empty());
-        assert_eq!(case_of(2, &store).unwrap_err().kind, "io");
+        assert!(cases.iter().all(|c| c["has_frames"] == true));
+        assert_eq!(kind_of(2, "primary", &store).unwrap_err().kind, "io");
+        assert_eq!(kind_of(0, "forces", &store).unwrap_err().kind, "invalid");
+        // Many cases at once, with progress; stopped, the cases done are kept.
+        let mut seen = Vec::new();
+        let ready = make_in(&[0, 1], "shells", &store, &mut |d, s| seen.push((d, s))).unwrap();
+        assert_eq!(ready, vec![0, 1]);
+        assert_eq!(seen.last(), Some(&(2, false)));
         // An unstable model runs with a warning by default; asked to stop, it is an error of its own kind.
         let mut bad = example();
         bad["supports"] = serde_json::json!([]);
@@ -431,6 +545,54 @@ mod tests {
         assert_eq!(err.kind, "unstable");
     }
 
+    /// A derived kind whose stored block fails its check sum is worked out again and stored (also with
+    /// storing turned off), and the folder's log says so; a damaged primary block stays an error.
+    #[test]
+    fn a_damaged_derived_block_is_worked_out_again_and_stored() {
+        let store = ResultsStore::default();
+        run_analysis(example(), &store).unwrap();
+        let before = kind_of(0, "frames", &store).unwrap();
+        let dir = store.0.lock().unwrap().as_ref().unwrap().folder_dir();
+        let flip = |name: &str| {
+            let path = dir.join(name);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let n = bytes.len();
+            bytes[n - 3] ^= 0x10;
+            std::fs::write(&path, bytes).unwrap();
+        };
+        // Case 0's frames block is the last in its file (made with the summary, see `first_case`).
+        let lines = |name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let indexed = lines("frames.idx");
+        flip("frames.bin");
+        let again = |store: &ResultsStore| {
+            store
+                .0
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .case_kind(0, "frames", false)
+        };
+        assert_eq!(again(&store).unwrap(), before);
+        assert_eq!(lines("frames.idx"), indexed + 1);
+        let log = std::fs::read_to_string(dir.join("log.txt")).unwrap();
+        assert!(
+            log.contains("check sum") && log.contains("worked out again"),
+            "{log}"
+        );
+        assert_eq!(again(&store).unwrap(), before);
+        assert_eq!(lines("frames.idx"), indexed + 1);
+        flip("primary.bin");
+        // The example's two cases: the last primary block is case 1's.
+        let e = kind_of(1, "primary", &store).unwrap_err();
+        assert!(e.message.contains("check sum"), "{}", e.message);
+    }
+
     #[test]
     fn export_paths_are_percent_decoded() {
         assert_eq!(
@@ -442,22 +604,32 @@ mod tests {
 
     #[test]
     fn deleted_results_close_up_and_are_not_saved() {
+        let dir = std::env::temp_dir().join(format!("osab-gui-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("portal.json");
         let store = ResultsStore::default();
         run_analysis(example(), &store).unwrap();
-        let second = case_json(1, &store);
+        let second = kind_of(1, "frames", &store).unwrap();
         delete_results_in(&[0], true, &store);
-        let lock = store.0.lock().unwrap();
-        let summary = json(&lock.as_ref().unwrap().summary);
-        drop(lock);
+        let summary = json(&store.0.lock().unwrap().as_ref().unwrap().summary);
         assert_eq!(summary["cases"].as_array().unwrap().len(), 1);
         assert!(summary["modal"].is_null());
-        assert_eq!(case_json(0, &store), second);
-        assert_eq!(case_of(1, &store).unwrap_err().kind, "io");
+        assert_eq!(kind_of(0, "frames", &store).unwrap(), second);
+        assert_eq!(kind_of(1, "frames", &store).unwrap_err().kind, "io");
+        // Saved and reopened: still the one case left.
+        save_with_results(&path, example(), true, &store).unwrap();
+        let fresh = ResultsStore::default();
+        let reopened = json(&saved_results(&path, &fresh).unwrap().unwrap());
+        assert_eq!(reopened["cases"].as_array().unwrap().len(), 1);
+        assert_eq!(kind_of(0, "frames", &fresh).unwrap(), second);
         // Which cases run changes no result: saved results stay valid.
         let mut m: Model = serde_json::from_value(example()).unwrap();
         let h = results_store::model_hash(&m);
         m.not_run = vec![m.load_cases[0].id.clone()];
         assert_eq!(results_store::model_hash(&m), h);
+        drop(fresh);
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -467,7 +639,6 @@ mod tests {
         let path = dir.join("portal.json");
         let store = ResultsStore::default();
         let summary = json(&run_analysis(example(), &store).unwrap());
-        let case = case_json(1, &store);
         // Without results only the model is written.
         save_with_results(&path, example(), false, &store).unwrap();
         assert!(!dir.join("portal.results").exists());
@@ -475,13 +646,16 @@ mod tests {
         with_gui["gui"] = serde_json::json!({"units": "US"});
         save_with_results(&path, with_gui, true, &store).unwrap();
         assert!(dir.join("portal.results").join("index.json").exists());
-        // Reopened: the same summary and cases (the app's gui part does not count).
+        // Reopened in a new store: the same summary, and kinds worked out there equal the run's.
         let fresh = ResultsStore::default();
         assert_eq!(
             json(&saved_results(&path, &fresh).unwrap().unwrap()),
             summary
         );
-        assert_eq!(case_json(1, &fresh), case);
+        kinds_equal_a_full_run(example(), &fresh);
+        // Saved again over the folder it was read from.
+        save_with_results(&path, example(), true, &fresh).unwrap();
+        kinds_equal_a_full_run(example(), &fresh);
         // The model changed in the file: its old results are not used.
         let mut changed = example();
         changed["nodes"][1]["x"] = serde_json::json!(0.5);
@@ -489,51 +663,75 @@ mod tests {
         assert!(saved_results(&path, &ResultsStore::default())
             .unwrap()
             .is_none());
+        drop(fresh);
+        drop(store);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn a_large_run_keeps_its_cases_on_disk_and_saves_and_reopens_them() {
-        let dir = std::env::temp_dir().join(format!("osab-gui-spill-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("portal.json");
-        let memory = ResultsStore::default();
-        let summary = json(&run_analysis(example(), &memory).unwrap());
-        // A limit of 0 bytes: every case goes to a file at once; the same summary and values.
-        let disk = ResultsStore::default();
-        assert_eq!(
-            json(&run_analysis_with(example(), &disk, 0).unwrap()),
-            summary
+    fn a_run_that_does_not_finish_leaves_no_results_folder() {
+        let model: Model = serde_json::from_value(example()).unwrap();
+        let dir = std::env::temp_dir().join(format!("osab-gui-collector-{}", std::process::id()));
+        let collect = Collector::new(dir.clone(), &model).unwrap();
+        assert!(dir.exists());
+        drop(collect);
+        assert!(
+            !dir.exists(),
+            "the folder of a run that did not finish is removed"
         );
-        for k in 0..2 {
-            assert_eq!(case_json(k, &disk), case_json(k, &memory));
+    }
+
+    #[test]
+    fn the_runs_results_folder_goes_when_the_store_is_cleared() {
+        // A run's results live in the temporary folder until the app closes (`ResultsStore::clear` on exit).
+        let store = ResultsStore::default();
+        run_analysis(example(), &store).unwrap();
+        let dir = store.0.lock().unwrap().as_ref().unwrap().folder_dir();
+        assert!(dir.exists());
+        store.clear();
+        assert!(store.0.lock().unwrap().is_none());
+        assert!(
+            !dir.exists(),
+            "the run's own folder is removed with the results"
+        );
+    }
+
+    #[test]
+    fn kinds_kept_in_memory_when_storing_is_off_and_deleted_on_request() {
+        let store = ResultsStore::default();
+        run_analysis(example(), &store).unwrap();
+        STORE_DERIVED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let frames = kind_of(1, "frames", &store);
+        STORE_DERIVED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let frames = frames.unwrap();
+        {
+            let lock = store.0.lock().unwrap();
+            let s = lock.as_ref().unwrap();
+            assert!(!s.in_folder(1, "frames"));
         }
-        // Saved from the files, reopened, saved again over the folder it was read from.
-        save_with_results(&path, example(), true, &disk).unwrap();
-        let opened = ResultsStore::default();
-        saved_results(&path, &opened).unwrap().unwrap();
-        save_with_results(&path, example(), true, &opened).unwrap();
-        for k in 0..2 {
-            assert_eq!(case_json(k, &opened), case_json(k, &memory));
-        }
-        // A new run's results replace the old ones, and the old run's case files go with them.
-        let runs = || {
-            let prefix = format!("osab-results-{}-", std::process::id());
-            std::fs::read_dir(std::env::temp_dir())
-                .unwrap()
-                .filter(|e| {
-                    e.as_ref()
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(&prefix)
-                })
-                .count()
-        };
-        assert_eq!(runs(), 1);
-        run_analysis_with(example(), &disk, 0).unwrap();
-        assert_eq!(runs(), 1);
-        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(kind_of(1, "frames", &store).unwrap(), frames);
+        // Stored now (asked with storing on), then deleted: worked out again, the same.
+        make_in(&[1], "frames", &store, &mut |_, _| {}).unwrap();
+        delete_results_kinds(&store);
+        assert!(!store
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .in_folder(1, "frames"));
+        assert_eq!(kind_of(1, "frames", &store).unwrap(), frames);
+    }
+
+    fn delete_results_kinds(store: &ResultsStore) {
+        store
+            .0
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .delete_derived()
+            .unwrap();
     }
 
     #[test]

@@ -178,3 +178,112 @@ fn bad_modifiers_are_refused() {
         "{e}"
     );
 }
+
+/// The cantilever lying along X (a beam) of concrete, torque about X at the tip.
+fn beam_cantilever(section_mods: Value, frame_mods: Value, factor: Option<f64>) -> f64 {
+    beam_cantilever_of("concrete", section_mods, frame_mods, factor)
+}
+
+/// [`beam_cantilever`] of a material of the given type.
+fn beam_cantilever_of(
+    kind: &str,
+    section_mods: Value,
+    frame_mods: Value,
+    factor: Option<f64>,
+) -> f64 {
+    let mut m = cantilever(section_mods, frame_mods);
+    m["materials"][0]["type"] = json!(kind);
+    m["nodes"][1] = json!({"id": "2", "x": L});
+    m["load_cases"][0]["node_loads"] = json!([{"node": "2", "mx": 2}]);
+    if let Some(k) = factor {
+        m["beam_torsion_factor"] = json!(k);
+    }
+    tip(&m)[3]
+}
+
+/// The run notes how many beams take the factor and warns of materials without a type, whose beams keep J.
+#[test]
+fn beam_torsion_factor_is_noted() {
+    let notes = |kind: Option<&str>| {
+        let mut m = cantilever(json!({}), json!({}));
+        if let Some(k) = kind {
+            m["materials"][0]["type"] = json!(k);
+        }
+        m["nodes"][1] = json!({"id": "2", "x": L});
+        m["beam_torsion_factor"] = json!(0.1);
+        analyze(&Model::from_json(&m.to_string()).unwrap())
+            .unwrap()
+            .notes
+    };
+    let n = notes(Some("concrete"));
+    assert!(
+        n.iter().any(|t| t
+            == "Beam torsion factor 0.1: taken by 1 concrete beams (section torsion modifier 1)"),
+        "{n:?}"
+    );
+    assert!(!n.iter().any(|t| t.contains("without a type")), "{n:?}");
+    let n = notes(None);
+    assert!(
+        n.iter().any(|t| t.contains("taken by 0 concrete beams")),
+        "{n:?}"
+    );
+    assert!(
+        n.iter().any(|t| t
+            .starts_with("Warning: beam torsion factor: 1 beams of materials without a type")
+            && t.contains("(C)")),
+        "{n:?}"
+    );
+    // A steel beam is neither counted nor warned about.
+    let n = notes(Some("steel"));
+    assert!(
+        n.iter().any(|t| t.contains("taken by 0 concrete beams")),
+        "{n:?}"
+    );
+    assert!(!n.iter().any(|t| t.contains("without a type")), "{n:?}");
+}
+
+/// `beam_torsion_factor`: a concrete beam whose section's torsion modifier is 1 twists as with that factor times
+/// the frame's own modifier; a section modifier other than 1 stays as given, times the frame's; a steel beam and a
+/// column keep their J; without the option, the modifiers as given. Hand: rotation = T L / (G J k).
+#[test]
+fn beam_torsion_factor_replaces_a_torsion_modifier_of_one() {
+    let twist = |k: f64| 2.0 * L / (G * SEC[3] * k);
+    let close = |a: f64, b: f64| assert!((a - b).abs() <= 1e-10 * b.abs(), "{a:e} vs {b:e}");
+    close(beam_cantilever(json!({}), json!({}), None), twist(1.0));
+    close(beam_cantilever(json!({}), json!({}), Some(0.1)), twist(0.1));
+    close(
+        beam_cantilever(json!({"J": 0.5}), json!({}), Some(0.1)),
+        twist(0.5),
+    );
+    // The section's 1 decides; the frame's modifier multiplies the factor.
+    close(
+        beam_cantilever(json!({}), json!({"J": 0.3}), Some(0.1)),
+        twist(0.03),
+    );
+    // Section 2 times frame 0.5, and 0.5 times 2: 1 as given, no factor.
+    close(
+        beam_cantilever(json!({"J": 2.0}), json!({"J": 0.5}), Some(0.1)),
+        twist(1.0),
+    );
+    close(
+        beam_cantilever(json!({"J": 0.5}), json!({"J": 2.0}), Some(0.1)),
+        twist(1.0),
+    );
+    // A steel beam (and one of a material without a type) keeps its J.
+    close(
+        beam_cantilever_of("steel", json!({}), json!({}), Some(0.1)),
+        twist(1.0),
+    );
+    close(
+        beam_cantilever_of("other", json!({}), json!({}), Some(0.1)),
+        twist(1.0),
+    );
+    // The vertical cantilever is a column: its torsion unchanged.
+    let mut col = cantilever(json!({}), json!({}));
+    col["beam_torsion_factor"] = json!(0.1);
+    assert_close(tip(&col), hand([1.0; 6]));
+    // Not > 0: refused.
+    let mut bad = cantilever(json!({}), json!({}));
+    bad["beam_torsion_factor"] = json!(0.0);
+    assert!(Model::from_json(&bad.to_string()).is_err());
+}

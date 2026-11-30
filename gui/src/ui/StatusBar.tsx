@@ -2,16 +2,28 @@ import { useEffect, useState } from "react";
 
 import { useCursor } from "../actions";
 import { isDemo } from "../demo";
-import { t, type Key } from "../i18n";
+import { t, tn, type Key } from "../i18n";
 import { backend } from "../ipc/backend";
 import { objectTypes, typeName } from "../model/objectTypes";
-import { dimensionKey, linkLength, memberLength, nodeById } from "../model/ops";
-import { shellValue } from "../scene/areas";
+import { linkLength, memberLength, nodeById } from "../model/ops";
+import { shellThickness, shellValue } from "../scene/areas";
 import { shellQuantity, useUnits } from "../units/format";
+import { frameQuantity } from "../units/display";
+import type { Quantity } from "../units/units";
+import { busyKey, useBusy } from "../state/busy";
 import { UNIT_SYSTEMS, type UnitSystem } from "../units/units";
-import { caseOf, resultLabel } from "../scene/buildResultsScene";
+import { beamDesignOf, caseOf, crackedBars, resultLabel } from "../scene/buildResultsScene";
+import { fmt } from "../scene/format";
 import { viewName } from "../scene/view";
-import { selectionCount, useStore } from "../state/store";
+import { selectionCount, useStore, type Selection } from "../state/store";
+
+/** The selection in the status bar: joints and frames, links and areas when there are any; "1 frame", "2 frames". */
+export function selectionText(sel: Selection): string {
+  const parts = [tn("status.joints", sel.nodes.length), tn("status.frames", sel.frames.length)];
+  if (sel.links.length) parts.push(tn("status.links", sel.links.length));
+  if (sel.areas.length) parts.push(tn("status.areas", sel.areas.length));
+  return t("status.selected", { list: parts.join(", ") });
+}
 
 export function StatusBar() {
   const model = useStore((s) => s.model);
@@ -25,10 +37,14 @@ export function StatusBar() {
   const allStories = useStore((s) => s.allStories);
   const cursor = useCursor((c) => c.p);
   const snapped = useCursor((c) => c.snapped);
+  // Snapped to a joint of the deformed shape: its own coordinates.
+  const joint = useCursor((c) => c.joint);
+  const at = snapped && joint ? joint : cursor;
   const slowRun = useSlowRun();
   const U = useUnits();
 
-  let info = t(`status.hint.${tool}` as Key);
+  // How to use a drawing tool; selecting needs no words.
+  let info = tool === "select" ? "" : t(`status.hint.${tool}` as Key);
   const measureStart = useStore((s) => s.measureStart);
   if (tool === "measure" && measureStart && cursor) {
     const d = Math.hypot(cursor[0] - measureStart[0], cursor[1] - measureStart[1], cursor[2] - measureStart[2]);
@@ -56,6 +72,14 @@ export function StatusBar() {
         unit: U.label("distance"),
         section: e.section || t("obj.noSection"),
       });
+    // The cracked view's bars of beams: the frame's designed bars, and why it cannot be designed.
+    const bars = e && results && display.mode === "cracked" && display.crackedShow !== "factors" && crackedBars(results, display.crackedOf) === "beams" ? beamDesignOf(results, e.id) : null;
+    if (bars) {
+      const us = U.system === "US";
+      const area = (v: number) => fmt(v * (us ? 1 / 0.0254 ** 2 : 1e6), 0, 4);
+      info += `   ${t("status.beamBars", { top: area(bars.top), bottom: area(bars.bottom), unit: us ? "in²" : "mm²" })}`;
+      if (bars.failed) info += `   ${t("status.beamFailed", { why: bars.failed })}`;
+    }
   } else if (hover?.kind === "area") {
     const a = model.areas.find((x) => x.id === hover.id);
     if (a) {
@@ -64,9 +88,10 @@ export function StatusBar() {
       const shs = results && display.mode === "shells" ? (caseOf(results, caseId)?.shells ?? []).filter((x) => x.area === a.id) : [];
       const comp = display.shellComponent;
       const sq = shellQuantity(comp);
-      if (shs.length === 1) info += `   ${comp}: ${shs[0].corners.map((c) => `${c.node} ${U.fmt(shellValue(c, comp), sq)}`).join(", ")} ${U.label(sq)}`;
+      const th = shellThickness(model, a.id);
+      if (shs.length === 1) info += `   ${comp}: ${shs[0].corners.map((c) => `${c.node} ${U.fmt(shellValue(c, comp, th), sq)}`).join(", ")} ${U.label(sq)}`;
       else if (shs.length > 1) {
-        const all = shs.flatMap((s) => s.corners.map((c) => ({ at: `${s.element} ${c.node}`, v: shellValue(c, comp) })));
+        const all = shs.flatMap((s) => s.corners.map((c) => ({ at: `${s.element} ${c.node}`, v: shellValue(c, comp, th) })));
         const hi = all.reduce((p, q) => (q.v > p.v ? q : p));
         const lo = all.reduce((p, q) => (q.v < p.v ? q : p));
         info += `   ${comp}: ${t("status.meshRange", { n: shs.length, max: U.fmt(hi.v, sq), maxAt: hi.at, min: U.fmt(lo.v, sq), minAt: lo.at })} ${U.label(sq)}`;
@@ -78,6 +103,24 @@ export function StatusBar() {
   }
   const sel = selectionCount(selection);
   const hidden = useStore((s) => selectionCount(s.hidden));
+  const running = useStore((s) => s.running);
+  const tasks = useBusy((b) => b.tasks);
+  const last = tasks[tasks.length - 1];
+  const work = running ? t("status.busy.running") : last ? (last.text ?? t(busyKey(last.kind))) : "";
+  // The units and decimals of the loads or results shown.
+  const showResults = results !== null && display.mode !== "model";
+  const quantities: Quantity[] = showResults
+    ? display.mode === "forces"
+      ? [frameQuantity(display.component)]
+      : display.mode === "shells"
+        ? [shellQuantity(display.shellComponent)]
+        : display.mode === "reactions" || display.mode === "lateral"
+          ? ["force", "moment"]
+          : ["displacement"]
+    : display.loadsPattern !== null
+      ? ["force", "forcePerLength", "forcePerArea"]
+      : [];
+  const shown = quantities.length > 0;
   return (
     <div className="statusbar">
       <span className="status-info">{info}</span>
@@ -88,12 +131,7 @@ export function StatusBar() {
       )}
       {sel > 0 && (
         <span className="status-cell">
-          {t("status.selected", {
-            joints: selection.nodes.length,
-            members: selection.frames.length,
-            links: selection.links.length ? t("status.selectedLinks", { n: selection.links.length }) : "",
-            areas: selection.areas.length ? t("status.selectedAreas", { n: selection.areas.length }) : "",
-          })}
+          {selectionText(selection)}
         </span>
       )}
       {hidden > 0 && (
@@ -101,13 +139,32 @@ export function StatusBar() {
           {t("status.hidden", { n: hidden })}
         </button>
       )}
+      {work && <span className="status-cell status-busy">{work}</span>}
       <span className="status-cell">{viewName(model, view)}</span>
       <span className="status-cell coords">
-        {cursor ? `${snapped ? "◎ " : ""}X ${U.fmt(cursor[0], "distance", 0, 7)}  Y ${U.fmt(cursor[1], "distance", 0, 7)}  Z ${U.fmt(cursor[2], "distance", 0, 7)} ${U.label("distance")}` : " "}
+        {at ? `${snapped ? "◎ " : ""}X ${U.fmt(at[0], "distance", 0, 7)}  Y ${U.fmt(at[1], "distance", 0, 7)}  Z ${U.fmt(at[2], "distance", 0, 7)} ${U.label("distance")}` : " "}
       </span>
-      <span className="status-cell" title={t("status.dofTitle")}>
-        {t(dimensionKey(model))}
-      </span>
+      {shown && (
+        <span className="status-cell" title={t("status.unitsShownTitle")}>
+          {[...new Set(quantities.map((q) => U.label(q)))].join(", ")}
+        </span>
+      )}
+      {shown && (
+        <select
+          className="status-cell status-units"
+          aria-label={t("status.decimals")}
+          title={t("status.decimalsTitle")}
+          value={display.decimals === null ? "auto" : String(display.decimals)}
+          onChange={(e) => useStore.getState().setDisplay({ decimals: e.target.value === "auto" ? null : Number(e.target.value) })}
+        >
+          <option value="auto">{t("status.decimalsAuto")}</option>
+          {[0, 1, 2, 3, 4].map((d) => (
+            <option key={d} value={String(d)}>
+              {t("status.decimalsN", { n: d })}
+            </option>
+          ))}
+        </select>
+      )}
       <select
         className="status-cell status-units"
         aria-label={t("status.stories")}

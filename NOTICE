@@ -7,4 +7,7 @@ OSAB is provided "AS IS", without warranties or conditions of any kind. OSAB is 
 engineers: the engineer using it is responsible for the model, for checking its results and
 for the design decisions made with them.
 
+ETABS, SAP2000 and SAFE are trademarks of Computers and Structures, Inc. OSAB is not affiliated
+with or endorsed by Computers and Structures, Inc.
+
 Third-party software included in OSAB is listed in THIRD_PARTY_LICENSES.md.

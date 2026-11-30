@@ -43,11 +43,11 @@ pub unsafe extern "C" fn call(
     let input = take(input, input_len);
     // An old reply would be read as this call's if the module stops without a message.
     REPLY.with(|r| *r.borrow_mut() = String::new());
-    let reply = reply_to(
-        &String::from_utf8_lossy(&cmd),
-        &String::from_utf8_lossy(&input),
-        max_joints,
-    );
+    let command = String::from_utf8_lossy(&cmd);
+    // The converter reads a text model's bytes as they are (its encoding is its own to work out).
+    keep_panic_messages();
+    let reply = osab_convert::api::call(&command, &input)
+        .unwrap_or_else(|| reply_to(&command, &String::from_utf8_lossy(&input), max_joints));
     REPLY.with(|r| *r.borrow_mut() = reply);
 }
 
@@ -119,6 +119,17 @@ mod tests {
     }
 
     #[test]
+    fn imports_and_exports_text_models() {
+        let text = include_str!("../../convert/tests/fixtures/etabs/portal.e2k");
+        let reply = exported("import", text, 0);
+        assert_eq!(kind(&reply), "ok", "{reply}");
+        let model =
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"]["model"].clone();
+        let request = serde_json::json!({"model": model, "format": "safe"}).to_string();
+        assert_eq!(kind(&exported("export", &request, 0)), "ok");
+    }
+
+    #[test]
     fn answers_like_osab_api() {
         for command in osab_mesh::api::COMMANDS {
             // `spectrum` takes a spectrum function, `section` a shape, not a model.
@@ -130,7 +141,17 @@ mod tests {
                 _ => PORTAL,
             };
             let reply = exported(command, input, 0);
-            assert_eq!(reply, osab_mesh::api::call(command, input, None));
+            let direct = osab_mesh::api::call(command, input, None);
+            // The memory estimate holds the computer's free memory, read anew on each call: compare
+            // the rest.
+            let steady = |r: &str| {
+                let mut v: serde_json::Value = serde_json::from_str(r).unwrap();
+                if let Some(o) = v["ok"].as_object_mut() {
+                    o.remove("free");
+                }
+                v
+            };
+            assert_eq!(steady(&reply), steady(&direct), "{command}");
             assert!(reply.starts_with("{\"ok\":"), "{command}: {reply}");
         }
     }

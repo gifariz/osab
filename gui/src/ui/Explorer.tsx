@@ -7,16 +7,17 @@ import { useMemo, useState, type MouseEvent, type ReactElement } from "react";
 import { t } from "../i18n";
 
 const tr = t;
-import { areasUsing, assignArea, deleteAreaSection } from "../model/areaOps";
+import { areasUsing, deleteAreaSection } from "../model/areaOps";
 import { objectTypes, type AreaType, type FrameType } from "../model/objectTypes";
-import { assignFrame, copyDefinition, deleteLoadPattern, deleteMaterial, deleteSection, membersUsing } from "../model/ops";
-import { storyLevels } from "../model/stories";
+import { copyDefinition, deleteLoadPattern, deleteMaterial, deleteSection, membersUsing } from "../model/ops";
+import { objectsInStory, storyLevels } from "../model/stories";
 import type { Id, Model, Results } from "../model/types";
 import { resultKey, resultLabel } from "../scene/buildResultsScene";
-import { SELECTION_KEYS, fullSelection, selectionCount, useStore, type DialogName, type DisplayMode, type Selection } from "../state/store";
-import { usePrefs } from "../state/prefs";
+import { SELECTION_KEYS, fullSelection, selectionCount, useStore, type DialogName, type DisplayMode, type LoadTypes, type Selection } from "../state/store";
+import { unfoldPane, usePrefs } from "../state/prefs";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { springUsers, type SpringKind } from "../model/springs";
+import { PROPERTY_MIME, assignProperty, assignTargets, type PropertyDrag } from "./assignProperty";
 
 interface TreeNode {
   key: string;
@@ -30,11 +31,14 @@ interface TreeNode {
   open?: () => void;
   /** Right-click menu. */
   menu?: () => (MenuItem | "-")[];
+  /** A property row: dragged onto the view, it is assigned there. */
+  drag?: PropertyDrag;
 }
 
 const st = () => useStore.getState();
 const none: Selection = fullSelection({});
 
+/** Select, Deselect, Show, Hide and Show Only for some objects (a type, the users of a property, a story). */
 function objectMenu(objects: Partial<Selection>): (MenuItem | "-")[] {
   return [
     { label: t("ex.select"), run: () => st().select(picks(objects), "add") },
@@ -46,17 +50,6 @@ function objectMenu(objects: Partial<Selection>): (MenuItem | "-")[] {
   ];
 }
 
-/** Select, Deselect, Show, Hide and Show Only for the objects using a material or section. */
-function usingMenu(objects: Partial<Selection>): (MenuItem | "-")[] {
-  return [
-    { label: t("ex.usingSelect"), run: () => st().select(picks(objects), "add") },
-    { label: t("ex.usingDeselect"), run: () => st().deselect(objects) },
-    { label: t("ex.usingShow"), run: () => st().show(objects) },
-    { label: t("ex.usingHide"), run: () => st().hide(objects) },
-    { label: t("ex.usingShowOnly"), run: () => st().showOnly(objects) },
-  ];
-}
-
 const picks = (o: Partial<Selection>) => [
   ...(o.nodes ?? []).map((id) => ({ kind: "node" as const, id })),
   ...(o.frames ?? []).map((id) => ({ kind: "frame" as const, id })),
@@ -65,35 +58,26 @@ const picks = (o: Partial<Selection>) => [
 ];
 
 function definitionMenu(kind: "material" | "section", id: Id, dialog: DialogName): (MenuItem | "-")[] {
-  const field = kind === "material" ? "material" : "section";
-  const selected = st().selection.frames;
+  const p: PropertyDrag = { kind, id };
   return [
     { label: t("ex.edit"), run: () => st().openDialog(dialog, id) },
     { label: t("ex.copy"), run: () => void st().edit((m) => copyDefinition(m, kind, id).model) },
-    {
-      label: t("ex.assignSelected", { n: selected.length }),
-      enabled: selected.length > 0,
-      run: () => st().edit((m) => assignFrame(m, selected, { [field]: id })),
-    },
+    { label: t("ex.assign"), enabled: assignTargets(p).length > 0, run: () => assignProperty(p) },
     "-",
-    ...usingMenu({ frames: membersUsing(st().model, kind, id), areas: kind === "material" ? areasUsing(st().model, "material", id) : [] }),
+    ...objectMenu({ frames: membersUsing(st().model, kind, id), areas: kind === "material" ? areasUsing(st().model, "material", id) : [] }),
     "-",
     { label: t("ex.delete"), run: () => st().edit((m) => (kind === "material" ? deleteMaterial(m, id) : deleteSection(m, id))) },
   ];
 }
 
 function areaSectionMenu(id: Id): (MenuItem | "-")[] {
-  const selected = st().selection.areas;
+  const p: PropertyDrag = { kind: "areaSection", id };
   return [
     { label: t("ex.edit"), run: () => st().openDialog("areaSections", id) },
     { label: t("ex.copy"), run: () => void st().edit((m) => copyDefinition(m, "areaSection", id).model) },
-    {
-      label: t("ex.assignSelectedAreas", { n: selected.length }),
-      enabled: selected.length > 0,
-      run: () => st().edit((m) => assignArea(m, selected, { section: id })),
-    },
+    { label: t("ex.assign"), enabled: assignTargets(p).length > 0, run: () => assignProperty(p) },
     "-",
-    ...usingMenu({ areas: areasUsing(st().model, "areaSection", id) }),
+    ...objectMenu({ areas: areasUsing(st().model, "areaSection", id) }),
     "-",
     { label: t("ex.delete"), run: () => st().edit((m) => deleteAreaSection(m, id)) },
   ];
@@ -111,7 +95,7 @@ function springGroups(m: Model): TreeNode[] {
       menu: () => [
         { label: t("ex.edit"), run: () => st().openDialog(dialog, p.id) },
         "-",
-        ...usingMenu(kind === "line" ? { frames: springUsers(st().model, "line", p.id) } : { areas: springUsers(st().model, "area", p.id) }),
+        ...objectMenu(kind === "line" ? { frames: springUsers(st().model, "line", p.id) } : { areas: springUsers(st().model, "area", p.id) }),
       ],
     }));
     return [{ key: `${kind}sprs`, label: t(kind === "line" ? "ex.lineSprings" : "ex.areaSprings"), count: children.length, children, open: () => st().openDialog(dialog) }];
@@ -121,7 +105,8 @@ function springGroups(m: Model): TreeNode[] {
 
 function showResults(caseId: Id, mode: DisplayMode) {
   st().setDisplay({ caseId, mode });
-  st().setLeftTab("properties");
+  st().setLeftTab("results");
+  unfoldPane("results");
 }
 
 function buildTree(m: Model, results: Results | null): TreeNode[] {
@@ -130,27 +115,49 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
     label: x.id,
     open: () => st().openDialog("materials", x.id),
     menu: () => definitionMenu("material", x.id, "materials"),
+    drag: { kind: "material", id: x.id },
   }));
   const sections: TreeNode[] = m.sections.map((x) => ({
     key: `sec:${x.id}`,
     label: x.id,
     open: () => st().openDialog("sections", x.id),
     menu: () => definitionMenu("section", x.id, "sections"),
+    drag: { kind: "section", id: x.id },
   }));
   const areaSections: TreeNode[] = m.area_sections.map((x) => ({
     key: `asec:${x.id}`,
     label: x.id,
     open: () => st().openDialog("areaSections", x.id),
     menu: () => areaSectionMenu(x.id),
+    drag: { kind: "areaSection", id: x.id },
   }));
+  // A pattern's rows: one per type of load it has (point, frame, area), each showing those loads only.
+  const showLoads = (id: Id, loadTypes: LoadTypes) => st().setDisplay({ loadsPattern: id, loadTypes, mode: "model" });
+  const typeRows = (p: Model["load_patterns"][number]): TreeNode[] =>
+    (
+      [
+        ["point", p.node_loads.length + (p.wind_loads?.length ?? 0), "ex.pointLoads"],
+        ["frame", p.frame_loads.length, "ex.frameLoads"],
+        ["area", p.area_loads.length, "ex.areaLoads"],
+      ] as const
+    )
+      .filter(([, n]) => n > 0)
+      .map(([k, n, label]) => ({
+        key: `pattern:${p.id}:${k}`,
+        label: t(label),
+        count: n,
+        open: () => showLoads(p.id, k),
+        menu: () => [{ label: t("ex.showLoads"), run: () => showLoads(p.id, k) }],
+      }));
   const patterns: TreeNode[] = m.load_patterns.map((p) => ({
     key: `pattern:${p.id}`,
     label: p.id,
-    open: () => st().setDisplay({ loadsPattern: p.id, mode: "model" }),
+    children: typeRows(p),
+    open: () => showLoads(p.id, "all"),
     menu: () => [
       st().display.loadsPattern === p.id
         ? { label: t("ex.hideLoads"), run: () => st().setDisplay({ loadsPattern: null }) }
-        : { label: t("ex.showLoads"), run: () => st().setDisplay({ loadsPattern: p.id, mode: "model" }) },
+        : { label: t("ex.showLoads"), run: () => showLoads(p.id, "all") },
       { label: t("ex.edit"), run: () => st().openDialog("patterns", p.id) },
       { label: t("ex.copyPattern"), run: () => void st().edit((mm) => copyDefinition(mm, "pattern", p.id).model) },
       "-",
@@ -198,10 +205,11 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
 
   // Stories, top down; they open Define > Story Data.
   const editGrid = () => st().openDialog("storyData");
-  const storyMenu = () => [{ label: t("ex.editStories"), run: editGrid }];
+  // A story: its objects (as Properties names their story), then Story Data.
+  const storyMenu = (id: Id) => (): (MenuItem | "-")[] => [...objectMenu(objectsInStory(st().model, id)), "-", { label: t("ex.editStories"), run: editGrid }];
   const stories: TreeNode[] = [...storyLevels(m)]
     .reverse()
-    .map((x) => ({ key: `story:${x.id}`, label: x.id, open: editGrid, menu: storyMenu }));
+    .map((x) => ({ key: `story:${x.id}`, label: x.id, open: editGrid, menu: storyMenu(x.id) }));
 
   const tree: TreeNode[] = [
     {
@@ -227,7 +235,7 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
         objectNode("springs", t("ex.springs"), { nodes: m.springs.map((s) => s.node) }),
       ],
     },
-    { key: "stories", label: t("ex.stories"), count: stories.length, children: stories, open: editGrid, menu: storyMenu },
+    { key: "stories", label: t("ex.stories"), count: stories.length, children: stories, open: editGrid, menu: () => [{ label: t("ex.editStories"), run: editGrid }] },
   ];
   if (results) {
     tree.push({
@@ -237,11 +245,21 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
         key: `res:${resultKey(c)}`,
         label: resultLabel(c),
         open: () => showResults(resultKey(c), "deformed"),
+        // What can be shown of the case, each opened by a click.
+        children: [
+          { key: `res:${resultKey(c)}:deformed`, label: t("ex.deformed"), open: () => showResults(resultKey(c), "deformed") },
+          { key: `res:${resultKey(c)}:forces`, label: t("ex.memberForces"), open: () => showResults(resultKey(c), "forces") },
+          ...(c.shells?.length || m.areas.length ? [{ key: `res:${resultKey(c)}:shells`, label: t("ex.shellForces"), open: () => showResults(resultKey(c), "shells") }] : []),
+          { key: `res:${resultKey(c)}:reactions`, label: t("ex.reactions"), open: () => showResults(resultKey(c), "reactions") },
+          ...(c.lateral_loads?.length ? [{ key: `res:${resultKey(c)}:lateral`, label: t("ex.lateralLoads"), open: () => showResults(resultKey(c), "lateral") }] : []),
+          { key: `res:${resultKey(c)}:tables`, label: t("ex.tables"), open: () => st().openDialog("tables") },
+        ],
         menu: () => [
           { label: t("ex.deformed"), run: () => showResults(resultKey(c), "deformed") },
           { label: t("ex.memberForces"), run: () => showResults(resultKey(c), "forces") },
           ...(c.shells?.length ? [{ label: t("ex.shellForces"), run: () => showResults(resultKey(c), "shells") }] : []),
           { label: t("ex.reactions"), run: () => showResults(resultKey(c), "reactions") },
+          ...(c.lateral_loads?.length ? [{ label: t("ex.lateralLoads"), run: () => showResults(resultKey(c), "lateral") }] : []),
           "-",
           { label: t("ex.tables"), run: () => st().openDialog("tables") },
         ],
@@ -251,7 +269,8 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
   return tree;
 }
 
-export function Explorer() {
+/** The model explorer; `only` "results": the results' branch alone (the Results tab). */
+export function Explorer({ only }: { only?: "results" } = {}) {
   const model = useStore((s) => s.model);
   const results = useStore((s) => s.results);
   const selection = useStore((s) => s.selection);
@@ -260,7 +279,10 @@ export function Explorer() {
   const [open, setOpen] = useState<Set<string>>(() => new Set()); // every row starts collapsed
   const [menu, setMenu] = useState<{ x: number; y: number; items: (MenuItem | "-")[] } | null>(null);
   const lang = usePrefs((p) => p.lang);
-  const tree = useMemo(() => buildTree(model, results), [model, results, lang]);
+  const tree = useMemo(() => {
+    const all = buildTree(model, results);
+    return only === "results" ? (all.find((n) => n.key === "results")?.children ?? []) : all;
+  }, [model, results, lang, only]);
 
   type Sets = Record<keyof Selection, Set<Id>>;
   const sets = (o: Selection): Sets => ({ nodes: new Set(o.nodes), frames: new Set(o.frames), links: new Set(o.links), areas: new Set(o.areas) });
@@ -300,6 +322,15 @@ export function Explorer() {
           aria-selected={isSelected}
           className={`tree-row${isSelected ? " selected" : ""}${isHidden ? " hidden-obj" : ""}`}
           onDoubleClick={() => (t.open ? t.open() : t.children && toggle(t.key))}
+          draggable={t.drag ? true : undefined}
+          onDragStart={
+            t.drag
+              ? (e) => {
+                  e.dataTransfer.setData(PROPERTY_MIME, JSON.stringify(t.drag));
+                  e.dataTransfer.effectAllowed = "copy";
+                }
+              : undefined
+          }
           onContextMenu={onContext}
           title={t.open || t.menu ? tr("ex.rowTitle") : undefined}
         >

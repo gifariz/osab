@@ -7,7 +7,7 @@ import { useState } from "react";
 import { t, tn, type Key } from "../../i18n";
 import { setAreaMesh } from "../../model/areaOps";
 import { AREA_TYPES, DEFAULT_ANGLE_LIMITS, FRAME_TYPES, angleLimitsOf, idsOfType, type AreaType, type FrameType } from "../../model/objectTypes";
-import { defaultMeshSize, setAngleLimits, setInMesh, setMeshSettings, setSpecial } from "../../model/ops";
+import { defaultMeshSize, setAngleLimits, setBeamTorsionFactor, setInMesh, setMeshSettings, setSpecial } from "../../model/ops";
 import type { AreaMesh, FloorMesh, MeshSettings } from "../../model/types";
 import { inputNumber } from "../../scene/format";
 import { useStore } from "../../state/store";
@@ -94,6 +94,33 @@ export function AngleLimitsDialog() {
       <NumberField label={t("tol.column")} value={column} onChange={setColumn} unit="°" width={70} />
       <NumberField label={t("tol.beamFloor")} value={beam} onChange={setBeam} unit="°" width={70} />
       <p className="hint">{t("tol.hint", { column: DEFAULT_ANGLE_LIMITS.column, beam: DEFAULT_ANGLE_LIMITS.beam_floor })}</p>
+      {error && <p className="error">{error}</p>}
+    </Dialog>
+  );
+}
+
+/**
+ * Options > Beam Torsion (a model setting): a factor on concrete beams whose section's torsion modifier is 1,
+ * times the frame's own torsion modifier; other sections and other materials keep their torsion.
+ */
+export function BeamTorsionDialog() {
+  const model = useStore((s) => s.model);
+  const [on, setOn] = useState(model.beam_torsion_factor !== undefined);
+  const [factor, setFactor] = useState(inputNumber(model.beam_torsion_factor ?? 0.1));
+  const [error, setError] = useState("");
+  const ok = () => {
+    const k = on ? parseNumber(factor) : null;
+    if (on && (k === null || !(k > 0))) return setError(t("err.beamTorsion"));
+    if ((k ?? undefined) === model.beam_torsion_factor) return close();
+    if (useStore.getState().edit((m) => setBeamTorsionFactor(m, k))) close();
+  };
+  return (
+    <Dialog title={t("bt.title")} buttons={<OkCancel ok={ok} />}>
+      <label className="check">
+        <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> {t("bt.on")}
+      </label>
+      <NumberField label={t("bt.factor")} value={factor} onChange={setFactor} width={70} disabled={!on} />
+      <p className="hint">{t("bt.hint")}</p>
       {error && <p className="error">{error}</p>}
     </Dialog>
   );

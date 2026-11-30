@@ -4,7 +4,7 @@
 import { useState } from "react";
 
 import { t, tn, type Key } from "../../i18n";
-import { assignArea, deleteAreaSection, divideAreas, setAreaLoads, setOpening, upsertAreaSection } from "../../model/areaOps";
+import { assignArea, deleteAreaSection, setAreaLoads, setOpening, upsertAreaSection } from "../../model/areaOps";
 import type { LoadMode } from "../../model/ops";
 import { DECK_TYPES, PROPERTY_TYPE_KEYS, newDeck, sectionWeight } from "../../model/deck";
 import { firstOfType } from "../../model/materials";
@@ -37,7 +37,7 @@ export function AreaSectionsDialog() {
   return (
     <Dialog title={t("df.areaSections")} wide buttons={<button onClick={close}>{t("dlg.close")}</button>}>
       <div className="define-layout">
-        <ListPicker label={t("df.areaSections")} items={model.area_sections.map((m) => m.id)} selected={selected} onSelect={setSelected} />
+        <ListPicker label={t("df.areaSections")} items={model.area_sections.map((m) => m.id)} selected={selected} onSelect={setSelected} remove={deleteAreaSection} />
         <AreaSectionForm key={selected ?? "(new)"} section={current} onSaved={setSelected} />
       </div>
     </Dialog>
@@ -78,6 +78,7 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
   const [thickness, setThickness] = useState(U.show(section?.thickness ?? 0.2, "sectionLength"));
   const [slabType, setSlabType] = useState<SlabType>(section?.slab_type ?? "slab");
   const [oneWay, setOneWay] = useState(section?.one_way ?? false);
+  const [stiffZone, setStiffZone] = useState(section?.stiff_zone ?? false);
   const [mods, setMods] = useState(() => modifierTexts(AREA_MODIFIERS, section?.modifiers));
   // The deck's values as typed (a new deck starts from typical values, on the first steel material if there is one).
   const [deck0] = useState(() => section?.deck ?? newDeck(firstOfType(model, "steel") ?? model.materials[0]?.id ?? ""));
@@ -117,6 +118,7 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
       slab_type: property === "slab" ? slabType : "slab",
       modifiers: modifiers as AreaModifiers,
       one_way: isDeck || (type === "membrane" && oneWay),
+      ...(wall && stiffZone ? { stiff_zone: true } : {}),
       ...(isDeck && typed ? { deck: typed } : {}),
     };
     if (useStore.getState().edit((m) => upsertAreaSection(m, section?.id ?? null, sec))) {
@@ -219,6 +221,14 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
         <input type="checkbox" disabled={shell !== "membrane" || isDeck} checked={isDeck || (type === "membrane" && oneWay)} onChange={(e) => setOneWay(e.target.checked)} /> {t("df.oneWay")}
       </label>
       <p className="hint">{t("df.oneWayHint")}</p>
+      {wall && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={stiffZone} onChange={(e) => setStiffZone(e.target.checked)} /> {t("df.wallStiffZone")}
+          </label>
+          <p className="hint">{t("df.wallStiffZoneHint")}</p>
+        </>
+      )}
       <SectionModifiers names={AREA_MODIFIERS} values={mods} onChange={setMods} stiff={property === "slab" && slabType === "stiff"} />
       {error && <p className="error">{error}</p>}
       <div className="buttons">
@@ -341,50 +351,6 @@ export function AreaLoadsDialog() {
       <NumberField label={t("as.loadQ")} value={value} onChange={setValue} unit={U.label("forcePerArea")} />
       <p className="hint">{t("as.areaLoadsHint")}</p>
       <ModeRadio value={mode} onChange={setMode} />
-      {error && <p className="error">{error}</p>}
-    </Dialog>
-  );
-}
-
-export function DivideAreasDialog() {
-  const areas = useStore((s) => s.selection.areas);
-  const [n1, setN1] = useState("2");
-  const [n2, setN2] = useState("2");
-  const [error, setError] = useState("");
-  const apply = () => {
-    const [a, b] = [Number(n1), Number(n2)];
-    if (![a, b].every((n) => Number.isInteger(n) && n >= 1 && n <= 50)) return setError(t("as.divideError"));
-    let created: string[] = [];
-    const s = useStore.getState();
-    const ok = s.edit((m) => {
-      const r = divideAreas(m, areas, a, b);
-      created = r.ids;
-      return r.model;
-    });
-    if (!ok) return;
-    useStore.getState().select(
-      created.map((id) => ({ kind: "area" as const, id })),
-      "replace",
-    );
-    close();
-  };
-  return (
-    <Dialog
-      title={tn("as.divideTitle", areas.length)}
-      buttons={
-        <>
-          <button className="primary" onClick={apply}>
-            {t("dlg.ok")}
-          </button>
-          <button onClick={close}>{t("dlg.cancel")}</button>
-        </>
-      }
-    >
-      <div className="field-row">
-        <NumberField label={t("as.divideN1")} value={n1} onChange={setN1} width={60} />
-        <NumberField label={t("as.divideN2")} value={n2} onChange={setN2} width={60} />
-      </div>
-      <p className="hint">{t("as.divideHint")}</p>
       {error && <p className="error">{error}</p>}
     </Dialog>
   );

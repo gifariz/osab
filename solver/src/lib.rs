@@ -16,28 +16,37 @@ pub mod api;
 pub mod area;
 pub mod arms;
 pub mod axes;
+mod balance;
 pub mod bench;
 pub mod combine;
+pub mod cracked;
 pub mod diaphragm;
 pub mod dof;
 pub mod eigen;
 pub mod elements;
+pub mod later;
+pub mod links;
 pub mod mass;
 pub mod memory;
 pub mod model;
 pub mod order;
 pub mod parallel;
+mod parts;
 pub mod pdelta;
 pub mod piers;
 pub mod results;
 pub mod rigid;
 pub mod ritz;
+pub mod seismic;
+pub mod slab_design;
 pub mod sparse;
 pub mod spectrum;
 pub mod story;
 pub mod timing;
+pub mod wind;
 
-pub use analysis::{analyze, analyze_each};
+pub use analysis::{analyze, analyze_each, estimate, with_results_context, without_modal};
+pub use cracked::replay;
 pub use model::{Id, Model};
 pub use results::Results;
 
@@ -63,9 +72,9 @@ pub enum Error {
     TooBig { joints: usize, limit: usize },
     #[error(
         "the analysis needs about {needed:.1} GB of memory and {free:.1} GB is free \
-         ({equations} equations; the factorized stiffness alone is {factor:.1} GB, the combinations \
-         with a maximum and a minimum {combinations:.1} GB): use a coarser mesh or fewer such \
-         combinations, or close other programs"
+         ({equations} equations; the factorized stiffness alone is {factor:.1} GB, working out the \
+         combinations with a maximum and a minimum {combinations:.1} GB): use a coarser mesh, or \
+         close other programs"
     )]
     TooBigForMemory {
         needed: f64,
@@ -74,4 +83,6 @@ pub enum Error {
         combinations: f64,
         equations: usize,
     },
+    #[error("cannot use the temporary file of the combinations' parts: {0}")]
+    TempFile(String),
 }

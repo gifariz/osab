@@ -61,7 +61,7 @@ pub fn warp(p: &[Vec3]) -> (f64, f64) {
 
 /// Size of an area: the largest distance between two corners (a quad's longer diagonal, a
 /// triangle's longest side).
-fn size(p: &[Vec3]) -> f64 {
+pub fn size(p: &[Vec3]) -> f64 {
     let d = |a: Vec3, b: Vec3| axes::dot(axes::sub(a, b), axes::sub(a, b)).sqrt();
     let mut s = 0.0f64;
     for i in 0..p.len() {
@@ -134,52 +134,91 @@ pub fn shape_problem(p: &[Vec3]) -> Option<String> {
     None
 }
 
-/// Shape warning (common shell-element guidelines, docs/SOURCES.md): an aspect ratio above 4 (above 10 results are poor)
-/// -- for a quad the distances between midpoints of opposite sides, for a triangle the longest side over
-/// the shortest -- or, for quads, corner angles outside 45-135 degrees, or a warped quad's twist (the
-/// largest angle between corner normals) above 30 degrees (above 45 results are poor).
-pub fn shape_warning(p: &[Vec3]) -> Option<String> {
-    let (_, twist) = warp(p);
-    if twist > 45.0 {
-        return Some(format!(
-            "corners off one plane, twist {twist:.0} degrees (above 45: results are poor)"
-        ));
-    } else if twist > 30.0 {
-        return Some(format!(
-            "corners off one plane, twist {twist:.0} degrees (best below 30)"
-        ));
-    }
-    let ax = axes::area_axes(p, 0.0);
-    let xy = local_xy(p, &ax);
-    let angles = corner_angles(&xy);
-    let mid = |i: usize, j: usize| [(xy[i][0] + xy[j][0]) / 2.0, (xy[i][1] + xy[j][1]) / 2.0];
-    let dist = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
-    let aspect = if xy.len() == 3 {
-        let sides = [dist(xy[0], xy[1]), dist(xy[1], xy[2]), dist(xy[2], xy[0])];
-        sides.iter().fold(0.0f64, |m, v| m.max(*v))
-            / sides.iter().fold(f64::INFINITY, |m, v| m.min(*v))
-    } else {
-        let d1 = dist(mid(0, 1), mid(2, 3));
-        let d2 = dist(mid(1, 2), mid(3, 0));
-        d1.max(d2) / d1.min(d2)
-    };
-    let worst = angles.iter().fold(90.0f64, |m, a| {
-        if (a - 90.0).abs() > (m - 90.0).abs() {
-            *a
-        } else {
-            m
+/// Elements in plan on a grid of cells, for asking which hold a point: each cell lists, in the elements' own
+/// order, every element whose box widened by a margin touches it. `plan_shape` accepts a point only within about
+/// 1e-9 of an element's size of it, far inside the margin, so the elements of the point's cell, tried in order,
+/// give the first element of all that holds it.
+pub struct PlanIndex {
+    lo: [f64; 2],
+    cell: f64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<usize>>,
+}
+
+impl PlanIndex {
+    /// `elems`: each element's number and its corners in plan, in ascending numbers.
+    pub fn new(elems: Vec<(usize, Vec<[f64; 2]>)>) -> PlanIndex {
+        let boxes: Vec<(usize, [f64; 2], [f64; 2])> = elems
+            .iter()
+            .map(|(i, p)| {
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for c in p {
+                    for d in 0..2 {
+                        lo[d] = lo[d].min(c[d]);
+                        hi[d] = hi[d].max(c[d]);
+                    }
+                }
+                let m = 1e-6 * (hi[0] - lo[0]).max(hi[1] - lo[1])
+                    + 1e-9 * lo[0].abs().max(lo[1].abs()).max(1.0);
+                (*i, [lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m])
+            })
+            .collect();
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for (_, l, h) in &boxes {
+            for d in 0..2 {
+                lo[d] = lo[d].min(l[d]);
+                hi[d] = hi[d].max(h[d]);
+            }
         }
-    });
-    if aspect > 10.0 {
-        Some(format!(
-            "aspect ratio {aspect:.1} (above 10: results are poor)"
-        ))
-    } else if aspect > 4.0 {
-        Some(format!("aspect ratio {aspect:.1} (best below 4)"))
-    } else if xy.len() == 4 && !(45.0..=135.0).contains(&worst) {
-        Some(format!("corner angle {worst:.0} degrees (best 45-135)"))
-    } else {
-        None
+        if boxes.is_empty() {
+            return PlanIndex {
+                lo: [0.0; 2],
+                cell: 1.0,
+                cols: 1,
+                rows: 1,
+                cells: vec![Vec::new()],
+            };
+        }
+        let (w, h) = ((hi[0] - lo[0]).max(1e-300), (hi[1] - lo[1]).max(1e-300));
+        let cell = (w * h / boxes.len() as f64).sqrt().max(w.max(h) / 4096.0);
+        let cols = ((w / cell).ceil() as usize).clamp(1, 4096);
+        let rows = ((h / cell).ceil() as usize).clamp(1, 4096);
+        let mut index = PlanIndex {
+            lo,
+            cell,
+            cols,
+            rows,
+            cells: vec![Vec::new(); cols * rows],
+        };
+        for (i, l, h) in boxes {
+            let (i0, i1, j0, j1) = (
+                index.at(l[0], 0),
+                index.at(h[0], 0),
+                index.at(l[1], 1),
+                index.at(h[1], 1),
+            );
+            for j in j0..=j1 {
+                for c in i0..=i1 {
+                    index.cells[j * cols + c].push(i);
+                }
+            }
+        }
+        index
+    }
+
+    fn at(&self, x: f64, d: usize) -> usize {
+        let n = if d == 0 { self.cols } else { self.rows };
+        (((x - self.lo[d]) / self.cell).floor().max(0.0) as usize).min(n - 1)
+    }
+
+    /// The elements that may hold `q`, in ascending numbers (none when `q` is outside every element's box).
+    pub fn candidates(&self, q: [f64; 2]) -> &[usize] {
+        let span = [self.cols as f64 * self.cell, self.rows as f64 * self.cell];
+        if !(0..2).all(|d| q[d] >= self.lo[d] && q[d] <= self.lo[d] + span[d]) {
+            return &[];
+        }
+        &self.cells[self.at(q[1], 1) * self.cols + self.at(q[0], 0)]
     }
 }
 
@@ -273,18 +312,16 @@ mod tests {
             [2.0, 1.0, 0.1],
             [0.0, 1.0, 0.0],
         ];
-        // A warped quad is analysed (on its mean plane); a strongly twisted one gets a warning.
+        // A warped quad is analysed (on its mean plane).
         assert!(shape_problem(&warped).is_none());
         let (off, twist) = warp(&warped);
         assert!((off - 0.025).abs() < 1e-3 && twist < 30.0, "{off} {twist}");
-        assert!(shape_warning(&warped).is_none());
         let twisted = [
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
             [2.0, 1.0, 1.0],
             [0.0, 1.0, 0.0],
         ];
-        assert!(shape_warning(&twisted).unwrap().contains("twist"));
         let dart = [
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
@@ -305,20 +342,73 @@ mod tests {
             [5.0, 1.0, 0.0],
             [0.0, 1.0, 0.0],
         ];
-        assert!(shape_warning(&long).unwrap().contains("aspect"));
         let skew = [
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
             [3.5, 1.0, 0.0],
             [1.5, 1.0, 0.0],
         ];
-        assert!(shape_warning(&skew).unwrap().contains("angle"));
         let ok = [
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
             [2.0, 1.5, 0.0],
             [0.0, 1.5, 0.0],
         ];
-        assert!(shape_warning(&ok).is_none());
+        // Twisted, long, skewed or plain: each is analysed as it is (no message; shapes are explained in
+        // the user guide).
+        for q in [&twisted, &long, &skew, &ok] {
+            assert!(shape_problem(q).is_none());
+        }
+    }
+
+    /// The plan index gives the element a scan of all elements in order gives: the first that holds the
+    /// point, for points at corners and on shared edges (held by several elements), inside and outside.
+    #[test]
+    fn the_plan_index_finds_the_first_element_a_full_scan_finds() {
+        // A skewed 12 x 9 grid of quads, every third cell split into two triangles.
+        let at = |i: usize, j: usize| {
+            let (x, y) = (i as f64, j as f64);
+            [
+                1.3 * x + 0.21 * y + 0.05 * (x * y).sin(),
+                0.9 * y + 0.13 * x,
+            ]
+        };
+        let mut elems: Vec<Vec<[f64; 2]>> = Vec::new();
+        for i in 0..12 {
+            for j in 0..9 {
+                let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                if (i + j) % 3 == 0 {
+                    elems.push(vec![q[0], q[1], q[2]]);
+                    elems.push(vec![q[0], q[2], q[3]]);
+                } else {
+                    elems.push(q.to_vec());
+                }
+            }
+        }
+        let index = PlanIndex::new(elems.iter().cloned().enumerate().collect());
+        let scan = |q: [f64; 2]| elems.iter().position(|e| plan_shape(e, q).is_some());
+        let fast = |q: [f64; 2]| {
+            index
+                .candidates(q)
+                .iter()
+                .copied()
+                .find(|&k| plan_shape(&elems[k], q).is_some())
+        };
+        let mut points = Vec::new();
+        for i in 0..=12 {
+            for j in 0..=9 {
+                let (p, r) = (at(i, j), at((i + 1).min(12), j));
+                points.push(p);
+                points.push([(p[0] + r[0]) / 2.0, (p[1] + r[1]) / 2.0]);
+                points.push([p[0] + 0.37, p[1] + 0.29]);
+                points.push([p[0] - 0.61, p[1] - 0.83]);
+            }
+        }
+        let mut held = 0;
+        for q in points {
+            assert_eq!(fast(q), scan(q), "{q:?}");
+            held += usize::from(scan(q).is_some());
+        }
+        assert!(held > 300, "{held}");
     }
 }

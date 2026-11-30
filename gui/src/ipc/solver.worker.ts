@@ -1,18 +1,18 @@
 // The browser's solver in a background thread (Web Worker), so the page stays responsive during a run.
 // Loads the WebAssembly module (`osab.wasm`, built by `npm run build:wasm`) on the first call and
 // answers one call at a time; after a crash the next call loads a fresh module. A run's results stay
-// here: the page gets their summary and asks for each case it shows ("case", with its index) and, when the
-// summary leaves a mode's shape out, for the shape ("mode", with the mode's index).
+// here: the page gets their summary and asks for a kind of each case it shows ("kind", with the case's index and
+// the kind) and, when the summary leaves a mode's shape out, for the shape ("mode", with the mode's index).
 
-import type { Results } from "../model/types";
-import { summarize } from "./resultCases";
+import type { ResultKind, Results } from "../model/types";
+import { casePart, summarize } from "./resultCases";
 import wasmUrl from "./osab.wasm?url";
 import { WasmSolver, type Reply, type SolverCommand } from "./wasm";
 
 export interface SolverRequest {
   id: number;
-  command: SolverCommand | "case" | "mode" | "delete";
-  /** The model; for "case" and "mode", the case's or mode's index; for "delete", the cases' indices and whether the modal results go. */
+  command: SolverCommand | "kind" | "mode" | "delete";
+  /** The model; for "kind", the case's index and the kind; for "mode", the mode's index; for "delete", the cases' indices and whether the modal results go. */
   model: unknown;
   /** Size limit for `analyze` (analysis joints; 0: none). */
   maxJoints: number;
@@ -40,9 +40,10 @@ async function answer({ command, model, maxJoints }: SolverRequest): Promise<Rep
     if (last) last = { ...last, cases: last.cases.filter((_, i) => !indices.includes(i)), ...(modal ? { modal: undefined } : {}) };
     return { ok: null };
   }
-  if (command === "case") {
-    const c = last?.cases[model as number];
-    return c ? { ok: c } : { error: { kind: "no_results", message: "no results for this case" } };
+  if (command === "kind") {
+    const { index, kind } = model as { index: number; kind: ResultKind };
+    const c = last?.cases[index];
+    return c ? { ok: casePart(c, kind) } : { error: { kind: "no_results", message: "no results for this case" } };
   }
   if (command === "mode") {
     const m = last?.modal?.modes[model as number];

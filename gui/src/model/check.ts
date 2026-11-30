@@ -1,10 +1,10 @@
 // Quick checks before running the analysis. Errors stop the run; warnings can be ignored; notes only
 // inform (shown in Check Model, they do not hold up a run). The area checks follow the mesh step's rules.
 
-import { t, type Key } from "../i18n";
-import { areaAxes, poorShape, shapeProblem } from "./area";
+import { t } from "../i18n";
+import { areaAxes, shapeProblem } from "./area";
 import { dist, localAxes, pos } from "./geometry";
-import { SAME_POINT, bodyRestraintConflict, noMeshPolygon, oneElement, unmeshedArea } from "./ops";
+import { SAME_POINT, bodyRestraintConflict, oneElement, unmeshedArea } from "./ops";
 import { objectTypes } from "./objectTypes";
 import { modelTol, openingHosts, overlaps, pointOnArea, solids } from "./overlaps";
 import { storedMeshProblem } from "./storedMesh";
@@ -99,69 +99,57 @@ export function samePointPairs(nodes: ModelNode[]): [number, number][] {
 }
 
 /**
- * Areas, by the mesh step's rules: shapes (a meshed area may be any flat polygon whose edges do not cross;
- * one analysed as a single element needs 3 or 4 corners, convex), openings (inside a meshed floor or wall,
- * no loads) and overlaps (who gets elements; an unmeshed area may not overlap). Joints on
- * area edges need no message: edge constraints tie them to the edge.
+ * Areas, by the mesh step's rules: shapes that cannot be analysed (corners at one point, edges crossing, a meshed
+ * area not flat; an area set to no auto mesh that cannot be one element is meshed, which the run says), openings
+ * (inside a meshed floor or wall, no loads) and an unmeshed area overlapping another. How well elements are
+ * shaped and areas that overlap are left to the user guide: no message. Joints on area edges need no message
+ * either: edge constraints tie them to the edge.
  */
 function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] {
   const issues: Issue[] = [];
-  const poor: Id[] = [];
   for (const a of m.areas) {
     const p = a.nodes.map((n) => joints.get(n)).filter((n) => n !== undefined).map(pos);
     if (p.length !== a.nodes.length || p.length < 3) continue;
     const single = oneElement(m, a);
-    const problem = shapeProblem(p, !single, true);
+    // Floors and walls may be warped; openings and null areas must be flat.
+    const problem = shapeProblem(p, !single, !a.opening && !!a.section);
     if (problem) {
       issues.push({ level: "error", message: t("chk.areaShape", { id: a.id, problem }), areas: [a.id], nodes: a.nodes });
       continue;
     }
-    if (single && poorShape(p)) poor.push(a.id);
     const stale = storedMeshProblem(m, a, tol);
     if (stale) issues.push({ level: "error", message: t("chk.storedMesh", { id: a.id, problem: stale }), areas: [a.id] });
   }
-  if (poor.length) issues.push({ level: "warning", message: t("chk.areaShapeWarn", { list: list(poor) }), areas: poor });
-  const polygons = m.areas.filter((a) => !a.opening && !a.user_mesh && a.section && noMeshPolygon(a)).map((a) => a.id);
-  if (polygons.length) issues.push({ level: "warning", message: t("chk.noMeshPolygon", { list: list(polygons) }), areas: polygons });
 
   // Openings.
   const areas = new Map(m.areas.map((a) => [a.id, a]));
   const openings = m.areas.filter((a) => a.opening);
   const solidAreas = openings.length ? solids(m) : [];
+  // An opening in no floor or wall (none under it, or only touching an edge) cuts nothing, as in the mesh step.
+  const loose: Id[] = [];
   for (const o of openings) {
     const hosts = openingHosts(m, o, tol, solidAreas);
     // Over stored meshes only (inside one, or across two floors), it is a hole in them already.
     const stored = hosts.every((h) => areas.get(h)?.user_mesh);
-    const unmeshed = stored ? [] : hosts.filter((h) => { const a = areas.get(h); return !!a && unmeshedArea(a); });
-    if (!hosts.length) issues.push({ level: "error", message: t("chk.openingOutside", { id: o.id }), areas: [o.id] });
+    const unmeshed = stored ? [] : hosts.filter((h) => { const a = areas.get(h); return !!a && unmeshedArea(m, a); });
+    if (!hosts.length) loose.push(o.id);
     else if (unmeshed.length) issues.push({ level: "error", message: t("chk.openingUnmeshed", { id: o.id, list: list(unmeshed) }), areas: [o.id, ...unmeshed] });
   }
+  if (loose.length) issues.push({ level: "warning", message: t("chk.openingsLoose", { list: list(loose) }), areas: loose });
   const openingSet = new Set(openings.map((a) => a.id));
   const loadedOpenings = [...new Set(m.load_patterns.flatMap((c) => c.area_loads.filter((l) => openingSet.has(l.area)).map((l) => l.area)))];
   if (loadedOpenings.length) issues.push({ level: "error", message: t("chk.openingLoads", { list: list(loadedOpenings) }), areas: loadedOpenings });
 
-  // Overlaps: one area gets elements where they overlap (two unmeshed areas: both in full).
-  const over = overlaps(m, tol);
-  const byId = areas;
-  const wins: string[] = [];
-  const bothFull: string[] = [];
-  const bothFullIds = new Set<Id>();
-  for (const o of over) {
-    const loser = o.winner === o.a ? o.b : o.a;
-    const isUnmeshed = (id: Id) => { const a = byId.get(id); return !!a && unmeshedArea(a); };
-    // Both not meshed (one element each): both are analysed in full where they overlap.
-    if (isUnmeshed(o.a) && isUnmeshed(o.b)) {
-      bothFull.push(`${o.a}/${o.b}`);
-      bothFullIds.add(o.a).add(o.b);
-      continue;
-    }
+  // Overlaps are normal (one area gets elements where they overlap; two unmeshed areas both in full). An unmeshed
+  // area overlapping a meshed one is analysed in full there together with it: a warning, as the run gives.
+  const isUnmeshed = (id: Id) => {
+    const a = areas.get(id);
+    return !!a && unmeshedArea(m, a);
+  };
+  for (const o of overlaps(m, tol)) {
+    if (isUnmeshed(o.a) && isUnmeshed(o.b)) continue;
     const unmeshed = [o.a, o.b].find(isUnmeshed);
-    if (unmeshed) {
-      const other = unmeshed === o.a ? o.b : o.a;
-      issues.push({ level: "error", message: t("chk.overlapUnmeshed", { id: unmeshed, other }), areas: [o.a, o.b] });
-      continue;
-    }
-    wins.push(t(`chk.overlapWhy.${o.why}` as Key, { winner: o.winner, loser }));
+    if (unmeshed) issues.push({ level: "warning", message: t("chk.overlapUnmeshed", { id: unmeshed, other: unmeshed === o.a ? o.b : o.a }), areas: [o.a, o.b] });
   }
   // Property type against orientation: allowed (it changes no result) but usually a slip.
   const types = objectTypes(m).areas;
@@ -170,10 +158,6 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
   const slabOnWall = m.areas.filter((a) => types.get(a.id) === "wall" && secType.get(a.section) !== "wall" && secType.has(a.section)).map((a) => a.id);
   if (wallOnFloor.length) issues.push({ level: "note", message: t("chk.wallSectionOnFloor", { list: list(wallOnFloor) }), areas: wallOnFloor });
   if (slabOnWall.length) issues.push({ level: "note", message: t("chk.slabSectionOnWall", { list: list(slabOnWall) }), areas: slabOnWall });
-  if (bothFull.length) issues.push({ level: "note", message: t("chk.overlapBothFull", { list: list(bothFull) }), areas: [...bothFullIds] });
-  if (wins.length) {
-    issues.push({ level: "note", message: t("chk.overlaps", { list: wins.length > 8 ? t("chk.more", { list: wins.slice(0, 8).join("; "), n: wins.length - 8 }) : wins.join("; ") }) });
-  }
   return issues;
 }
 
@@ -185,6 +169,8 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
 const PLANES = {
   "2D": { coord: 1, forces: ["fy", "mx", "mz"], out: [1], normal: 1, off: "chk.planeOff", loads: "chk.planeLoads", areas: "chk.planeAreas" },
   grid: { coord: 2, forces: ["fx", "fy", "mz"], out: [0, 1], normal: 2, off: "chk.gridOff", loads: "chk.gridLoads", areas: "chk.gridAreas" },
+  // Vertical loads only, on every level: the loads as a plane grid's; joints and areas anywhere.
+  gravity: { coord: 2, forces: ["fx", "fy", "mz"], out: [0, 1], normal: 2, off: "chk.gridOff", loads: "chk.gravityLoads", areas: "chk.gridAreas" },
 } as const;
 
 /** A plane analysis needs every joint in its plane, areas in that plane and no loads out of it. */
@@ -193,7 +179,8 @@ function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNo
   const issues: Issue[] = [];
   const fix = t("chk.planeFix");
   const v0 = m.nodes[0] ? pos(m.nodes[0])[p.coord] : 0;
-  const off = m.nodes.filter((n) => Math.abs(pos(n)[p.coord] - v0) > SAME_POINT).map((n) => n.id);
+  const anywhere = dim === "gravity";
+  const off = anywhere ? [] : m.nodes.filter((n) => Math.abs(pos(n)[p.coord] - v0) > SAME_POINT).map((n) => n.id);
   if (off.length) {
     issues.push({ level: "error", message: t(p.off, { y: v0, z: v0, list: list(off), fix }), nodes: off });
   }
@@ -206,6 +193,7 @@ function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNo
     return a && q && q.length === a.nodes.length ? areaAxes(q, a.angle ?? 0) : null;
   };
   const tilted = m.areas.filter((a) => {
+    if (anywhere) return false;
     const axes = axesOf(a.id);
     return axes && Math.abs(Math.abs(axes[2][p.normal]) - 1) > 1e-9;
   });

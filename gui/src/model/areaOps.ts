@@ -276,6 +276,7 @@ export function upsertAreaSection(m: Model, oldId: Id | null, sec: AreaSection):
     : { id: sec.id, type: sec.type, material: sec.material, thickness: sec.thickness, property_type: property };
   if (property === "slab" && sec.slab_type && sec.slab_type !== "slab") clean.slab_type = sec.slab_type;
   if (!deck && sec.one_way && sec.type === "membrane") clean.one_way = true;
+  if (!deck && sec.stiff_zone) clean.stiff_zone = true;
   const mods = readModifiers(AREA_MODIFIERS, sec.modifiers);
   checkModifiers("area", mods);
   if (mods) clean.modifiers = mods;

@@ -19,6 +19,9 @@ pub struct Face {
 pub struct Arrangement {
     pub verts: Vec<P2>,
     pub faces: Vec<Face>,
+    /// Lines (or trees of lines) inside the region that touch nothing else: each walk there and back (vertex
+    /// indices). They bound no face, so no face's mesh follows them; `build::arrange_joined` joins them.
+    pub loose: Vec<Vec<usize>>,
 }
 
 /// Splits `segs` at their crossings and at `points` lying on them, and finds the bounded faces that lie
@@ -216,7 +219,23 @@ pub fn arrange(
             faces[i].holes.push(c.clone());
         }
     }
-    Arrangement { verts, faces }
+    // A walk that goes back along every edge it takes is a tree touching nothing else.
+    let loose: Vec<Vec<usize>> = cycles
+        .iter()
+        .filter(|c| {
+            c.len() >= 2 && inside_region(verts[c[0]]) && {
+                let steps: HashSet<(usize, usize)> =
+                    (0..c.len()).map(|k| (c[k], c[(k + 1) % c.len()])).collect();
+                steps.iter().all(|&(a, b)| steps.contains(&(b, a)))
+            }
+        })
+        .cloned()
+        .collect();
+    Arrangement {
+        verts,
+        faces,
+        loose,
+    }
 }
 
 /// Distance of `p` from the line through `a` and `b` (from `a` when they coincide).

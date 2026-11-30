@@ -178,3 +178,93 @@ fn a_modal_failure_keeps_the_static_results() {
         r.notes
     );
 }
+
+/// A 20-story building on a 12 x 8 m plan, floors meshed at 1 m in a rigid diaphragm, columns every 4 m, a
+/// shell core near one side, a mass in X, Y and Z at every floor joint (floors that vibrate on their own: many
+/// modes close together).
+fn tower(modes: usize) -> Model {
+    let (stories, nx, ny) = (20usize, 12usize, 8usize);
+    let id = |i: usize, j: usize, z: usize| format!("n{i}_{j}_{z}");
+    let (cx, cy) = (nx / 4, ny / 2);
+    let core = |i: usize, j: usize| {
+        ((i == cx || i == cx + 4) && (cy - 2..=cy + 2).contains(&j))
+            || ((j == cy - 2 || j == cy + 2) && (cx..=cx + 4).contains(&i))
+    };
+    let column = |i: usize, j: usize| i.is_multiple_of(4) && j.is_multiple_of(4);
+    let (mut nodes, mut areas, mut frames, mut supports, mut masses) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    let point = |i: usize, j: usize, z: usize| json!({"id": id(i, j, z), "x": i as f64, "y": j as f64, "z": z as f64});
+    for i in 0..=nx {
+        for j in 0..=ny {
+            if column(i, j) || core(i, j) {
+                nodes.push(point(i, j, 0));
+                supports.push(json!({"node": id(i, j, 0), "fix": "fixed"}));
+            }
+            for k in 1..=stories {
+                let mut n = point(i, j, 3 * k);
+                n["diaphragm"] = json!("D1");
+                nodes.push(n);
+                masses.push(mass(&id(i, j, 3 * k), 0.5 + 0.01 * (i + 2 * j) as f64));
+                if column(i, j) {
+                    frames.push(
+                        json!({"id": format!("C{i}_{j}_{k}"), "type": "frame", "material": "C",
+                        "section": "COL", "nodes": [id(i, j, 3 * k - 3), id(i, j, 3 * k)]}),
+                    );
+                }
+                if core(i, j) {
+                    nodes.push(point(i, j, 3 * k - 2));
+                    nodes.push(point(i, j, 3 * k - 1));
+                }
+            }
+        }
+    }
+    for k in 1..=stories {
+        for i in 0..nx {
+            for j in 0..ny {
+                areas.push(json!({"id": format!("F{i}_{j}_{k}"), "section": "SLAB",
+                    "nodes": [id(i, j, 3 * k), id(i + 1, j, 3 * k), id(i + 1, j + 1, 3 * k), id(i, j + 1, 3 * k)]}));
+            }
+        }
+    }
+    let mut walls = Vec::new();
+    for j in cy - 2..cy + 2 {
+        walls.push(((cx, j), (cx, j + 1)));
+        walls.push(((cx + 4, j), (cx + 4, j + 1)));
+    }
+    for i in cx..cx + 4 {
+        walls.push(((i, cy - 2), (i + 1, cy - 2)));
+        walls.push(((i, cy + 2), (i + 1, cy + 2)));
+    }
+    for z in 0..3 * stories {
+        for (s, ((a, b), (c, d))) in walls.iter().enumerate() {
+            areas.push(json!({"id": format!("W{s}_{z}"), "section": "WALL",
+                "nodes": [id(*a, *b, z), id(*c, *d, z), id(*c, *d, z + 1), id(*a, *b, z + 1)]}));
+        }
+    }
+    let m = json!({"units": {"force": "kN", "length": "m"},
+        "materials": [{"id": "C", "E": 3e7, "nu": 0.2}],
+        "sections": [{"id": "COL", "A": 0.36, "I22": 0.0108, "I33": 0.0108, "J": 0.018}],
+        "area_sections": [{"id": "SLAB", "type": "shell-thin", "material": "C", "thickness": 0.2},
+                          {"id": "WALL", "type": "shell-thin", "material": "C", "thickness": 0.3}],
+        "nodes": nodes, "frames": frames, "areas": areas, "supports": supports, "masses": masses,
+        "diaphragms": [{"id": "D1"}],
+        "stories": (0..=stories).map(|k| json!({"id": format!("S{k}"), "z": 3.0 * k as f64})).collect::<Vec<_>>(),
+        "mass_source": {"lateral_only": false, "lump_at_stories": false},
+        "load_cases": [{"id": "G", "node_loads": [{"node": id(0, 0, 3), "fx": 1}]}],
+        "modal": {"id": "Modal", "modes": modes}});
+    Model::from_json(&m.to_string()).unwrap()
+}
+
+/// Many modes close together (40 of the tower's): the block of 48 vectors converges too slowly (the
+/// eigenvalues still changing by about 1e-3 when its iterations no longer get better) and the case starts
+/// again with more vectors instead of failing. Its lowest modes are those of a case asking for 12.
+#[test]
+fn many_close_modes_converge_with_more_vectors() {
+    let r = analyze(&tower(40)).unwrap();
+    assert!(r.failed.is_empty(), "{:?}", r.notes);
+    let (all, few) = (periods(&r), periods(&analyze(&tower(12)).unwrap()));
+    assert_eq!(all.len(), 40);
+    for (a, b) in all.iter().zip(&few) {
+        assert!((a - b).abs() <= 1e-9 * b, "{a} / {b}");
+    }
+}

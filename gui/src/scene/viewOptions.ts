@@ -32,7 +32,7 @@ export interface ViewOptions {
   parallel: boolean;
   joint: { labels: boolean; ids: boolean; masses: boolean };
   frame: { labels: boolean; ids: boolean; sections: boolean; modifiers: boolean; releases: boolean; offsets: boolean; insertion: boolean; springs: boolean; piers: boolean; spandrels: boolean; localAxes: boolean };
-  area: { labels: boolean; ids: boolean; sections: boolean; modifiers: boolean; insertion: boolean; springs: boolean; piers: boolean; spandrels: boolean; localAxes: boolean };
+  area: { labels: boolean; ids: boolean; sections: boolean; modifiers: boolean; insertion: boolean; springs: boolean; piers: boolean; spandrels: boolean; cracking: boolean; localAxes: boolean };
   link: { labels: boolean; ids: boolean; properties: boolean; localAxes: boolean };
 }
 
@@ -45,7 +45,7 @@ const off = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.ma
 export const OBJECT_ITEMS = {
   joint: ["labels", "ids", "masses"],
   frame: ["labels", "ids", "sections", "modifiers", "releases", "offsets", "insertion", "springs", "piers", "spandrels", "localAxes"],
-  area: ["labels", "ids", "sections", "modifiers", "insertion", "springs", "piers", "spandrels", "localAxes"],
+  area: ["labels", "ids", "sections", "modifiers", "insertion", "springs", "piers", "spandrels", "cracking", "localAxes"],
   link: ["labels", "ids", "properties", "localAxes"],
 } as const satisfies { [K in ObjectKind]: readonly (keyof ViewOptions[K])[] };
 
@@ -53,12 +53,15 @@ export const OBJECT_ITEMS = {
 export const GENERAL_ITEMS = ["jointsInvisible", "shrink", "fill", "extrudeFrames", "extrudeAreas", "supports", "diaphragms", "grid", "mesh"] as const;
 export type GeneralItem = (typeof GENERAL_ITEMS)[number];
 
-/** A new view: every object type drawn, no texts or assignment symbols, areas filled, supports on, the grid off. */
+/**
+ * A new view: colours by object type, every object type drawn with the joints' dots left out, no texts or
+ * assignment symbols, areas filled, supports on, the grid off.
+ */
 export function defaultViewOptions(): ViewOptions {
   return {
-    colorBy: "sections",
+    colorBy: "types",
     hiddenTypes: [],
-    jointsInvisible: false,
+    jointsInvisible: true,
     shrink: false,
     fill: true,
     extrudeFrames: false,

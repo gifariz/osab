@@ -16,5 +16,6 @@ mem-profile = []
 [dependencies]
 osab-solver = { path = "../solver" }
 osab-mesh = { path = "../mesh" }
+osab-convert = { path = "../convert" }
 serde.workspace = true
 serde_json.workspace = true

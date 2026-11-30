@@ -73,6 +73,12 @@ const TOL: f64 = 1e-12;
 const MAX_ITERATIONS: usize = 500;
 /// Shifts tried for the count of eigenvalues below the last one (each four times further above it).
 const SHIFTS: i32 = 5;
+/// The most vectors the restarts may grow to (when the Sturm check finds eigenvalues missing): this many
+/// times the modes asked for, or [`MORE_VECTORS`] beyond them, whichever is more. A stiffness that is not
+/// positive (a structure that buckles under its P-Delta load) can keep the count above the modes found
+/// whatever the number of vectors: without a limit the solution would grow to every mass DOF.
+const GROWTH: usize = 4;
+const MORE_VECTORS: usize = 24;
 /// The iterations have stalled when the last `STALL` brought no change of the eigenvalues below half
 /// the lowest before them: round-off in the solves, not the iteration, now sets the change. (A run
 /// that reaches the tolerance within `MAX_ITERATIONS` shrinks its change by more than that in any
@@ -81,6 +87,14 @@ const STALL: usize = 30;
 /// Stalled modes are still given (with a warning) when their eigenvalues change by no more than this
 /// between iterations; above it the eigen solution has failed.
 const USABLE: f64 = 1e-4;
+
+/// Whether `more` vectors in place of `q` fit in the free memory `free` (bytes; unknown: assumed to fit): the
+/// block's arrays take about seven vectors of 8-byte values per vector over the `n` equations, as the memory
+/// plan counts them, and the plan was made for the first block only.
+fn grown_block_fits(n: usize, q: usize, more: usize, free: Option<u64>) -> bool {
+    let extra = 8 * 7 * n as u64 * more.saturating_sub(q) as u64;
+    free.is_none_or(|f| extra <= crate::memory::usable(f))
+}
 
 /// Whether the iterations have stalled, given the change after each so far; then the largest change
 /// of the last `STALL`.
@@ -122,7 +136,9 @@ pub fn subspace(
         q = massive.len();
     }
     loop {
-        // The q vectors X, equation by equation (`x[i * q + a]`, the layout of the block solve).
+        // The active vectors X, equation by equation (`x[i * qa + a]`, the layout of the block solve):
+        // all q at first, fewer as the lowest modes are locked.
+        let mut qa = q;
         let mut x = vec![0.0; n * q];
         let start = if all {
             massive
@@ -142,26 +158,41 @@ pub fn subspace(
             }
         }
         clock.lap("subspace: start vectors");
+        // Locked modes (see `lock`): the lowest ones, whose eigenvalues have settled. Their vectors are
+        // not solved for again; the active vectors are kept M-orthogonal to them.
+        let mut locked = Locked::default();
         let mut prev: Vec<f64> = Vec::new();
         let mut values = Vec::new();
         let mut converged = false;
         let mut accuracy = None;
         let mut iterations = 0;
-        // The largest relative change of the eigenvalues asked for, iteration by iteration.
+        let mut solved = 0;
+        // The largest relative change of the eigenvalues asked for and not locked, iteration by iteration.
         let mut changes: Vec<f64> = Vec::new();
         for _ in 0..MAX_ITERATIONS {
             iterations += 1;
-            // X̄ = K⁻¹ M X (all q in one pass); reduced K_r = X̄ᵀ K X̄ = X̄ᵀ (M X), M_r = X̄ᵀ M X̄.
-            let y = m.mul_many(&x, q);
+            let l = locked.values.len();
+            // X̄ = K⁻¹ M X (the active vectors in one pass); reduced K_r = X̄ᵀ K X̄ = X̄ᵀ (M X),
+            // M_r = X̄ᵀ M X̄.
+            let y = m.mul_many(&x, qa);
             let mut xb = y.clone();
             clock.lap("subspace: M X");
-            k.solve_many(&mut xb, q);
+            k.solve_many(&mut xb, qa);
+            solved += qa;
             clock.lap("subspace: block solves");
-            let mxb = m.mul_many(&xb, q);
+            // The locked vectors taken out of X̄ (twice: the second pass removes what round-off left of
+            // the first). K X̄ then differs from M X only along M times the locked vectors, to which X̄
+            // is now orthogonal, so K_r is still X̄ᵀ (M X).
+            if l > 0 {
+                locked.remove_from(&mut xb, qa);
+                locked.remove_from(&mut xb, qa);
+                clock.lap("subspace: locked vectors removed");
+            }
+            let mxb = m.mul_many(&xb, qa);
             // Each X̄ column scaled to unit M-norm (they differ by orders of magnitude between soft
             // and stiff directions); columns without mass are dropped.
-            let mut norms = vec![-0.0; q];
-            for (xi, mi) in xb.chunks_exact(q).zip(mxb.chunks_exact(q)) {
+            let mut norms = vec![-0.0; qa];
+            for (xi, mi) in xb.chunks_exact(qa).zip(mxb.chunks_exact(qa)) {
                 for ((s, x), mx) in norms.iter_mut().zip(xi).zip(mi) {
                     *s += x * mx;
                 }
@@ -176,8 +207,8 @@ pub fn subspace(
             let scaled = |v: &[f64]| -> Vec<f64> {
                 let mut out = vec![0.0; n * qn];
                 parallel::rows(&mut out, qn, |first, piece| {
-                    for (row, o) in v[first * q..]
-                        .chunks_exact(q)
+                    for (row, o) in v[first * qa..]
+                        .chunks_exact(qa)
                         .zip(piece.chunks_exact_mut(qn))
                     {
                         for (ov, &(a, s)) in o.iter_mut().zip(&keep) {
@@ -202,10 +233,10 @@ pub fn subspace(
                 }
             }
             if e > 0 {
-                parallel::rows(&mut x, q, |first, piece| {
+                parallel::rows(&mut x, qa, |first, piece| {
                     for (xi, row) in xs[first * qn..]
                         .chunks_exact(qn)
-                        .zip(piece.chunks_exact_mut(q))
+                        .zip(piece.chunks_exact_mut(qa))
                     {
                         let out = &mut row[..e];
                         out.fill(0.0);
@@ -217,26 +248,29 @@ pub fn subspace(
                     }
                 });
             }
-            for a in e..q {
-                let v = random_vector(&md, a as u64 + 7 * q as u64);
+            for a in e..qa {
+                let v = random_vector(&md, (l + a) as u64 + 7 * q as u64);
                 for (i, vi) in v.iter().enumerate() {
-                    x[i * q + a] = *vi;
+                    x[i * qa + a] = *vi;
                 }
             }
             values = lam;
             clock.lap("subspace: new vectors");
-            if values.len() >= p && prev.len() >= p {
+            // The modes still asked for among the active ones, and which of them have settled.
+            let want = p - l;
+            let settled = |i: usize| {
+                i < prev.len()
+                    && i < values.len()
+                    && (values[i] - prev[i]).abs() <= TOL * values[i].abs()
+            };
+            if values.len() >= want && prev.len() >= want {
                 changes.push(
-                    (0..p)
+                    (0..want)
                         .map(|i| (values[i] - prev[i]).abs() / values[i].abs())
                         .fold(0.0, f64::max),
                 );
             }
-            if values.len() >= p
-                && (all
-                    || prev.len() >= p
-                        && (0..p).all(|i| (values[i] - prev[i]).abs() <= TOL * values[i].abs()))
-            {
+            if values.len() >= want && (all || (0..want).all(settled)) {
                 converged = true;
                 break;
             }
@@ -246,9 +280,50 @@ pub fn subspace(
                 converged = level <= USABLE;
                 break;
             }
+            // A value below a locked one: a mode was missed below the locked ones. They all come back
+            // into the block (as its first vectors), to be sorted out with the rest.
+            let missed = l > 0
+                && values
+                    .first()
+                    .is_some_and(|v| *v < below(locked.values[l - 1], GROUP));
+            if missed {
+                (x, qa) = locked.release(&x, qa);
+                prev.clear();
+                clock.lap("subspace: locking");
+                continue;
+            }
+            // Lock the lowest active modes that have settled, never splitting a group of equal modes.
+            let mut lock = (0..want).take_while(|&i| settled(i)).count();
+            while lock > 0
+                && lock < values.len()
+                && (values[lock] - values[lock - 1]).abs() <= GROUP * values[lock].abs()
+            {
+                lock -= 1;
+            }
+            if lock > 0 && !LOCKING_OFF.with(|off| off.get()) {
+                locked.add(m, &x, qa, &values[..lock], iterations);
+                let mut rest = vec![0.0; n * (qa - lock)];
+                for (row, out) in x.chunks_exact(qa).zip(rest.chunks_exact_mut(qa - lock)) {
+                    out.copy_from_slice(&row[lock..]);
+                }
+                x = rest;
+                qa -= lock;
+                values.drain(..lock);
+                clock.lap("subspace: locking");
+            }
             prev = values.clone();
         }
-        crate::timing::note(|| format!("subspace: {q} vectors, {iterations} iterations"));
+        let l = locked.values.len();
+        crate::timing::note(|| {
+            format!("subspace: {q} vectors, {iterations} iterations, {solved} vectors solved")
+        });
+        crate::timing::note(|| {
+            let at: Vec<String> = locked.at.iter().map(|i| i.to_string()).collect();
+            format!(
+                "subspace: {l} modes locked before the end, after iterations: {}",
+                at.join(" ")
+            )
+        });
         let lowest = changes.iter().cloned().fold(f64::INFINITY, f64::min);
         // (None in one pass, when every mode is asked for.)
         crate::timing::note(|| {
@@ -268,46 +343,195 @@ pub fn subspace(
                 show(&changes[n.saturating_sub(6)..])
             )
         });
+        // Not converged (the eigenvalues still change by more than is usable when the iterations stop
+        // getting better, or after the most iterations): with many modes close together the block is too
+        // narrow, the eigenvalue of the next vector near the last one asked for. Again with p more vectors,
+        // up to the cap, as when the count finds modes missing; at the cap the case fails.
+        let more = (q + p).min(r).min((GROWTH * p).max(p + MORE_VECTORS));
+        let fits = grown_block_fits(n, q, more, crate::memory::available());
+        if !converged && !all && more > q && fits {
+            crate::timing::note(|| {
+                format!("subspace: not converged with {q} vectors, again with {more}")
+            });
+            q = more;
+            continue;
+        }
         if !converged {
             return Err(format!(
                 "the eigen solution did not converge in {iterations} iterations (the eigenvalues \
                  still change by {:.1e} from one iteration to the next; the least they changed was \
-                 {lowest:.1e}, and {TOL:.0e} is asked)",
-                changes.last().copied().unwrap_or(f64::NAN)
+                 {lowest:.1e}, and {TOL:.0e} is asked){}",
+                changes.last().copied().unwrap_or(f64::NAN),
+                if fits || more <= q {
+                    String::new()
+                } else {
+                    format!("; {more} vectors instead of {q} would not fit in the free memory")
+                }
             ));
         }
+        // Every value found, the locked ones first.
+        let mut found_values = locked.values.clone();
+        found_values.extend(&values);
         // Sturm check just above the p-th eigenvalue: nothing below it may be missing. A shift that
         // lies on an eigenvalue (the count fails) is moved up a little, a few times; when none works
         // the modes are given without the check.
         let mut count = None;
         for step in 0..SHIFTS {
-            let sigma = values[p - 1] * (1.0 + 1e-6 * 4f64.powi(step));
+            let sigma = above(found_values[p - 1], 1e-6 * 4f64.powi(step));
             if let Ok(below) = sturm(sigma) {
                 count = Some((below, sigma));
                 break;
             }
         }
         let (below, sigma) = count.unwrap_or((0, 0.0));
-        let found = values.iter().filter(|v| **v < sigma).count();
+        let found = found_values.iter().filter(|v| **v < sigma).count();
         if below <= found {
-            values.truncate(p);
+            found_values.truncate(p);
             let vectors = (0..p)
-                .map(|a| (0..n).map(|i| x[i * q + a]).collect())
+                .map(|a| {
+                    if a < l {
+                        (0..n).map(|i| locked.x[i * l + a]).collect()
+                    } else {
+                        (0..n).map(|i| x[i * qa + a - l]).collect()
+                    }
+                })
                 .collect();
             return Ok(Eigen {
-                values,
+                values: found_values,
                 vectors,
                 checked: count.is_some(),
                 accuracy,
             });
         }
-        let more = (q + p).min(r);
-        if all || more == q {
+        // Grow by p vectors, up to the cap (the last step may be shorter) and what fits in the free memory;
+        // refused once at the cap.
+        let more = (q + p).min(r).min((GROWTH * p).max(p + MORE_VECTORS));
+        let fits = grown_block_fits(n, q, more, crate::memory::available());
+        if all || more <= q || !fits {
             return Err(format!(
-                "the Sturm check finds {below} eigenvalues below {sigma:.6e}, the solution {found}"
+                "the Sturm check finds {below} eigenvalues below {sigma:.6e}, the solution {found}{}",
+                if all || more <= q || fits {
+                    String::new()
+                } else {
+                    format!("; {more} vectors instead of {q} would not fit in the free memory")
+                }
             ));
         }
         q = more;
+    }
+}
+
+/// `v` moved up by the fraction `e` of its size (a negative eigenvalue, under a P-Delta load, too).
+fn above(v: f64, e: f64) -> f64 {
+    if v >= 0.0 {
+        v * (1.0 + e)
+    } else {
+        v * (1.0 - e)
+    }
+}
+
+/// `v` moved down by the fraction `e` of its size.
+fn below(v: f64, e: f64) -> f64 {
+    if v >= 0.0 {
+        v * (1.0 - e)
+    } else {
+        v * (1.0 + e)
+    }
+}
+
+/// Eigenvalues nearer than this (relative) count as equal: such modes are locked together or not at all
+/// (the vectors of equal modes are only settled as a group).
+const GROUP: f64 = 1e-8;
+
+thread_local! {
+    static LOCKING_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns the locking of settled modes off (or on again) for the eigen solutions made on this thread: every
+/// vector is then solved for in every iteration. For comparing the two; the modes found are the same within
+/// what the tolerance leaves open.
+pub fn set_locking(on: bool) {
+    LOCKING_OFF.with(|off| off.set(!on));
+}
+
+/// The modes locked so far: the lowest ones, in order. A mode is locked when its eigenvalue changed by no
+/// more than the tolerance in an iteration and every lower mode is locked; its vector is then final. The
+/// block solve goes on with the other vectors only, which are kept M-orthogonal to the locked ones, so they
+/// converge to the next modes as they would in the full block.
+#[derive(Default)]
+struct Locked {
+    values: Vec<f64>,
+    /// The vectors and M times them, by rows (`x[i * l + j]`), l = the number locked.
+    x: Vec<f64>,
+    mx: Vec<f64>,
+    /// The iteration after which each was locked.
+    at: Vec<usize>,
+}
+
+impl Locked {
+    /// Locks the first `values.len()` of the `qa` vectors in `x` (M-orthonormal: they come out of the
+    /// reduced eigenproblem).
+    fn add(&mut self, m: &SymSparse, x: &[f64], qa: usize, values: &[f64], iteration: usize) {
+        let (l, k, n) = (self.values.len(), values.len(), m.n);
+        let mut new = vec![0.0; n * k];
+        for (row, out) in x.chunks_exact(qa).zip(new.chunks_exact_mut(k)) {
+            out.copy_from_slice(&row[..k]);
+        }
+        let m_new = m.mul_many(&new, k);
+        let widen = |old: &[f64], add: &[f64]| {
+            let mut out = vec![0.0; n * (l + k)];
+            for (i, row) in out.chunks_exact_mut(l + k).enumerate() {
+                row[..l].copy_from_slice(&old[i * l..(i + 1) * l]);
+                row[l..].copy_from_slice(&add[i * k..(i + 1) * k]);
+            }
+            out
+        };
+        self.x = widen(&self.x, &new);
+        self.mx = widen(&self.mx, &m_new);
+        self.values.extend(values);
+        self.at.extend(std::iter::repeat_n(iteration, k));
+    }
+
+    /// Takes the locked vectors out of the `qa` vectors of `xb`: X̄ -= X_L (M X_L)ᵀ X̄. The products are
+    /// summed over the equations in their order, on one thread, so they do not depend on the threads.
+    fn remove_from(&self, xb: &mut [f64], qa: usize) {
+        let l = self.values.len();
+        let mut c = vec![0.0; l * qa];
+        for (row, mrow) in xb.chunks_exact(qa).zip(self.mx.chunks_exact(l)) {
+            for (j, mj) in mrow.iter().enumerate() {
+                if *mj != 0.0 {
+                    for (cv, xv) in c[j * qa..(j + 1) * qa].iter_mut().zip(row) {
+                        *cv += mj * xv;
+                    }
+                }
+            }
+        }
+        let (c, x) = (&c, &self.x);
+        parallel::rows(xb, qa, |first, piece| {
+            for (row, lrow) in piece
+                .chunks_exact_mut(qa)
+                .zip(x[first * l..].chunks_exact(l))
+            {
+                for (j, lj) in lrow.iter().enumerate() {
+                    for (xv, cv) in row.iter_mut().zip(&c[j * qa..(j + 1) * qa]) {
+                        *xv -= lj * cv;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Unlocks every mode: the block again with the locked vectors first, then the `qa` active ones.
+    fn release(&mut self, x: &[f64], qa: usize) -> (Vec<f64>, usize) {
+        let l = self.values.len();
+        let n = x.len() / qa;
+        let mut out = vec![0.0; n * (l + qa)];
+        for (i, row) in out.chunks_exact_mut(l + qa).enumerate() {
+            row[..l].copy_from_slice(&self.x[i * l..(i + 1) * l]);
+            row[l..].copy_from_slice(&x[i * qa..(i + 1) * qa]);
+        }
+        *self = Locked::default();
+        (out, l + qa)
     }
 }
 
@@ -519,6 +743,17 @@ pub fn jacobi(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grown block fits when its extra vectors fit in what may be used of the free memory.
+    #[test]
+    fn a_grown_block_must_fit_in_the_free_memory() {
+        let gb = 1u64 << 30;
+        // 500,000 equations, 68 to 128 vectors: 60 more vectors of 7 x 8 bytes each, about 1.7 GB.
+        assert!(grown_block_fits(500_000, 68, 128, Some(4 * gb)));
+        assert!(!grown_block_fits(500_000, 68, 128, Some(2 * gb)));
+        assert!(grown_block_fits(500_000, 68, 128, None));
+        assert!(grown_block_fits(500_000, 68, 68, Some(0)));
+    }
     use crate::sparse::{Pattern, SymMatrix};
     use std::sync::Arc;
 

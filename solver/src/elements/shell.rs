@@ -105,6 +105,63 @@ fn plane_stress(e: f64, nu: f64, s: f64) -> [[f64; 3]; 3] {
     ]
 }
 
+/// A shell's elastic material in its local axes, which are the material axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShellMaterial {
+    /// Young's modulus and Poisson's ratio.
+    Isotropic { e: f64, nu: f64 },
+    /// Orthotropic: e1 and e2 along local 1 and 2, u12 (the strain along 1 from a stress s22 along 2 is
+    /// -u12 s22 / e2), the in-plane shear modulus g12 and the transverse ones g13 and g23.
+    Orthotropic {
+        e1: f64,
+        e2: f64,
+        u12: f64,
+        g12: f64,
+        g13: f64,
+        g23: f64,
+    },
+}
+
+impl ShellMaterial {
+    /// Plane-stress matrix times `s` (t for membranes, t^3/12 for bending). Orthotropic: the in-plane
+    /// compliance [1/e1, -u12/e2, 0; -u12/e2, 1/e2, 0; 0, 0, 1/g12] inverted (e3, u13 and u23 drop out with
+    /// s33 = 0).
+    fn plane(&self, s: f64) -> [[f64; 3]; 3] {
+        match *self {
+            ShellMaterial::Isotropic { e, nu } => plane_stress(e, nu, s),
+            ShellMaterial::Orthotropic {
+                e1, e2, u12, g12, ..
+            } => {
+                let f = e2 / (e2 - u12 * u12 * e1) * s;
+                [
+                    [e1 * f, u12 * e1 * f, 0.0],
+                    [u12 * e1 * f, e2 * f, 0.0],
+                    [0.0, 0.0, g12 * s],
+                ]
+            }
+        }
+    }
+
+    /// The in-plane shear modulus, which the drilling terms use.
+    fn in_plane_shear(&self) -> f64 {
+        match *self {
+            ShellMaterial::Isotropic { e, nu } => e / (2.0 * (1.0 + nu)),
+            ShellMaterial::Orthotropic { g12, .. } => g12,
+        }
+    }
+
+    /// kappa G t of the thick plate's transverse shear along local 1 and 2 (g13 and g23).
+    fn transverse(&self, t: f64) -> [f64; 2] {
+        match *self {
+            ShellMaterial::Isotropic { e, nu } => [shell_thick::shear_rigidity(e, nu, t); 2],
+            ShellMaterial::Orthotropic { g13, g23, .. } => [
+                shell_thick::transverse_rigidity(g13, t),
+                shell_thick::transverse_rigidity(g23, t),
+            ],
+        }
+    }
+}
+
 /// `c` with the property modifiers on its terms: c11 x a11, c22 x a22, the Poisson coupling
 /// c12 x sqrt(a11 a22) and c33 x a12 (docs/phases/PHASE4_PLAN.md, probe findings 1b).
 fn modified(c: [[f64; 3]; 3], a11: f64, a22: f64, a12: f64) -> [[f64; 3]; 3] {
@@ -132,18 +189,13 @@ fn extrapolate<const N: usize>(g: &[[f64; N]; 4]) -> [[f64; N]; 4] {
 }
 
 /// In-plane rigidity (plane stress times t) with the f11, f22, f12 modifiers.
-fn membrane_c(e: f64, nu: f64, t: f64, mods: &[f64; 8]) -> [[f64; 3]; 3] {
-    modified(plane_stress(e, nu, t), mods[0], mods[1], mods[2])
+fn membrane_c(mat: &ShellMaterial, t: f64, mods: &[f64; 8]) -> [[f64; 3]; 3] {
+    modified(mat.plane(t), mods[0], mods[1], mods[2])
 }
 
 /// Plate-bending rigidity (plane stress times t^3 / 12) with the m11, m22, m12 modifiers.
-fn plate_d(e: f64, nu: f64, t: f64, mods: &[f64; 8]) -> [[f64; 3]; 3] {
-    modified(
-        plane_stress(e, nu, t.powi(3) / 12.0),
-        mods[3],
-        mods[4],
-        mods[5],
-    )
+fn plate_d(mat: &ShellMaterial, t: f64, mods: &[f64; 8]) -> [[f64; 3]; 3] {
+    modified(mat.plane(t.powi(3) / 12.0), mods[3], mods[4], mods[5])
 }
 
 // ---------------------------------------------------------------- membrane
@@ -385,8 +437,7 @@ pub struct Shell {
     pub kind: ShellType,
     pub axes: Axes,
     shape: Shape,
-    e: f64,
-    nu: f64,
+    mat: ShellMaterial,
     t: f64,
     /// Stiffness modifiers f11 f22 f12 m11 m22 m12 v13 v23 (all 1 for none; the Stiff slab type
     /// has m11 = m22 = m12 = 100).
@@ -399,17 +450,23 @@ pub struct Shell {
 impl Shell {
     /// `p`: corners in analysed order (4 or 3); `axes`: the area's local axes.
     pub fn new(kind: ShellType, p: &[Vec3], axes: Axes, e: f64, nu: f64, t: f64) -> Shell {
-        Shell::with_modifiers(kind, p, axes, e, nu, t, [1.0; 8])
+        Shell::with_modifiers(
+            kind,
+            p,
+            axes,
+            ShellMaterial::Isotropic { e, nu },
+            t,
+            [1.0; 8],
+        )
     }
 
-    /// As [`Shell::new`], with the stiffness modifiers `mods` = f11 f22 f12 m11 m22 m12 v13 v23
-    /// (see [`crate::model::AreaModifiers`]).
+    /// As [`Shell::new`], with a material `mat` in the local axes and the stiffness modifiers `mods` =
+    /// f11 f22 f12 m11 m22 m12 v13 v23 (see [`crate::model::AreaModifiers`]).
     pub fn with_modifiers(
         kind: ShellType,
         p: &[Vec3],
         axes: Axes,
-        e: f64,
-        nu: f64,
+        mat: ShellMaterial,
         t: f64,
         mods: [f64; 8],
     ) -> Shell {
@@ -427,11 +484,11 @@ impl Shell {
                 }
             }
         };
-        let c = membrane_c(e, nu, t, &mods);
-        let gt = e / (2.0 * (1.0 + nu)) * t * mods[2];
-        let d = plate_d(e, nu, t, &mods);
-        let kgt = shell_thick::shear_rigidity(e, nu, t);
-        let kgt = [kgt * mods[6], kgt * mods[7]];
+        let c = membrane_c(&mat, t, &mods);
+        let gt = mat.in_plane_shear() * t * mods[2];
+        let d = plate_d(&mat, t, &mods);
+        let kgt = mat.transverse(t);
+        let kgt = [kgt[0] * mods[6], kgt[1] * mods[7]];
         let mut thick: Thick = None;
         let shape = if n == 4 {
             let xy: Xy = xy.try_into().expect("4 corners");
@@ -469,8 +526,7 @@ impl Shell {
             kind,
             axes,
             shape,
-            e,
-            nu,
+            mat,
             t,
             mods,
             thick,
@@ -501,7 +557,7 @@ impl Shell {
         }
         let n = self.corners();
         let size = 6 * n;
-        let d = plane_stress(self.e, self.nu, self.t.powi(3) / 12.0);
+        let d = self.mat.plane(self.t.powi(3) / 12.0);
         let kp: Vec<f64> = match &self.shape {
             Shape::Quad { xy, .. } => dkq(xy, &d).as_flattened().to_vec(),
             Shape::Tri { xy, .. } => shell_tri::dkt(xy, &d).as_flattened().to_vec(),
@@ -605,7 +661,7 @@ impl Shell {
             Shape::Quad { xy, mem_b } => {
                 let ul = self.to_local(u_global);
                 let um: Vec<f64> = (0..4).flat_map(|a| MEM.map(|d| ul[6 * a + d])).collect();
-                let c = membrane_c(self.e, self.nu, self.t, &self.mods);
+                let c = membrane_c(&self.mat, self.t, &self.mods);
                 for (gp, p) in GAUSS.iter().enumerate() {
                     let b = &mem_b[gp];
                     let e: [f64; 3] =
@@ -639,11 +695,11 @@ impl Shell {
         let n = self.corners();
         let um: Vec<f64> = (0..n).flat_map(|a| MEM.map(|d| ul[6 * a + d])).collect();
         let up: Vec<f64> = (0..n).flat_map(|a| PLATE.map(|d| ul[6 * a + d])).collect();
-        let c = membrane_c(self.e, self.nu, self.t, &self.mods);
+        let c = membrane_c(&self.mat, self.t, &self.mods);
         let (xy, mem_b) = match &self.shape {
             Shape::Quad { xy, mem_b } => (xy, mem_b),
             Shape::Tri { xy, mean } => {
-                let d = plate_d(self.e, self.nu, self.t, &self.mods);
+                let d = plate_d(&self.mat, self.t, &self.mods);
                 let um: [f64; 9] = um.try_into().expect("9 membrane DOFs");
                 let up9: [f64; 9] = up.clone().try_into().expect("9 plate DOFs");
                 let plate = (self.kind == ShellType::ShellThin).then_some((&d, &up9));
@@ -680,7 +736,7 @@ impl Shell {
             }
         }
         if self.kind == ShellType::ShellThin {
-            let d = plate_d(self.e, self.nu, self.t, &self.mods);
+            let d = plate_d(&self.mat, self.t, &self.mods);
             let mut m = [[0.0; 3]; 4];
             for (gp, p) in GAUSS.iter().enumerate() {
                 let (b, _) = dkq_b(xy, p[0], p[1]);
@@ -809,7 +865,8 @@ mod tests {
             let ax = area_axes(&p, 0.0);
             let a = Shell::new(ShellType::ShellThin, &p, ax, 25e6, 0.2, 0.2);
             let stiff = [1.0, 1.0, 1.0, 100.0, 100.0, 100.0, 1.0, 1.0];
-            let b = Shell::with_modifiers(ShellType::ShellThin, &p, ax, 25e6, 0.2, 0.2, stiff);
+            let iso = ShellMaterial::Isotropic { e: 25e6, nu: 0.2 };
+            let b = Shell::with_modifiers(ShellType::ShellThin, &p, ax, iso, 0.2, stiff);
             let n = 6 * a.corners();
             let plate = |i: usize| PLATE.contains(&(i % 6));
             for i in 0..n {

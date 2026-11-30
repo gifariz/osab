@@ -1,27 +1,26 @@
+import { viewName } from "./scene/view";
 import { useEffect } from "react";
 
 import { confirmDiscard, openFile } from "./actions";
+import { t as tr } from "./i18n";
 import { exampleOnOpen } from "./demo";
 import { backend } from "./ipc/backend";
 import { usePrefs } from "./state/prefs";
 import { useStore } from "./state/store";
-import { commands, shortcuts } from "./ui/commands";
+import { commands, keyName, shortcuts } from "./ui/commands";
 import { Dialogs } from "./ui/dialogs/Dialogs";
 import { MemberDiagram } from "./ui/MemberDiagram";
 import { MenuBar } from "./ui/MenuBar";
 import { SidePanel } from "./ui/SidePanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toolbar } from "./ui/Toolbar";
-import { ViewportPanel, finishArea } from "./ui/ViewportPanel";
-
-function keyName(e: KeyboardEvent) {
-  return `${e.ctrlKey || e.metaKey ? "Ctrl+" : ""}${e.shiftKey && (e.ctrlKey || e.metaKey) ? "Shift+" : ""}${e.key}`;
-}
+import { ViewportPanel, finishDrawing } from "./ui/ViewportPanel";
 
 function onKeyDown(e: KeyboardEvent) {
   const s = useStore.getState();
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
-  if (s.dialog) return;
+  // Keys typed in a window are the window's; elsewhere the shortcuts work while windows are open.
+  if (s.dialog && e.target instanceof Element && e.target.closest(".dialog")) return;
   if (e.key === "Escape") {
     if (s.chainStart) s.setChainStart(null);
     else if (s.measureStart) s.setMeasureStart(null);
@@ -31,8 +30,8 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
   if (typing) return;
-  if (e.key === "Enter" && s.tool === "area" && s.areaCorners.length) {
-    finishArea();
+  if (e.key === "Enter" && (s.chainStart || s.measureStart || s.areaCorners.length)) {
+    finishDrawing();
     return;
   }
   const name = shortcuts[keyName(e)];
@@ -42,12 +41,56 @@ function onKeyDown(e: KeyboardEvent) {
   if (!("enabled" in c) || !c.enabled || c.enabled()) c.run();
 }
 
+/** The views of the model: one, several side by side, or tabs (View > Add View, Close View, Views as Tabs). */
+function Views() {
+  const views = useStore((s) => s.views);
+  const active = useStore((s) => s.activeView);
+  const layout = useStore((s) => s.viewLayout);
+  const model = useStore((s) => s.model);
+  if (views.length === 1) return <ViewportPanel index={0} />;
+  const label = (i: number) => viewName(model, views[i]);
+  const close = (i: number) => (
+    <button className="icon-button view-close" aria-label={tr("vw.close", { view: label(i) })} title={tr("vw.close", { view: label(i) })} onClick={() => useStore.getState().closeView(i)}>
+      ×
+    </button>
+  );
+  if (layout === "tabs")
+    return (
+      <div className="views tabs">
+        <div className="tabs view-tabs" role="tablist" aria-label={tr("vw.views")}>
+          {views.map((_, i) => (
+            <span key={i} className={i === active ? "tab active" : "tab"}>
+              <button role="tab" aria-selected={i === active} onClick={() => useStore.getState().setActiveView(i)}>
+                {label(i)}
+              </button>
+              {close(i)}
+            </span>
+          ))}
+        </div>
+        <ViewportPanel key={active} index={active} />
+      </div>
+    );
+  return (
+    <div className="views side">
+      {views.map((_, i) => (
+        <div key={i} className={i === active ? "view-cell active" : "view-cell"} role="region" aria-label={tr("vw.view", { n: i + 1 })}>
+          <div className="view-head" onPointerDown={() => useStore.getState().setActiveView(i)}>
+            <span>{label(i)}</span>
+            {close(i)}
+          </div>
+          <ViewportPanel index={i} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Notice() {
   const notice = useStore((s) => s.notice);
   // While points are picked, clicks go through the hint to the view.
   const picking = useStore((s) => s.pick !== null);
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || notice.sticky) return;
     const t = setTimeout(() => useStore.setState({ notice: null }), notice.level === "error" ? 9000 : 4500);
     return () => clearTimeout(t);
   }, [notice]);
@@ -55,6 +98,18 @@ function Notice() {
   return (
     <div className={`notice ${notice.level}`} role="status" style={picking ? { pointerEvents: "none" } : undefined} onClick={() => useStore.setState({ notice: null })}>
       {notice.text}
+      {notice.sticky && (
+        <button
+          className="notice-copy"
+          onClick={(e) => {
+            // Copy keeps the message on screen; a click elsewhere on it closes it.
+            e.stopPropagation();
+            void navigator.clipboard?.writeText(notice.text);
+          }}
+        >
+          {tr("crash.copy")}
+        </button>
+      )}
     </div>
   );
 }
@@ -62,6 +117,10 @@ function Notice() {
 // Ask before closing the window with unsaved changes (registered once).
 backend.onCloseRequested(() => useStore.getState().dirty, confirmDiscard);
 exampleOnOpen();
+void backend.resultsSettings(usePrefs.getState().storeDerived);
+usePrefs.subscribe((p, before) => {
+  if (p.storeDerived !== before.storeDerived) void backend.resultsSettings(p.storeDerived);
+});
 // A model file the desktop app was started with (double-clicked in the file explorer).
 void backend.startupFile().then((path) => {
   if (path) void openFile(path);
@@ -94,7 +153,7 @@ export function App() {
       <Toolbar />
       <div className="main">
         <SidePanel />
-        <ViewportPanel />
+        <Views />
         {memberPanel && <MemberDiagram />}
       </div>
       <StatusBar />

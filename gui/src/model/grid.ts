@@ -1,5 +1,6 @@
 // Grid: X lines A, B, C…, Y lines 1, 2, 3…, stories Base, Story1, Story2…
 
+import { allSystems, systemAt, systemPoints } from "./gridSystems";
 import type { Grid, Vec3 } from "./types";
 
 /** A, B, …, Z, AA, AB, … */
@@ -48,10 +49,19 @@ export function makeGrid(xSpacings: number[], ySpacings: number[], storyHeights:
   };
 }
 
-/** Every grid intersection on every story. */
+/** The plan levels: the stories and the reference planes, low to high (a plane at a story's height is left out). */
+export function planLevels(grid: Grid): { label: string; z: number; plane?: boolean }[] {
+  const out: { label: string; z: number; plane?: boolean }[] = grid.stories.map((s) => ({ label: s.label, z: s.z }));
+  for (const p of grid.planes ?? []) if (!out.some((s) => Math.abs(s.z - p.z) < 1e-9)) out.push({ label: p.label, z: p.z, plane: true });
+  return out.sort((a, b) => a.z - b.z);
+}
+
+/** Every intersection of the shown grid lines, and the ends of the general lines, on every plan level (stories
+ * and reference planes) of their system. */
 export function gridPoints(grid: Grid): Vec3[] {
   const pts: Vec3[] = [];
-  for (const s of grid.stories) for (const x of grid.x) for (const y of grid.y) pts.push([x.coord, y.coord, s.z]);
+  const systems = allSystems(grid).map((s) => ({ s, at: systemPoints(s) }));
+  for (const lv of planLevels(grid)) for (const { s, at } of systems) if (systemAt(grid, s, lv.z)) for (const [x, y] of at) pts.push([x, y, lv.z]);
   return pts;
 }
 

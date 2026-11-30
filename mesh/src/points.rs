@@ -11,6 +11,8 @@ pub struct Points {
     pub xyz: Vec<Vec3>,
     /// Index of the object joint at this point, if one is there.
     pub joint: Vec<Option<usize>>,
+    /// The point a point was merged into (itself when it was not): see [`Points::merge`].
+    alias: Vec<usize>,
     tol: f64,
     cell: f64,
     cells: HashMap<[i64; 3], Vec<usize>>,
@@ -22,6 +24,7 @@ impl Points {
         Points {
             xyz: Vec::new(),
             joint: Vec::new(),
+            alias: Vec::new(),
             tol,
             cell: 4.0 * tol,
             cells: HashMap::new(),
@@ -51,7 +54,23 @@ impl Points {
                 }
             }
         }
-        best.map(|(_, i)| i)
+        best.map(|(_, i)| self.root(i))
+    }
+
+    /// The point `i` stands for now (itself unless it was merged into another).
+    pub fn root(&self, mut i: usize) -> usize {
+        while self.alias[i] != i {
+            i = self.alias[i];
+        }
+        i
+    }
+
+    /// Merges point `from` into `to`: a later search near `from` gives `to`.
+    pub fn merge(&mut self, from: usize, to: usize) {
+        let (f, t) = (self.root(from), self.root(to));
+        if f != t {
+            self.alias[f] = t;
+        }
     }
 
     /// The point at `p` (an existing one within the tolerance, else a new one).
@@ -62,6 +81,7 @@ impl Points {
         let i = self.xyz.len();
         self.xyz.push(p);
         self.joint.push(None);
+        self.alias.push(i);
         let k = self.key(p);
         self.cells.entry(k).or_default().push(i);
         i

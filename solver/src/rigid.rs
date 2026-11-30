@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::axes::{self, Vec3};
-use crate::model::{coords, Id, Model};
+use crate::model::{coords, Id, LinkKind, Model};
 use crate::Error;
 
 pub struct Bodies {
@@ -42,7 +42,12 @@ impl Bodies {
             x
         }
         let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+        // Rigid links only; a linear link's fixed directions are constraints of their own
+        // ([`Ties::constrain`]).
         for (k, l) in model.links.iter().enumerate() {
+            if l.kind != LinkKind::Rigid {
+                continue;
+            }
             let (Some(&a), Some(&b)) = (index.get(&l.nodes[0]), index.get(&l.nodes[1])) else {
                 return Err(Error::Invalid(format!("link {}: unknown node", l.id)));
             };
@@ -126,6 +131,24 @@ pub struct Ties {
     pub parts: Vec<Option<Vec<(usize, Mat6)>>>,
     /// Per DOF (node * 6 + d): whether it is independent (gets an equation unless restrained).
     pub own: Vec<bool>,
+    /// DOFs a linear link's fixed direction made dependent: their mass is passed to the DOFs they
+    /// follow by the squares of the coefficients, without coupling terms ([`Ties::carry_mass`]).
+    pub lumped: Vec<usize>,
+    /// Joints whose masses follow other parts than their displacements: a rigid diaphragm's mass-only
+    /// joints, their lateral mass carried to the master as if tied ([`Ties::tie_masses`]).
+    pub mass_parts: HashMap<usize, Vec<(usize, Mat6)>>,
+    /// Each equation [`Ties::constrain`] made a DOF dependent for, in order: what recovers its force.
+    pub taken: Vec<Taken>,
+}
+
+/// An equation of [`Ties::constrain`] as it was taken: its dependent DOF's coefficient in the equation
+/// written in the DOFs independent at that point, and every joint DOF that followed the dependent DOF then
+/// (joint DOF, coefficient). Forces f at the joint DOFs (what the equations and the restraints supply, the
+/// equations taken later removed) give the equation's force as Σ coefficient f / `pivot`: carried to the
+/// DOFs independent before it, only this equation acts on its dependent DOF.
+pub struct Taken {
+    pub pivot: f64,
+    pub followers: Vec<(usize, f64)>,
 }
 
 impl Ties {
@@ -156,13 +179,199 @@ impl Ties {
                 parts[s] = Some(vec![(s, keep), (m, in_plane(axes::sub(x(s), x(m))))]);
             }
         }
-        Ties { parts, own }
+        Ties {
+            parts,
+            own,
+            lumped: Vec::new(),
+            mass_parts: HashMap::new(),
+            taken: Vec::new(),
+        }
+    }
+
+    /// Adds the constraint Σ c u = 0 over joint DOFs (`eq`: DOF index node * 6 + d and its coefficient;
+    /// joint DOFs may already be tied). The equation is first written in the independent DOFs; DOFs
+    /// that `held` (restrained, zero) drop out. One of the rest becomes dependent: of the DOFs in
+    /// `first` that are left, else of all, the one with the largest coefficient; u_s = -Σ (c_k / c_s)
+    /// u_k is substituted in every joint that used it. With `lump`, the dependent DOF is `lumped` for
+    /// the masses. Returns it, or `None` when nothing independent is left (the equation already holds: a direction
+    /// the other ties or the restraints fix).
+    pub fn constrain(
+        &mut self,
+        eq: &[(usize, f64)],
+        first: &[usize],
+        lump: bool,
+        held: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        // In independent DOFs.
+        // `size`: the largest single contribution, so that what cancels out (two links giving the
+        // same equation, or a direction the ties already fix) is recognised as zero.
+        let mut terms: Vec<(usize, f64)> = Vec::new();
+        let mut size = 0.0f64;
+        let mut add = |k: usize, v: f64| {
+            size = size.max(v.abs());
+            match terms.iter_mut().find(|(t, _)| *t == k) {
+                Some((_, c)) => *c += v,
+                None => terms.push((k, v)),
+            }
+        };
+        for &(k, c) in eq {
+            let (n, d) = (k / 6, k % 6);
+            match &self.parts[n] {
+                None => add(k, c),
+                Some(parts) => {
+                    for (carrier, t) in parts {
+                        for (col, v) in t[d].iter().enumerate() {
+                            if *v != 0.0 {
+                                add(carrier * 6 + col, c * v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        terms.retain(|&(k, c)| c.abs() > 1e-10 * size && !held(k));
+        let largest = |only: &dyn Fn(usize) -> bool| {
+            terms
+                .iter()
+                .filter(|(k, _)| only(*k))
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .copied()
+        };
+        let (s, cs) = largest(&|k| first.contains(&k)).or_else(|| largest(&|_| true))?;
+        let row: Vec<(usize, f64)> = terms
+            .iter()
+            .filter(|(k, _)| *k != s)
+            .map(|&(k, c)| (k, -c / cs))
+            .collect();
+        let (sn, sd) = (s / 6, s % 6);
+        if self.parts[sn].is_none() {
+            self.parts[sn] = Some(vec![(sn, transform([0.0; 3]))]);
+        }
+        // Every part that uses the dependent DOF (column sd of a part carried by sn) uses its terms.
+        let mut followers: Vec<(usize, f64)> = Vec::new();
+        for (n, parts) in self
+            .parts
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(n, p)| Some((n, p.as_mut()?)))
+        {
+            let mut extra: Vec<(usize, usize, f64)> = Vec::new();
+            for (carrier, t) in parts.iter_mut() {
+                if *carrier != sn {
+                    continue;
+                }
+                for (r, trow) in t.iter_mut().enumerate() {
+                    let v = std::mem::take(&mut trow[sd]);
+                    if v != 0.0 {
+                        followers.push((n * 6 + r, v));
+                        extra.extend(row.iter().map(|&(k, c)| (r, k, v * c)));
+                    }
+                }
+            }
+            for (r, k, v) in extra {
+                let (c, col) = (k / 6, k % 6);
+                let at = match parts.iter().position(|(p, _)| *p == c) {
+                    Some(i) => i,
+                    None => {
+                        parts.push((c, [[0.0; 6]; 6]));
+                        parts.len() - 1
+                    }
+                };
+                parts[at].1[r][col] += v;
+            }
+        }
+        self.own[s] = false;
+        if lump {
+            self.lumped.push(s);
+        }
+        self.taken.push(Taken {
+            pivot: cs,
+            followers,
+        });
+        Some(s)
+    }
+
+    /// Parts that give `t` times a joint's displacements in the independent DOFs.
+    fn rows_via(&self, node: usize, t: &Mat6) -> Vec<(usize, Mat6)> {
+        match &self.parts[node] {
+            None => vec![(node, *t)],
+            Some(p) => p
+                .iter()
+                .map(|(c, pt)| {
+                    let mut out = [[0.0; 6]; 6];
+                    for (r, row) in out.iter_mut().enumerate() {
+                        for (col, v) in row.iter_mut().enumerate() {
+                            *v = (0..6).map(|k| t[r][k] * pt[k][col]).sum();
+                        }
+                    }
+                    (*c, out)
+                })
+                .collect(),
+        }
+    }
+
+    /// The masses of a rigid level's `mass_only` joints: UX, UY and RZ follow the master as if the joint
+    /// were tied (u = u_m - θz (y - y_m), v = v_m + θz (x - x_m)), UZ, RX and RY the joint itself.
+    pub fn tie_masses(&mut self, groups: &[crate::diaphragm::Level], x: impl Fn(usize) -> Vec3) {
+        let mut vertical = [[0.0; 6]; 6];
+        for d in [2, 3, 4] {
+            vertical[d][d] = 1.0;
+        }
+        for g in groups
+            .iter()
+            .filter(|g| !g.semi_rigid && !g.joints.is_empty())
+        {
+            let m = g.joints[0];
+            for &n in &g.mass_only {
+                let mut parts = self.rows_via(n, &vertical);
+                parts.extend(self.rows_via(m, &in_plane(axes::sub(x(n), x(m)))));
+                self.mass_parts.insert(n, parts);
+            }
+        }
+    }
+
+    /// A joint's diagonal masses carried to its carriers: Bᵀ M B (through its `mass_parts` when it has
+    /// them), except that the mass at a `lumped` DOF goes to each DOF it follows times the square of its
+    /// coefficient (no coupling terms).
+    pub fn carry_mass(&self, n: usize, m: &[f64; 6]) -> (Vec<usize>, Vec<f64>) {
+        let own = self.parts[n].as_deref();
+        let parts = self.mass_parts.get(&n).map(|p| p.as_slice()).or(own);
+        let lumped: Vec<usize> = (0..6)
+            .filter(|&d| m[d] != 0.0 && self.lumped.contains(&(n * 6 + d)))
+            .collect();
+        let mut d = vec![0.0; 36];
+        for a in (0..6).filter(|a| !lumped.contains(a)) {
+            d[a * 6 + a] = m[a];
+        }
+        let (carriers, mut mm) = self.carry_by(&[n], d, &|_| parts);
+        if let Some(parts) = parts {
+            let size = 6 * carriers.len();
+            for &a in &lumped {
+                for (c, t) in parts {
+                    let at = 6 * carriers.iter().position(|x| x == c).expect("a carrier");
+                    for (col, v) in t[a].iter().enumerate() {
+                        mm[(at + col) * size + at + col] += m[a] * v * v;
+                    }
+                }
+            }
+        }
+        (carriers, mm)
     }
 
     /// A stiffness matrix over `nodes` (6 DOFs each, row-major) carried over to their carriers: Bᵀ K B.
     /// Returns the carriers (each once) and the matrix over them.
     pub fn carry(&self, nodes: &[usize], k: Vec<f64>) -> (Vec<usize>, Vec<f64>) {
-        if nodes.iter().all(|&n| self.parts[n].is_none()) {
+        self.carry_by(nodes, k, &|n| self.parts[n].as_deref())
+    }
+
+    /// [`Ties::carry`] with each node's parts given by `parts_of` (`None` = the node itself).
+    fn carry_by<'a>(
+        &self,
+        nodes: &[usize],
+        k: Vec<f64>,
+        parts_of: &dyn Fn(usize) -> Option<&'a [(usize, Mat6)]>,
+    ) -> (Vec<usize>, Vec<f64>) {
+        if nodes.iter().all(|&n| parts_of(n).is_none()) {
             return (nodes.to_vec(), k);
         }
         let mut carriers: Vec<usize> = Vec::new();
@@ -176,7 +385,7 @@ impl Ties {
         let identity = transform([0.0; 3]);
         let maps: Vec<Vec<(usize, Mat6)>> = nodes
             .iter()
-            .map(|&n| match &self.parts[n] {
+            .map(|&n| match parts_of(n) {
                 None => vec![(slot(n), identity)],
                 Some(p) => p.iter().map(|&(c, t)| (slot(c), t)).collect(),
             })
@@ -300,10 +509,56 @@ mod tests {
     }
 
     #[test]
+    fn constraints_substitute_and_skip_what_already_holds() {
+        // Joints 0, 1, 2 free; joint 2 a diaphragm slave of joint 1 (UX, UY, RZ).
+        let mut keep = [[0.0; 6]; 6];
+        for k in [2, 3, 4] {
+            keep[k][k] = 1.0;
+        }
+        let mut ties = Ties {
+            parts: vec![
+                None,
+                None,
+                Some(vec![(2, keep), (1, in_plane([0.0, 3.0, 0.0]))]),
+            ],
+            own: (0..18)
+                .map(|k| !(k >= 12 && [0, 1, 5].contains(&(k % 6))))
+                .collect(),
+            lumped: Vec::new(),
+            mass_parts: HashMap::new(),
+            taken: Vec::new(),
+        };
+        // UY of joint 2 equals UY of joint 0: uy1 + 0 rz1 = uy0 (joint 2 is beside joint 1 along Y).
+        let eq = [(2 * 6 + 1, 1.0), (1, -1.0)];
+        let s = ties
+            .constrain(&eq, &[], true, |_| false)
+            .expect("a dependent DOF");
+        assert!(s == 1 || s == 7, "{s}");
+        // The same equation again already holds.
+        assert_eq!(ties.constrain(&eq, &[], true, |_| false), None);
+        // Placing: joint 2 follows joint 1, which (or joint 0) follows the other.
+        let mut u = vec![0.0; 18];
+        u[if s == 1 { 7 } else { 1 }] = 0.25;
+        ties.place(&mut u);
+        assert_eq!((u[1], u[7], u[13]), (0.25, 0.25, 0.25));
+        // A restrained DOF drops out: x0 = x1 with x0 held makes x1 dependent on nothing (zero).
+        assert_eq!(
+            ties.constrain(&[(0, 1.0), (6, -1.0)], &[], false, |k| k == 0),
+            Some(6)
+        );
+        assert!(ties.parts[1].as_ref().unwrap()[0].1[0]
+            .iter()
+            .all(|v| *v == 0.0));
+    }
+
+    #[test]
     fn carry_moves_stiffness_to_the_carriers() {
         let free = Ties {
             parts: vec![None, None],
             own: vec![true; 12],
+            lumped: Vec::new(),
+            mass_parts: HashMap::new(),
+            taken: Vec::new(),
         };
         let k: Vec<f64> = (0..144).map(|v| v as f64).collect();
         assert_eq!(free.carry(&[0, 1], k.clone()), (vec![0, 1], k));
@@ -313,6 +568,9 @@ mod tests {
         let body = Ties {
             parts: vec![None, Some(vec![(0, transform([2.0, 0.0, 0.0]))])],
             own: [vec![true; 6], vec![false; 6]].concat(),
+            lumped: Vec::new(),
+            mass_parts: HashMap::new(),
+            taken: Vec::new(),
         };
         let (nodes, kc) = body.carry(&[1], d.clone());
         assert_eq!(nodes, vec![0]);
@@ -325,6 +583,9 @@ mod tests {
         let dia = Ties {
             parts: vec![None, Some(vec![(1, keep), (0, in_plane([2.0, 0.0, 0.0]))])],
             own: vec![true; 12],
+            lumped: Vec::new(),
+            mass_parts: HashMap::new(),
+            taken: Vec::new(),
         };
         let (nodes, kc) = dia.carry(&[1], d);
         assert_eq!(nodes, vec![1, 0]);

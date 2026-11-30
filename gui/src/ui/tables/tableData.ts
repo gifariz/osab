@@ -8,10 +8,10 @@ import { objectTypes, typeName } from "../../model/objectTypes";
 import { endOffsets, offsetText } from "../../model/offsets";
 import { springsOf } from "../../model/ops";
 import { sectionAreaModifiers } from "../../model/modifiers";
-import { AREA_MODIFIERS, FRAME_MODIFIERS, type Asce716, type CaseResult, type Group, type Id, type Material, type Model, type Results } from "../../model/types";
+import { AREA_MODIFIERS, FRAME_MODIFIERS, LINK_DIRS, type Asce716, type CaseResult, type DiaphragmMotion, type Group, type Id, type Material, type Model, type ResultKind, type Results, type SpectrumFunction } from "../../model/types";
 import { areaMeshText } from "../../model/storedMesh";
 import { insertionText } from "../../model/insertion";
-import { resultLabel } from "../../scene/buildResultsScene";
+import { resultLabel, stepCell } from "../../scene/buildResultsScene";
 import { SHAPES, sectionShape } from "../../model/sectionShapes";
 import type { UnitFormat } from "../../units/display";
 import type { Quantity } from "../../units/units";
@@ -34,6 +34,7 @@ export type TableId =
   | "areaSections"
   | "deckSections"
   | "springProps"
+  | "linkProps"
   | "areaLoads"
   | "loadPatterns"
   | "loadCases"
@@ -46,19 +47,26 @@ export type TableId =
   | "modalRatios"
   | "modalLoadParticipation"
   | "centres"
+  | "unstableJoints"
   | "spectrumFunctions"
   | "spectrumCases"
   | "baseReactions"
   | "storyDrifts"
   | "jointDrifts"
   | "storyForces"
+  | "diaphragmCm"
+  | "diaphragmAccelerations"
+  | "modalDiaphragmCm"
+  | "lateralLoads"
+  | "windResponse"
   | "pierLabels"
   | "spandrelLabels"
   | "wallLabelAssignments"
   | "pierForces"
   | "spandrelForces"
   | "pierSections"
-  | "spandrelSections";
+  | "spandrelSections"
+  | "beamDesign";
 
 /** A group of the tables tree: its label and its tables or sub-groups. */
 export interface TableGroup {
@@ -71,7 +79,7 @@ export const TABLE_TREE: TableGroup[] = [
   {
     label: "tbl.group.model",
     items: [
-      { label: "tbl.group.properties", items: ["materials", "frameSections", "areaSections", "deckSections", "springProps", "frameModifiers", "areaModifiers", "spectrumFunctions", "pierLabels", "spandrelLabels"] },
+      { label: "tbl.group.properties", items: ["materials", "frameSections", "areaSections", "deckSections", "springProps", "linkProps", "frameModifiers", "areaModifiers", "spectrumFunctions", "pierLabels", "spandrelLabels"] },
       { label: "tbl.group.connectivity", items: ["joints", "frames", "areas", "links", "springs", "groups", "groupAssignments", "wallLabelAssignments"] },
       { label: "tbl.group.loads", items: ["loadPatterns", "loadCases", "spectrumCases", "areaLoads", "windLoads"] },
     ],
@@ -79,11 +87,11 @@ export const TABLE_TREE: TableGroup[] = [
   {
     label: "tbl.group.results",
     items: [
-      { label: "tbl.group.joints", items: ["displacements", "reactions", "jointDrifts"] },
-      { label: "tbl.group.elements", items: ["forces", "linkForces", "areaForces"] },
-      { label: "tbl.group.structure", items: ["baseReactions", "storyDrifts", "storyForces", "centres"] },
+      { label: "tbl.group.joints", items: ["displacements", "reactions", "jointDrifts", "unstableJoints"] },
+      { label: "tbl.group.elements", items: ["forces", "linkForces", "areaForces", "beamDesign"] },
+      { label: "tbl.group.structure", items: ["baseReactions", "storyDrifts", "storyForces", "lateralLoads", "windResponse", "centres", "diaphragmCm", "diaphragmAccelerations"] },
       { label: "tbl.group.walls", items: ["pierForces", "spandrelForces", "pierSections", "spandrelSections"] },
-      { label: "tbl.group.modal", items: ["modalPeriods", "modalRatios", "modalLoadParticipation"] },
+      { label: "tbl.group.modal", items: ["modalPeriods", "modalRatios", "modalLoadParticipation", "modalDiaphragmCm"] },
       { label: "tbl.group.mesh", items: ["meshJoints", "meshElements"] },
     ],
   },
@@ -103,6 +111,7 @@ export const TABLE_LABEL: Record<TableId, Key> = {
   areaSections: "tbl.areaSections",
   deckSections: "tbl.deckSections",
   springProps: "tbl.springProps",
+  linkProps: "tbl.linkProps",
   areaLoads: "tbl.areaLoads",
   loadPatterns: "tbl.loadPatterns",
   loadCases: "tbl.loadCases",
@@ -120,7 +129,13 @@ export const TABLE_LABEL: Record<TableId, Key> = {
   storyDrifts: "tbl.storyDrifts",
   jointDrifts: "tbl.jointDrifts",
   storyForces: "tbl.storyForces",
+  diaphragmCm: "tbl.diaphragmCm",
+  diaphragmAccelerations: "tbl.diaphragmAccelerations",
+  modalDiaphragmCm: "tbl.modalDiaphragmCm",
+  lateralLoads: "tbl.lateralLoads",
+  windResponse: "tbl.windResponse",
   centres: "tbl.centres",
+  unstableJoints: "tbl.unstableJoints",
   modalPeriods: "tbl.modalPeriods",
   modalRatios: "tbl.modalRatios",
   modalLoadParticipation: "tbl.modalLoadParticipation",
@@ -133,13 +148,28 @@ export const TABLE_LABEL: Record<TableId, Key> = {
   spandrelForces: "tbl.spandrelForces",
   pierSections: "tbl.pierSections",
   spandrelSections: "tbl.spandrelSections",
+  beamDesign: "tbl.beamDesign",
 };
 
 /** Result tables with a set of rows per chosen case. */
-export const CASE_TABLES: TableId[] = ["displacements", "reactions", "forces", "linkForces", "areaForces", "baseReactions", "storyDrifts", "jointDrifts", "storyForces", "pierForces", "spandrelForces"];
+export const CASE_TABLES: TableId[] = ["displacements", "reactions", "forces", "linkForces", "areaForces", "baseReactions", "storyDrifts", "jointDrifts", "storyForces", "diaphragmCm", "diaphragmAccelerations", "lateralLoads", "windResponse", "pierForces", "spandrelForces"];
 
-/** Result tables that need the cases' values (fetched on OK); the others read the cases' summaries. */
-export const VALUE_TABLES: TableId[] = ["displacements", "reactions", "forces", "linkForces", "areaForces", "jointDrifts"];
+/** The kind of results each value table needs (fetched when the tables open); the others read the cases' summaries. */
+export const TABLE_KINDS: Partial<Record<TableId, ResultKind>> = {
+  displacements: "primary",
+  reactions: "primary",
+  forces: "frames",
+  linkForces: "frames",
+  areaForces: "shells",
+  jointDrifts: "stories",
+  storyDrifts: "stories",
+  storyForces: "stories",
+  diaphragmCm: "stories",
+  diaphragmAccelerations: "stories",
+  pierForces: "piers",
+  spandrelForces: "piers",
+};
+export const VALUE_TABLES = Object.keys(TABLE_KINDS) as TableId[];
 
 /** Tables filtered by the chosen load patterns. */
 export const PATTERN_TABLES: TableId[] = ["loadPatterns", "areaLoads", "windLoads"];
@@ -170,6 +200,8 @@ export function hasTable(id: TableId, m: Model, r: Results | null): boolean {
       return !!(m.line_spring_props?.length || m.area_spring_props?.length);
     case "links":
       return m.links.length > 0;
+    case "linkProps":
+      return !!m.link_properties?.length;
     case "displacements":
     case "reactions":
     case "forces":
@@ -182,9 +214,21 @@ export function hasTable(id: TableId, m: Model, r: Results | null): boolean {
     case "storyDrifts":
     case "jointDrifts":
     case "storyForces":
-      return !!r?.cases.some((c) => c.story_drifts?.length);
+      return !!r && (!!r.has_stories || r.cases.some((c) => c.story_drifts?.length));
+    case "lateralLoads":
+      return !!r?.cases.some((c) => c.lateral_loads?.length);
+    case "windResponse":
+      return !!r?.cases.some((c) => c.wind_response?.length);
     case "centres":
       return !!r?.diaphragm_centers?.length;
+    case "diaphragmCm":
+      return !!r?.has_stories && !!r.diaphragm_centers?.length;
+    case "diaphragmAccelerations":
+      return !!r?.has_stories && !!r.diaphragm_centers?.length && r.cases.some((c) => c.spectrum);
+    case "modalDiaphragmCm":
+      return !!r?.modal?.modes.some((m) => m.diaphragm_cm?.length);
+    case "unstableJoints":
+      return !!r?.instabilities?.length;
     case "pierLabels":
       return !!m.pier_labels?.length;
     case "spandrelLabels":
@@ -192,13 +236,15 @@ export function hasTable(id: TableId, m: Model, r: Results | null): boolean {
     case "wallLabelAssignments":
       return [...m.frames, ...m.areas].some((o) => o.pier || o.spandrel);
     case "pierForces":
-      return !!r?.cases.some((c) => c.pier_forces?.length);
+      return !!r && (!!r.has_piers || r.cases.some((c) => c.pier_forces?.length));
     case "spandrelForces":
-      return !!r?.cases.some((c) => c.spandrel_forces?.length);
+      return !!r && (!!r.has_spandrels || r.cases.some((c) => c.spandrel_forces?.length));
     case "pierSections":
       return !!r?.pier_sections?.length;
     case "spandrelSections":
       return !!r?.spandrel_sections?.length;
+    case "beamDesign":
+      return !!r?.beam_design?.length;
     case "modalPeriods":
     case "modalRatios":
       return !!r?.modal;
@@ -233,6 +279,17 @@ export interface TableContext {
 
 /** An ASCE 7-16 function's inputs in one cell. */
 const asceText = (a: Asce716) => `Ss ${a.ss}, S1 ${a.s1}, TL ${a.tl}, ${a.site_class}${a.fa !== undefined ? `, Fa ${a.fa}` : ""}${a.fv !== undefined ? `, Fv ${a.fv}` : ""}`;
+/** A code function's inputs in one cell (the names as the code writes them). */
+const codeText = (f: SpectrumFunction) => {
+  if (f.asce7_16) return asceText(f.asce7_16);
+  const a = f.asce7_22;
+  if (a)
+    return [a.sds !== undefined ? `SDS ${a.sds}, SD1 ${a.sd1}` : `SMS ${a.sms}, SM1 ${a.sm1}`, `TL ${a.tl}`, a.site_class ?? ""].filter(Boolean).join(", ");
+  const k = f.kds41_17_00 ?? {};
+  const s = k.sds !== undefined ? `SDS ${k.sds}, SD1 ${k.sd1}` : [k.zone ? `${t("rs.zone")} ${k.zone}` : `S ${k.s}`, k.site ?? "", k.deep_stiff_site ? t("rs.deepStiff") : ""].filter(Boolean).join(", ");
+  return `${s}, TL ${k.tl ?? 8}`;
+};
+const codeKind = (f: SpectrumFunction) => t(f.asce7_16 ? "rs.kind.asce" : f.asce7_22 ? "rs.kind.asce22" : "rs.kind.kds");
 
 export function buildTable(id: TableId, ctx: TableContext): TableData {
   const { model, results, U } = ctx;
@@ -241,8 +298,11 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
   const types = objectTypes(model);
   const mesh = results?.mesh;
   const patterns = model.load_patterns.filter((p) => !ctx.patterns || ctx.patterns.has(p.id));
-  /** Rows of every chosen case, each with the case first. */
-  const perCase = (of: (c: CaseResult) => (string | number)[][], list = ctx.cases) => list.flatMap((c) => of(c).map((r) => [resultLabel(c), ...r]));
+  /** A Step column (Max, Min or the step of a multi-step case) when a chosen result has a step. */
+  const steps = ctx.cases.some((c) => c.step !== undefined) || ctx.heads.some((c) => c.step !== undefined);
+  const caseCells = (c: CaseResult): (string | number)[] => (steps ? [c.id, stepCell(c)] : [resultLabel(c)]);
+  /** Rows of every chosen case, each with the case (and step) first. */
+  const perCase = (of: (c: CaseResult) => (string | number)[][], list = ctx.cases) => list.flatMap((c) => of(c).map((r) => [...caseCells(c), ...r]));
   let head: string[] = [];
   let rows: (string | number)[][] = [];
   switch (id) {
@@ -282,6 +342,8 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       ];
       qs = [null, null, "sectionArea", "length4", "length4", "length4", "length4", "sectionArea", "sectionArea", "sectionLength", "sectionLength"];
       rows = model.sections.map((s) => {
+        // A nonprismatic section has no properties of its own (its segments' sections have them).
+        if (s.nonprismatic) return [s.id, t("df.shapeNonprismatic"), "", "", "", "", "", "", "", "", ""];
         const shape = sectionShape(model, s);
         return [s.id, !shape ? t("df.shapeGeneral") : shape.type === "aisc" ? `AISC ${shape.name ?? ""}` : t(SHAPES[shape.type].label), s.A, s.I33, s.I22, s.I23 ?? 0, s.J, s.As2 ?? 0, s.As3 ?? 0, s.depth ?? "", s.width ?? ""];
       });
@@ -310,9 +372,22 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       rows = model.springs.map((s) => [s.node, ...springsOf(model, s.node)]);
       break;
     case "links":
-      head = [t("col.link"), t("col.type"), t("col.jointI"), t("col.jointJ")];
-      rows = model.links.map((l) => [l.id, l.type, l.nodes[0], l.nodes[1]]);
+      head = [t("col.link"), t("col.type"), t("col.jointI"), t("col.jointJ"), t("col.property"), t("col.angle")];
+      rows = model.links.map((l) => [l.id, l.type, l.nodes[0], l.nodes[1], l.type === "linear" ? (l.property ?? "") : t("lk.rigid"), l.type === "linear" ? (l.angle ?? 0) : ""]);
       break;
+    case "linkProps": {
+      // Each direction: Fixed, Free or its spring's stiffness.
+      const dirs = LINK_DIRS.map((d, k) => [d, k < 3 ? "transStiffness" : "rotStiffness"] as const);
+      head = [t("col.property"), ...dirs.map(([d, q]) => col(d, q)), col(t("lk.dj2"), "distance"), col(t("lk.dj3"), "distance")];
+      qs = [null, ...dirs.map(([, q]) => q), "distance", "distance"];
+      rows = (model.link_properties ?? []).map((p) => [
+        p.id,
+        ...dirs.map(([d]) => (p.fixed?.includes(d) ? t("lk.fixed") : p.stiffness?.[d] !== undefined ? p.stiffness[d]! : t("lk.free"))),
+        p.dj2 ?? 0,
+        p.dj3 ?? 0,
+      ]);
+      break;
+    }
     case "areas":
       head = [t("col.area"), t("col.objectType"), t("col.corners"), t("col.section"), t("col.angle"), t("col.mesh"), t("col.diaphragm"), t("col.insertion"), t("col.areaSpring")];
       rows = model.areas.map((a) => [
@@ -439,6 +514,10 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       qs = [null, "distance", "force", "force", "force", "moment", "moment", "moment"];
       rows = perCase((c) => c.frames.flatMap((e) => e.stations.map((s) => [e.element, s.x, s.P, s.V2, s.V3, s.T, s.M2, s.M3])));
       break;
+    case "unstableJoints":
+      head = [t("col.joint"), t("col.dof"), t("col.digitsLost")];
+      rows = (results?.instabilities ?? []).map((u) => [u.node, u.dof, u.digits_lost]);
+      break;
     case "centres":
       head = [
         t("col.story"),
@@ -475,8 +554,8 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
     case "spectrumFunctions":
       head = [t("col.function"), t("col.type"), t("rs.damping"), t("col.period"), t("col.value"), t("col.asce")];
       rows = (model.spectrum_functions ?? []).flatMap((f) =>
-        f.asce7_16
-          ? [[f.id, t("rs.kind.asce"), f.damping ?? 0.05, "", "", asceText(f.asce7_16)]]
+        f.asce7_16 || f.asce7_22 || f.kds41_17_00
+          ? [[f.id, codeKind(f), f.damping ?? 0.05, "", "", codeText(f)]]
           : (f.points ?? []).map(([p, v], k) => [k ? "" : f.id, k ? "" : t("rs.kind.table"), k ? "" : (f.damping ?? 0.05), p, v, ""]),
       );
       break;
@@ -498,13 +577,13 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       );
       break;
     case "baseReactions":
-      head = [t("col.case"), ...["FX", "FY", "FZ"].map((d) => col(d, "force")), ...["MX", "MY", "MZ"].map((d) => col(d, "moment"))];
-      qs = [null, "force", "force", "force", "moment", "moment", "moment"];
-      rows = ctx.heads.filter((rc) => rc.base_reaction).map((rc) => [resultLabel(rc), ...rc.base_reaction!]);
+      head = [t("col.case"), ...(steps ? [t("col.step")] : []), ...["FX", "FY", "FZ"].map((d) => col(d, "force")), ...["MX", "MY", "MZ"].map((d) => col(d, "moment"))];
+      qs = [null, ...(steps ? [null] : []), "force", "force", "force", "moment", "moment", "moment"];
+      rows = ctx.heads.filter((rc) => rc.base_reaction).map((rc) => [...caseCells(rc), ...rc.base_reaction!]);
       break;
     case "storyDrifts":
       head = [t("col.story"), t("col.dir"), t("col.drift"), t("col.joint")];
-      rows = perCase((c) => (c.story_drifts ?? []).map((d) => [d.story, d.dir, d.drift, d.node]), ctx.heads);
+      rows = perCase((c) => (c.story_drifts ?? []).map((d) => [d.story, d.dir, d.drift, d.node]));
       break;
     case "jointDrifts":
       head = [t("col.story"), t("col.joint"), t("col.jointBelow"), t("col.driftX"), t("col.driftY")];
@@ -519,9 +598,64 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
             [f.story, t("col.top"), ...f.top],
             [f.story, t("col.bottom"), ...f.bottom],
           ]),
-        ctx.heads,
       );
       break;
+    case "diaphragmCm":
+    case "modalDiaphragmCm": {
+      // UX UY RZ at the centre of mass (rigid floors: the floor's motion there; semi-rigid ones: the motion of the
+      // nearest joint of the diaphragm carried rigidly there), the centre, its masses and that joint.
+      const cells = (d: DiaphragmMotion) => [d.story, d.diaphragm, ...d.u, d.joint, ...d.point, ...d.mass];
+      head = [
+        ...(id === "modalDiaphragmCm" ? [t("col.mode")] : []),
+        t("col.story"),
+        t("col.diaphragm"),
+        col("UX", "displacement"),
+        col("UY", "displacement"),
+        col("RZ", "rotation"),
+        t("col.joint"),
+        col("X", "distance"),
+        col("Y", "distance"),
+        col("Z", "distance"),
+        col("MassX", "mass"),
+        col("MassY", "mass"),
+        col("MMIRZ", "rotationalInertia"),
+      ];
+      qs = [...(id === "modalDiaphragmCm" ? [null] : []), null, null, "displacement", "displacement", "rotation", null, "distance", "distance", "distance", "mass", "mass", "rotationalInertia"];
+      rows =
+        id === "modalDiaphragmCm"
+          ? (results?.modal?.modes ?? []).flatMap((md) => (md.diaphragm_cm ?? []).map((d) => [md.mode, ...cells(d)]))
+          : perCase((c) => (c.diaphragm_cm ?? []).map(cells));
+      break;
+    }
+    case "diaphragmAccelerations":
+      head = [t("col.story"), t("col.diaphragm"), ...["UX", "UY", "UZ"].map((d) => col(d, "acceleration")), "RX", "RY", "RZ"];
+      qs = [null, null, "acceleration", "acceleration", "acceleration", null, null, null];
+      rows = perCase((c) => (c.diaphragm_accelerations ?? []).map((a) => [a.story, a.diaphragm, ...a.max]));
+      break;
+    case "lateralLoads":
+      // Part of each case's summary: shown without loading the case's values.
+      head = [t("col.pattern"), t("col.story"), t("col.diaphragm"), col("FX", "force"), col("FY", "force"), col("MZ", "moment"), col("X", "distance"), col("Y", "distance")];
+      qs = [null, null, null, "force", "force", "moment", "distance", "distance"];
+      rows = perCase((c) => (c.lateral_loads ?? []).map((l) => [l.pattern, l.story, l.diaphragm ?? t("col.noDiaphragm"), l.fx, l.fy, l.mz, l.x, l.y]), ctx.heads);
+      break;
+    case "windResponse": {
+      // Part of each case's summary, as the automatic lateral loads. Across-wind and torsional values only for a
+      // high-rise building with those loads (blank otherwise).
+      head = [
+        t("col.pattern"),
+        t("col.story"),
+        col(t("col.alongDisp"), "displacement"),
+        col(t("col.alongAccel"), "acceleration"),
+        col(t("col.acrossDisp"), "displacement"),
+        col(t("col.acrossAccel"), "acceleration"),
+        col(t("col.rotation"), "rotation"),
+        `${t("col.rotationAccel")} (rad/s²)`,
+      ];
+      qs = [null, null, "displacement", "acceleration", "displacement", "acceleration", "rotation", null];
+      const or = (v: number | undefined) => v ?? "";
+      rows = perCase((c) => (c.wind_response ?? []).map((w) => [w.pattern, w.story, w.along_disp, w.along_accel, or(w.across_disp), or(w.across_accel), or(w.rotation), or(w.rotation_accel)]), ctx.heads);
+      break;
+    }
     case "pierLabels":
       head = [t("col.label"), t("col.color")];
       rows = (model.pier_labels ?? []).map((l) => [l.id, l.color ?? ""]);
@@ -553,7 +687,6 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
                 [f.story, f.spandrel, t("col.left"), ...f.left],
                 [f.story, f.spandrel, t("col.right"), ...f.right],
               ]),
-        ctx.heads,
       );
       break;
     }
@@ -567,6 +700,15 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       qs = [null, null, "distance", "distance", "distance", "distance", "distance", "distance"];
       rows = (results?.spandrel_sections ?? []).map((p) => [p.story, p.spandrel, ...p.left, ...p.right]);
       break;
+    case "beamDesign": {
+      // Each beam element's designed bars as the results give them; its frame (the element itself, or the frame it
+      // is a piece of).
+      const parent = new Map((mesh?.frames ?? []).map((p) => [p.id, p.parent]));
+      head = [t("col.frame"), t("col.element"), col(t("col.top"), "sectionArea"), col(t("col.bottom"), "sectionArea"), t("col.cannotDesign")];
+      qs = [null, null, "sectionArea", "sectionArea", null];
+      rows = (results?.beam_design ?? []).map((b) => [parent.get(b.element) ?? b.element, b.element, b.top, b.bottom, b.failed ?? ""]);
+      break;
+    }
     case "linkForces":
       head = [t("col.link"), t("col.station", { unit: U.label("distance") }), ...["P", "V2", "V3"].map((d) => col(d, "force")), ...["T", "M2", "M3"].map((d) => col(d, "moment"))];
       qs = [null, "distance", "force", "force", "force", "moment", "moment", "moment"];
@@ -574,8 +716,8 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
       break;
   }
   if (CASE_TABLES.includes(id) && id !== "baseReactions") {
-    head = [t("col.case"), ...head];
-    qs = [null, ...qs];
+    head = [t("col.case"), ...(steps ? [t("col.step")] : []), ...head];
+    qs = [null, ...(steps ? [null] : []), ...qs];
   }
   return { head, qs, rows };
 }
