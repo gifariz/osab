@@ -222,12 +222,7 @@ fn part(w1: f64, w2: f64, a: f64, b: f64) -> (f64, f64) {
 
 /// Lumping of lateral mass at story levels (see the module notes).
 fn lump(model: &Model, m: &mut [[f64; 6]]) {
-    let span = model
-        .nodes
-        .iter()
-        .flat_map(|n| [n.x.abs(), n.y.abs(), n.z.abs()])
-        .fold(1.0f64, f64::max);
-    let tol = 1e-9 * span;
+    let tol = crate::diaphragm::tolerance(model);
     let levels: Vec<f64> = model.stories.iter().map(|s| s.z).collect();
     let at_level = |z: f64| levels.iter().any(|l| (l - z).abs() <= tol);
     // The joints at each level.

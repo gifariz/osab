@@ -37,7 +37,7 @@ describe("view options", () => {
     expect(o.grid).toBe(true);
     expect(o.frame).toEqual({ ...D().frame, sections: true });
     expect(o.hiddenTypes).toEqual(["joint"]);
-    expect(viewOptionsOf({ colorBy: "rainbow" }).colorBy).toBe("sections");
+    expect(viewOptionsOf({ colorBy: "rainbow" }).colorBy).toBe("types");
   });
 
   it("are saved in gui.viewOptions only when they differ from the defaults", () => {
@@ -130,12 +130,26 @@ describe("model view with view options", () => {
     expect(sel.map((p) => p.size)).toEqual([0, 9, 0, 0]);
   });
 
-  it("colours members by section, object type or material", () => {
+  it("colours members by object type (the default), section or material", () => {
     const m = portal();
     const colour = (o: ViewOptions, id: string) => scene(m, o).scene.lines.find((l) => l.pick?.id === id)!.color;
-    expect(colour(D(), "M1")).toBe(colour(D(), "M2"));
-    expect(colour({ ...D(), colorBy: "types" }, "M1")).not.toBe(colour({ ...D(), colorBy: "types" }, "M2"));
+    expect(D().colorBy).toBe("types");
+    expect([colour(D(), "M1"), colour(D(), "M2"), colour(D(), "M3")]).toEqual([COLORS.types.column, COLORS.types.beam, COLORS.types.column]);
+    expect(colour({ ...D(), colorBy: "sections" }, "M1")).toBe(colour({ ...D(), colorBy: "sections" }, "M2"));
     expect(colour({ ...D(), colorBy: "materials" }, "M1")).toBe(colour({ ...D(), colorBy: "materials" }, "M3"));
+  });
+
+  it("by object type: floors grey, walls red", () => {
+    let m = addAreaAt(portal(), [[0, 0, 4], [6, 0, 4], [6, 6, 4], [0, 6, 4]], "Slab1").model;
+    m = addAreaAt(m, [[0, 6, 0], [6, 6, 0], [6, 6, 4], [0, 6, 4]], "Wall1").model;
+    const face = (id: string) => scene(m, D()).scene.meshes.find((x) => x.pick?.id === id)!.color;
+    expect([face(m.areas[0].id), face(m.areas[1].id)]).toEqual([COLORS.types.floor, COLORS.types.wall]);
+  });
+
+  it("joints are drawn without their dots by default, still picked", () => {
+    const pts = scene(portal(), D()).scene.points.filter((p) => p.pick?.kind === "node");
+    expect(pts).toHaveLength(4);
+    expect(pts.every((p) => p.size === 0)).toBe(true);
   });
 
   it("stops writing object texts at the cap and counts the ones left out", () => {

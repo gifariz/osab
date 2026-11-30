@@ -1,0 +1,4688 @@
+{
+  "source": "Closed-form flexibility integrals of the manual's variation (50-digit decimals), flexibility method for the fixed beam, reactions by statics; checks/make_nonprismatic_benchmarks.py",
+  "values": [
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": -0.0011169717444189872
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0005000000000000006
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.00552058110249831
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0021820644937959465
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 9.241962407465938e-06
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0005599953369435324
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": -0.0002500000000000003
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0001875000000000002
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": -0.0015050032659098074
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0005451774444795631
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "uz",
+      "value": -0.0012762124196430906
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "ry",
+      "value": 0.0004500000000000005
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N1B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "fz",
+      "value": 18.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "my",
+      "value": -32.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N1A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": -0.001950493360751836
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0012500000000000011
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.00627133530689958
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0026561800972954457
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 1.3411982603617503e-05
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0011017037681656369
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": -0.0006250000000000006
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0009375000000000006
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": -0.0021895732299653152
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0009559334227228532
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "uz",
+      "value": -0.0018118783040542712
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "ry",
+      "value": 0.0007031250000000006
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N2B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "fz",
+      "value": 14.4
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "my",
+      "value": -22.4
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N2A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": -0.0012788000040320014
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0006875000000000007
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.005362133337365338
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0022222222222222244
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 1e-05
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0006658919398268281
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": -0.00034375000000000036
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0002812500000000003
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": -0.0014855000067200016
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0006250000000000007
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "uz",
+      "value": -0.0012467333387093345
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "ry",
+      "value": 0.0005000000000000006
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N4B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "fz",
+      "value": 18.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "my",
+      "value": -30.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N4A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": -0.002840287901908616
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0012777777777777792
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0072612720619472226
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0029180422167387247
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 1.1969543024710869e-05
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0008421374447509645
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": -0.0006388888888888896
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.00039583333333333376
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": -0.003600586872974297
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0014029078065856643
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "uz",
+      "value": -0.0031891535789070067
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "ry",
+      "value": 0.0012222222222222235
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N5B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "fz",
+      "value": 14.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "my",
+      "value": -24.88888888888889
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N5A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": -0.0010616613962366737
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.0004705438419769498
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.00552058110249831
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0021820644937959465
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 9.241962407465938e-06
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0005599953369435324
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": -0.0002352719209884749
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.00017677669529663707
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": -0.0014427149516361502
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.0005175222703884063
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "uz",
+      "value": -0.0012214849402507855
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "ry",
+      "value": 0.00042698228358984335
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N6B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "fz",
+      "value": 18.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "my",
+      "value": -32.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N6A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": -0.001053958130038742
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0004918750000000006
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0053830424305584094
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0021479301833140204
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 9.291285652826066e-06
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0005705943284774129
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": -0.0002459375000000003
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0001984375000000002
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": -0.0013915394171993263
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0005135996118061782
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "uz",
+      "value": -0.00117589572141071
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "ry",
+      "value": 0.0004185625000000004
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N7B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "fz",
+      "value": 14.85
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "my",
+      "value": -27.72
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N7A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": -0.0022073266333781133
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.001000000000000001
+    },
+    {
+      "case": "TZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 10.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": -40.0
+    },
+    {
+      "case": "TZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.00552058110249831
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0021820644937959465
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": -10.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TY",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": -40.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 9.241962407465938e-06
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": -10.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TX",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0005599953369435324
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": -5.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": 0.0
+    },
+    {
+      "case": "TT",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": -0.0005000000000000006
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.0003750000000000004
+    },
+    {
+      "case": "TM",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": -5.0
+    },
+    {
+      "case": "TM",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": -0.0029628739321550593
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.0010903548889591261
+    },
+    {
+      "case": "UZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": -80.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ux",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "uz",
+      "value": -0.0025163285555066294
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "ry",
+      "value": 0.000900000000000001
+    },
+    {
+      "case": "PZ",
+      "kind": "disp",
+      "node": "N13B",
+      "dof": "rz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 20.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": -60.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "fz",
+      "value": 18.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "my",
+      "value": -32.0
+    },
+    {
+      "case": "SW",
+      "kind": "reaction",
+      "node": "N13A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "my",
+      "value": 63.085379481268326
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fz",
+      "value": 40.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "my",
+      "value": -63.085379481268326
+    },
+    {
+      "case": "UZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "fz",
+      "value": 5.537180678873834
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "my",
+      "value": 14.80178393998513
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3B",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fy",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "fz",
+      "value": 14.462819321126167
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "mx",
+      "value": 0.0
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "my",
+      "value": -30.50433850899446
+    },
+    {
+      "case": "PZ",
+      "kind": "reaction",
+      "node": "N3A",
+      "dof": "mz",
+      "value": 0.0
+    },
+    {
+      "kind": "period",
+      "mode": 1,
+      "value": 0.14304573220430947
+    },
+    {
+      "kind": "period",
+      "mode": 2,
+      "value": 0.14142727792571405
+    },
+    {
+      "kind": "period",
+      "mode": 3,
+      "value": 0.14142727792571405
+    },
+    {
+      "kind": "period",
+      "mode": 4,
+      "value": 0.14142727792571405
+    },
+    {
+      "kind": "period",
+      "mode": 5,
+      "value": 0.13938293005921945
+    },
+    {
+      "kind": "period",
+      "mode": 6,
+      "value": 0.13482355973832535
+    },
+    {
+      "kind": "period",
+      "mode": 7,
+      "value": 0.12684742663909526
+    },
+    {
+      "kind": "period",
+      "mode": 8,
+      "value": 0.08946429265410132
+    },
+    {
+      "kind": "period",
+      "mode": 9,
+      "value": 0.08942811714195883
+    },
+    {
+      "kind": "period",
+      "mode": 10,
+      "value": 0.07518964198961622
+    },
+    {
+      "kind": "period",
+      "mode": 11,
+      "value": 0.0680678604437779
+    },
+    {
+      "kind": "period",
+      "mode": 12,
+      "value": 0.06361534383322386
+    },
+    {
+      "kind": "period",
+      "mode": 13,
+      "value": 0.06202029080825125
+    },
+    {
+      "kind": "period",
+      "mode": 14,
+      "value": 0.056127983372803614
+    },
+    {
+      "kind": "period",
+      "mode": 15,
+      "value": 0.006234939870356006
+    },
+    {
+      "kind": "period",
+      "mode": 16,
+      "value": 0.006019227877767121
+    },
+    {
+      "kind": "period",
+      "mode": 17,
+      "value": 0.005807742272758131
+    },
+    {
+      "kind": "period",
+      "mode": 18,
+      "value": 0.005786592290878508
+    },
+    {
+      "kind": "period",
+      "mode": 19,
+      "value": 0.005786592290878508
+    },
+    {
+      "kind": "period",
+      "mode": 20,
+      "value": 0.005786592290878508
+    },
+    {
+      "kind": "period",
+      "mode": 21,
+      "value": 0.005269939940062066
+    }
+  ]
+}

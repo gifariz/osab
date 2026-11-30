@@ -6,12 +6,14 @@
 //! with two values, +R and -R (its results are sizes without a sign).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
+use std::ops::Range;
 
 use crate::axes;
 use crate::elements::{self, Props, Side};
 use crate::model::{ComboType, Id, LoadCase, LoadCombination, Model};
+use crate::parts::{Key, Store};
 use crate::results::{station_layout, CaseResults, ElementResults, Step};
+use crate::Error;
 
 /// Frame stations without point loads (the solver's default).
 pub const STATIONS: usize = 11;
@@ -86,7 +88,8 @@ fn leaves<'a>(model: &'a Model, c: &'a LoadCombination, out: &mut Vec<&'a Id>) {
 
 /// Every value of a result in a fixed order: joint displacements, reactions, frame and link stations
 /// (P V2 V3 T M2 M3 ux uy uz), shell corners (F11 … V23), pier and spandrel forces, the base reaction,
-/// joint drifts, story forces (last: the spectrum's eccentricity finds them there).
+/// joint drifts, the diaphragms' motion at their centres of mass, story forces (last: the spectrum's
+/// eccentricity finds them there).
 pub(crate) fn values(r: &CaseResults) -> Vec<f64> {
     values_with(r, &r.frames)
 }
@@ -124,6 +127,9 @@ fn values_with(r: &CaseResults, frames: &[ElementResults]) -> Vec<f64> {
     for j in &r.joint_drifts {
         v.extend(j.drift);
     }
+    for d in &r.diaphragm_cm {
+        v.extend(d.u);
+    }
     for f in &r.story_forces {
         v.extend(f.top);
         v.extend(f.bottom);
@@ -134,6 +140,10 @@ fn values_with(r: &CaseResults, frames: &[ElementResults]) -> Vec<f64> {
 /// `template` with its values replaced by `v` (same order as [`values`]).
 pub(crate) fn with_values(template: &CaseResults, v: &[f64]) -> CaseResults {
     let mut r = template.clone();
+    // A combination applies no loads of its own, nor has a spectrum part's accelerations.
+    r.lateral_loads.clear();
+    r.wind_response.clear();
+    r.diaphragm_accelerations.clear();
     let mut it = v.iter().copied();
     let mut next = || it.next().expect("as many values as the template");
     for d in &mut r.displacements {
@@ -172,6 +182,9 @@ pub(crate) fn with_values(template: &CaseResults, v: &[f64]) -> CaseResults {
     for j in &mut r.joint_drifts {
         j.drift = std::array::from_fn(|_| next());
     }
+    for d in &mut r.diaphragm_cm {
+        d.u = std::array::from_fn(|_| next());
+    }
     for f in &mut r.story_forces {
         f.top = std::array::from_fn(|_| next());
         f.bottom = std::array::from_fn(|_| next());
@@ -180,8 +193,8 @@ pub(crate) fn with_values(template: &CaseResults, v: &[f64]) -> CaseResults {
     r
 }
 
-/// A result made into the frame of an envelope: values only at the stations (no end forces or loads
-/// to evaluate elsewhere), no equilibrium check.
+/// A result made into the frame of an envelope: values only at the stations (no end forces, loads or
+/// displacements at hinges to evaluate elsewhere), no equilibrium check.
 pub(crate) fn envelope_template(r: &CaseResults) -> CaseResults {
     let mut t = r.clone();
     for er in t.frames.iter_mut().chain(t.links.iter_mut()) {
@@ -189,9 +202,37 @@ pub(crate) fn envelope_template(r: &CaseResults) -> CaseResults {
         er.loads.clear();
         er.end_forces = [0.0; 12];
         er.end_displacements = [0.0; 12];
+        // Where the member has hinges and how long its pieces are stays; what they moved by in this case
+        // goes with the other values.
+        er.hinges = elements::frame::Hinges {
+            inside: er.hinges.inside,
+            pieces: er.hinges.pieces,
+            ..Default::default()
+        };
+        er.pdelta = None;
     }
     t.equilibrium = None;
+    t.lateral_loads.clear();
+    t.wind_response.clear();
     t
+}
+
+/// The frame of a result made into an envelope (ids, station positions, axes: everything but the
+/// values), as text. Every case of a station layout has the same frame, so one result's frame serves
+/// all the combinations of that layout.
+#[cfg(debug_assertions)]
+fn frame_text(template: &CaseResults) -> String {
+    let mut f = with_values(template, &vec![0.0; values(template).len()]);
+    f.id = Id(String::new());
+    f.spectrum = false;
+    f.combination = None;
+    format!("{f:?}")
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    /// How many results were found to have the frame of their layout's first result (for tests).
+    pub(crate) static FRAMES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A frame's results evaluated at other stations (forces exactly, deflections from the member's own
@@ -317,154 +358,53 @@ fn fold<L: Fn(usize) -> f64>(
     }
 }
 
-/// A combination being worked out: its next part, and its maximum and minimum so far (for SRSS,
-/// `max` collects the sum of squares until the end).
-struct Level<'a> {
-    combo: &'a LoadCombination,
-    item: usize,
-    max: Vec<f64>,
-    min: Vec<f64>,
-}
-
-impl<'a> Level<'a> {
-    fn new(combo: &'a LoadCombination, n: usize) -> Self {
-        let (max, min) = match combo.kind {
-            ComboType::Envelope => (vec![f64::NEG_INFINITY; n], vec![f64::INFINITY; n]),
-            _ => (vec![0.0; n], vec![0.0; n]),
-        };
-        Level {
-            combo,
-            item: 0,
-            max,
-            min,
-        }
-    }
-}
-
-/// A station layout (`Order::stations`) and a part.
-type At = (usize, Id);
-
-/// The values of solved parts that a combination still has to take, by station layout and part,
-/// each with the number of times it is still to be taken.
-#[derive(Default)]
-struct Held {
-    values: HashMap<At, (Rc<Vec<f64>>, usize)>,
-    /// How many times the combinations of a layout take each part.
-    uses: HashMap<At, usize>,
-}
-
-impl Held {
-    fn put(&mut self, stations: usize, id: &Id, v: Vec<f64>) {
-        let key = (stations, id.clone());
-        let uses = self.uses[&key];
-        self.values.insert(key, (Rc::new(v), uses));
-    }
-
-    fn len(&self, stations: usize, id: &Id) -> Option<usize> {
-        self.values
-            .get(&(stations, id.clone()))
-            .map(|(v, _)| v.len())
-    }
-
-    /// A part's values for one use; forgotten after the last.
-    fn take(&mut self, stations: usize, id: &Id) -> Option<Rc<Vec<f64>>> {
-        let key = (stations, id.clone());
-        let (v, left) = self.values.get_mut(&key)?;
-        let v = v.clone();
-        *left -= 1;
-        if *left == 0 {
-            self.values.remove(&key);
-        }
-        Some(v)
-    }
-}
-
-/// A combination with a maximum and a minimum, worked out part by part in the order of its parts
-/// (and of the parts of its own combinations with a maximum and a minimum), each as soon as it is
-/// solved and the ones before it are in: only the two running results are kept, not the parts.
-struct Running<'a> {
-    /// Which station layout (`Order::stations`).
-    stations: usize,
-    /// The first part: the frame of the two results is made from its result.
-    first: &'a Id,
-    template: Option<Rc<CaseResults>>,
-    /// The combination, and inside it the combinations with a maximum and a minimum being worked out.
-    stack: Vec<Level<'a>>,
-    /// Number of values of a result (known with the first part).
-    n: usize,
-    done: Option<(Vec<f64>, Vec<f64>)>,
-}
-
-impl<'a> Running<'a> {
-    /// Takes every part that is in, as far as their order allows.
-    fn advance(&mut self, model: &'a Model, top: &'a LoadCombination, held: &mut Held) {
-        if self.done.is_some() {
-            return;
-        }
-        if self.stack.is_empty() {
-            let Some(n) = held.len(self.stations, self.first) else {
-                return;
-            };
-            self.n = n;
-            self.stack.push(Level::new(top, n));
-        }
-        loop {
-            let at = self.stack.len() - 1;
-            let combo_at = self.stack[at].combo;
-            let Some(it) = combo_at.items.get(self.stack[at].item) else {
-                // This combination is complete: its values go into the one it is part of.
-                let mut level = self.stack.pop().expect("a level");
-                if level.combo.kind == ComboType::Srss {
-                    for (hi, lo) in level.max.iter_mut().zip(&mut level.min) {
-                        *hi = hi.sqrt();
-                        *lo = -*hi;
-                    }
-                }
-                let Some(parent) = self.stack.last_mut() else {
-                    self.done = Some((level.max, level.min));
-                    return;
-                };
-                let s = parent.combo.items[parent.item].scale;
-                let lo = &level.min;
-                fold(
-                    parent.combo.kind,
-                    s,
-                    &mut parent.max,
-                    &mut parent.min,
-                    &level.max,
-                    |k| lo[k],
-                );
-                parent.item += 1;
-                continue;
-            };
-            let (id, spectrum) = match (&it.case, &it.combo) {
-                (Some(id), _) => (id, model.is_spectrum(id)),
-                (None, Some(id)) => {
-                    let sub = combo(model, id);
-                    if !is_single(model, sub) {
-                        self.stack.push(Level::new(sub, self.n));
-                        continue;
-                    }
-                    (id, false)
-                }
-                (None, None) => {
-                    self.stack[at].item += 1;
+/// A combination with a maximum and a minimum worked out on the values `range` of its parts at layout
+/// `si`: its items in order, each nested combination with a maximum and a minimum worked out in its
+/// place and then taken like a part. The same operations on each value, in the same order, whatever the
+/// range.
+fn work_out(
+    model: &Model,
+    store: &mut Store,
+    si: usize,
+    c: &LoadCombination,
+    range: Range<usize>,
+) -> Result<(Vec<f64>, Vec<f64>), Error> {
+    let n = range.len();
+    // For SRSS, `max` collects the sum of squares until the end.
+    let (mut max, mut min) = match c.kind {
+        ComboType::Envelope => (vec![f64::NEG_INFINITY; n], vec![f64::INFINITY; n]),
+        _ => (vec![0.0; n], vec![0.0; n]),
+    };
+    for it in &c.items {
+        let (kind, s) = (c.kind, it.scale);
+        let (id, spectrum) = match (&it.case, &it.combo) {
+            (Some(id), _) => (id, model.is_spectrum(id)),
+            (None, Some(id)) => {
+                let sub = combo(model, id);
+                if !is_single(model, sub) {
+                    let (hi, lo) = work_out(model, store, si, sub, range.clone())?;
+                    fold(kind, s, &mut max, &mut min, &hi, |k| lo[k]);
                     continue;
                 }
-            };
-            let Some(v) = held.take(self.stations, id) else {
-                return;
-            };
-            let level = &mut self.stack[at];
-            let (kind, s) = (level.combo.kind, it.scale);
-            if spectrum {
-                fold(kind, s, &mut level.max, &mut level.min, &v, |k| -v[k]);
-            } else {
-                fold(kind, s, &mut level.max, &mut level.min, &v, |k| v[k]);
+                (id, false)
             }
-            level.item += 1;
+            (None, None) => continue,
+        };
+        store.with_piece(&(si, id.clone()), range.clone(), |v| {
+            if spectrum {
+                fold(kind, s, &mut max, &mut min, v, |k| -v[k]);
+            } else {
+                fold(kind, s, &mut max, &mut min, v, |k| v[k]);
+            }
+        })?;
+    }
+    if c.kind == ComboType::Srss {
+        for (hi, lo) in max.iter_mut().zip(&mut min) {
+            *hi = hi.sqrt();
+            *lo = -*hi;
         }
     }
+    Ok((max, min))
 }
 
 /// One entry of the results' order: a load case or one-valued combination (solved as a case), or a
@@ -474,14 +414,88 @@ enum Next {
     Bounds(usize),
 }
 
+/// The station layouts of the combinations with a maximum and a minimum: each layout's stations, the
+/// layout of each such combination (by its place in the model), how many combinations each layout has,
+/// for each part the layouts it is wanted at, and how many times each layout's combinations take each
+/// part.
+struct Layouts {
+    stations: Vec<Points>,
+    layout_of: Vec<Option<usize>>,
+    left: Vec<usize>,
+    wanted: HashMap<Id, Vec<usize>>,
+    uses: HashMap<Key, usize>,
+}
+
+fn layouts(model: &Model, points: &HashMap<Id, Vec<(usize, f64)>>) -> Layouts {
+    let mut stations: Vec<Points> = Vec::new();
+    let mut layout_of = Vec::with_capacity(model.load_combinations.len());
+    let mut left: Vec<usize> = Vec::new();
+    let mut wanted: HashMap<Id, Vec<usize>> = HashMap::new();
+    let mut uses: HashMap<Key, usize> = HashMap::new();
+    for c in &model.load_combinations {
+        if is_single(model, c) {
+            layout_of.push(None);
+            continue;
+        }
+        let mut ids = Vec::new();
+        leaves(model, c, &mut ids);
+        // Its stations: both sides of any part's point loads.
+        let mut own = Points::new();
+        for (e, x) in ids.iter().filter_map(|id| points.get(*id)).flatten() {
+            own.entry(*e).or_default().push(*x);
+        }
+        for at in own.values_mut() {
+            at.sort_by(|a, b| a.total_cmp(b));
+            at.dedup();
+        }
+        let si = stations.iter().position(|p| *p == own).unwrap_or_else(|| {
+            stations.push(own);
+            left.push(0);
+            stations.len() - 1
+        });
+        left[si] += 1;
+        for id in &ids {
+            let at = wanted.entry((*id).clone()).or_default();
+            if !at.contains(&si) {
+                at.push(si);
+            }
+        }
+        let mut turns = Vec::new();
+        parts_in_turn(model, c, &mut turns);
+        for id in turns {
+            *uses.entry((si, id.clone())).or_default() += 1;
+        }
+        layout_of.push(Some(si));
+    }
+    Layouts {
+        stations,
+        layout_of,
+        left,
+        wanted,
+        uses,
+    }
+}
+
+/// The station layouts of the combinations with a maximum and a minimum, and the part vectors their
+/// store can hold (each part once per layout it is wanted at). `points`: as for [`Order::new`].
+pub(crate) fn stored_parts(
+    model: &Model,
+    points: &HashMap<Id, Vec<(usize, f64)>>,
+) -> (usize, usize) {
+    let l = layouts(model, points);
+    (l.stations.len(), l.uses.len())
+}
+
 /// Hands the results on in their order (load cases, spectrum cases, then combinations in model order, those with a
 /// maximum and a minimum as max then min) while the cases come from the solver one by one.
 ///
-/// A combination with a maximum and a minimum takes each of its parts as soon as that part is solved
-/// (see [`Running`]), whatever the order the combinations are listed in, so no part's results are kept
-/// for it. A part listed after such a combination is solved ahead for it ([`Order::plan`],
-/// [`Order::ahead`]) and again at its own turn, so its results do not wait either. Only response spectrum
-/// cases, which come before the load cases are solved, wait for their turn.
+/// A combination with a maximum and a minimum is worked out at its turn from a part store
+/// (`crate::parts`): each part's values go into the store when the part is solved and stay until the
+/// last combination that takes them has been worked out, in memory up to an allowance and beyond it in a
+/// temporary file. A combination is worked out a piece of the values at a time ([`work_out`]), so it
+/// needs little memory whatever its number of parts. A part listed after such a combination is solved
+/// ahead for it ([`Order::plan`], [`Order::ahead`]) and again at its own turn, so its results do not wait.
+/// Only response spectrum cases, which come before the load cases are solved, wait for their turn.
 pub struct Order<'a> {
     model: &'a Model,
     props: &'a [Props],
@@ -490,20 +504,32 @@ pub struct Order<'a> {
     waiting: HashMap<Id, CaseResults>,
     /// The station layouts of the combinations with a maximum and a minimum (most share one).
     stations: Vec<Points>,
-    /// Those combinations until they are handed on, by their place in the model.
-    running: Vec<Option<Running<'a>>>,
+    /// The layout of each such combination, by its place in the model.
+    layout_of: Vec<Option<usize>>,
+    /// Per layout: the frame of its combinations' results (made from the first part solved, the same
+    /// for every part), the number of values of a result, and the combinations still to hand on.
+    templates: Vec<Option<CaseResults>>,
+    values: Vec<usize>,
+    left: Vec<usize>,
     /// For each part not solved yet, the layouts its values are wanted at.
     wanted: HashMap<Id, Vec<usize>>,
-    held: Held,
+    /// How many times the combinations of a layout take each part.
+    uses: HashMap<Key, usize>,
+    store: Store,
+    /// The first result frame of each layout, as text (checked against every later one).
+    #[cfg(debug_assertions)]
+    frames: HashMap<usize, String>,
 }
 
 impl<'a> Order<'a> {
     /// `points`: for the load cases and one-valued combinations with point loads inside frames,
-    /// the frame (model order) and position of each.
+    /// the frame (model order) and position of each. `allowance`: bytes of parts' values kept in
+    /// memory; the rest goes to a temporary file.
     pub fn new(
         model: &'a Model,
         props: &'a [Props],
         points: &HashMap<Id, Vec<(usize, f64)>>,
+        allowance: u64,
     ) -> Self {
         let mut order: Vec<Next> = model
             .load_cases
@@ -512,62 +538,36 @@ impl<'a> Order<'a> {
             .chain(model.spectrum_cases.iter().map(|c| &c.id))
             .map(|id| Next::Solved(id.clone()))
             .collect();
-        let mut stations: Vec<Points> = Vec::new();
-        let mut running = Vec::with_capacity(model.load_combinations.len());
-        let mut wanted: HashMap<Id, Vec<usize>> = HashMap::new();
-        let mut held = Held::default();
         for (k, c) in model.load_combinations.iter().enumerate() {
-            if is_single(model, c) {
-                order.push(Next::Solved(c.id.clone()));
-                running.push(None);
-                continue;
-            }
-            order.push(Next::Bounds(k));
-            let mut ids = Vec::new();
-            leaves(model, c, &mut ids);
-            // Its stations: both sides of any part's point loads.
-            let mut own = Points::new();
-            for (e, x) in ids.iter().filter_map(|id| points.get(*id)).flatten() {
-                own.entry(*e).or_default().push(*x);
-            }
-            for at in own.values_mut() {
-                at.sort_by(|a, b| a.total_cmp(b));
-                at.dedup();
-            }
-            let si = stations.iter().position(|p| *p == own).unwrap_or_else(|| {
-                stations.push(own);
-                stations.len() - 1
+            order.push(if is_single(model, c) {
+                Next::Solved(c.id.clone())
+            } else {
+                Next::Bounds(k)
             });
-            for id in &ids {
-                let at = wanted.entry((*id).clone()).or_default();
-                if !at.contains(&si) {
-                    at.push(si);
-                }
-            }
-            let mut turns = Vec::new();
-            parts_in_turn(model, c, &mut turns);
-            for id in turns {
-                *held.uses.entry((si, id.clone())).or_default() += 1;
-            }
-            running.push(Some(Running {
-                stations: si,
-                first: ids[0],
-                template: None,
-                stack: Vec::new(),
-                n: 0,
-                done: None,
-            }));
         }
+        let Layouts {
+            stations,
+            layout_of,
+            left,
+            wanted,
+            uses,
+        } = layouts(model, points);
         Order {
             model,
             props,
             order,
             at: 0,
             waiting: HashMap::new(),
+            templates: vec![None; stations.len()],
+            values: vec![0; stations.len()],
             stations,
-            running,
+            layout_of,
+            left,
             wanted,
-            held,
+            uses,
+            store: Store::new(allowance),
+            #[cfg(debug_assertions)]
+            frames: HashMap::new(),
         }
     }
 
@@ -600,54 +600,104 @@ impl<'a> Order<'a> {
         plan
     }
 
-    /// Gives a solved case's values to the combinations with a maximum and a minimum it is part of
-    /// (once: a case solved ahead and again at its turn counts the first time).
-    fn take_part(&mut self, case: &CaseResults) {
+    /// Puts a solved case's values into the store for the combinations with a maximum and a minimum
+    /// it is part of (once: a case solved ahead and again at its turn counts the first time).
+    fn take_part(&mut self, case: &CaseResults) -> Result<(), Error> {
         let Some(layouts) = self.wanted.remove(&case.id) else {
-            return;
+            return Ok(());
         };
         for si in layouts {
             let frames = restationed(case, self.props, &self.stations[si]);
             let v = values_with(case, &frames);
-            // The frame of the results of the combinations that begin with this part.
-            let mut begun = self
-                .running
-                .iter_mut()
-                .flatten()
-                .filter(|r| r.stations == si && *r.first == case.id)
-                .peekable();
-            if begun.peek().is_some() {
+            self.values[si] = v.len();
+            if self.templates[si].is_none() {
                 let mut r = case.clone();
                 r.frames = frames;
-                let template = Rc::new(envelope_template(&r));
-                for run in begun {
-                    run.template = Some(template.clone());
+                self.templates[si] = Some(envelope_template(&r));
+            } else {
+                #[cfg(debug_assertions)]
+                {
+                    let mut r = case.clone();
+                    r.frames = frames;
+                    let text = frame_text(&envelope_template(&r));
+                    let first = self.frames.entry(si).or_insert_with(|| {
+                        frame_text(self.templates[si].as_ref().expect("a template"))
+                    });
+                    assert!(
+                        *first == text,
+                        "case {} has another result frame than its layout's first",
+                        case.id
+                    );
+                    FRAMES_COMPARED.with(|n| n.set(n.get() + 1));
                 }
             }
-            self.held.put(si, &case.id, v);
+            let key = (si, case.id.clone());
+            let uses = self.uses[&key];
+            self.store.put(key, v, uses)?;
         }
-        for (run, c) in self.running.iter_mut().zip(&self.model.load_combinations) {
-            if let Some(run) = run {
-                run.advance(self.model, c, &mut self.held);
-            }
-        }
+        Ok(())
     }
 
     /// Takes a case solved ahead of its turn (see [`Order::plan`]): only its values are used.
-    pub fn ahead(&mut self, case: &CaseResults) {
+    pub fn ahead(&mut self, case: &CaseResults) -> Result<(), Error> {
         let mut clock = crate::timing::Clock::new();
-        self.take_part(case);
+        self.take_part(case)?;
         clock.lap("combinations: ordering and bounds");
+        Ok(())
+    }
+
+    /// Works out combination `k` (with a maximum and a minimum) if all its parts are in: its maximum
+    /// and minimum as results.
+    fn bounds(&mut self, k: usize) -> Result<Option<[CaseResults; 2]>, Error> {
+        let c = &self.model.load_combinations[k];
+        let si = self.layout_of[k].expect("a combination with a maximum and a minimum");
+        let mut turns = Vec::new();
+        parts_in_turn(self.model, c, &mut turns);
+        let keys: Vec<Key> = turns.into_iter().map(|id| (si, id.clone())).collect();
+        if !keys.iter().all(|key| self.store.has(key)) {
+            return Ok(None);
+        }
+        let n = self.values[si];
+        let piece = crate::memory::fold_piece();
+        let (mut max, mut min) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        let mut start = 0;
+        while start < n {
+            let end = (start + piece).min(n);
+            let (hi, lo) = work_out(self.model, &mut self.store, si, c, start..end)?;
+            max.extend(hi);
+            min.extend(lo);
+            start = end;
+        }
+        for key in &keys {
+            self.store.used(key);
+        }
+        let template = self.templates[si]
+            .as_ref()
+            .expect("the first part's result");
+        let step = |v: Vec<f64>, step: Step| {
+            let mut r = with_values(template, &v);
+            r.id = c.id.clone();
+            r.combination = Some(c.kind);
+            r.spectrum = false;
+            r.step = Some(step);
+            r
+        };
+        let both = [step(max, Step::Max), step(min, Step::Min)];
+        self.left[si] -= 1;
+        if self.left[si] == 0 {
+            self.templates[si] = None;
+        }
+        Ok(Some(both))
     }
 
     /// Takes a solved case and hands on every result that is now next in order.
-    pub fn push<E>(
+    pub fn push(
         &mut self,
         case: CaseResults,
-        out: &mut dyn FnMut(CaseResults) -> Result<(), E>,
-    ) -> Result<(), E> {
+        out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut clock = crate::timing::Clock::new();
-        self.take_part(&case);
+        self.take_part(&case)?;
         self.waiting.insert(case.id.clone(), case);
         while let Some(next) = self.order.get(self.at) {
             match next {
@@ -659,26 +709,10 @@ impl<'a> Order<'a> {
                     }
                     None => break,
                 },
-                Next::Bounds(k) => {
-                    let run = &mut self.running[*k];
-                    if run.as_ref().is_none_or(|r| r.done.is_none()) {
+                &Next::Bounds(k) => {
+                    let Some([hi, lo]) = self.bounds(k)? else {
                         break;
-                    }
-                    let run = run.take().expect("a combination worked out");
-                    let (max, min) = run.done.expect("worked out");
-                    let template = run.template.expect("the first part's result");
-                    let c = &self.model.load_combinations[*k];
-                    let step = |v: Vec<f64>, step: Step| {
-                        let mut r = with_values(&template, &v);
-                        r.id = c.id.clone();
-                        r.combination = Some(c.kind);
-                        r.spectrum = false;
-                        r.step = Some(step);
-                        r
                     };
-                    let hi = step(max, Step::Max);
-                    let lo = step(min, Step::Min);
-                    drop(template);
                     clock.lap("combinations: ordering and bounds");
                     out(hi)?;
                     out(lo)?;
@@ -694,5 +728,106 @@ impl<'a> Order<'a> {
     /// Whether every result has been handed on.
     pub fn done(&self) -> bool {
         self.at == self.order.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The benchmark models with a combination with a maximum and a minimum.
+    #[cfg(debug_assertions)]
+    pub(crate) fn models_with_bounds() -> Vec<(String, Model)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/benchmarks");
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("benchmark folder") {
+            let path = entry.expect("entry").path().join("model.json");
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // Models with areas to mesh are left out (the solver alone cannot read them).
+            let Ok(model) = Model::from_json(&text) else {
+                continue;
+            };
+            if model
+                .load_combinations
+                .iter()
+                .any(|c| !is_single(&model, c))
+            {
+                out.push((path.display().to_string(), model));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Every case of a station layout has the same result frame (ids, positions, axes): the frame of
+    /// a combination's results can be made from any of them.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn every_case_of_a_layout_has_the_same_result_frame() {
+        let models = models_with_bounds();
+        assert!(models.len() >= 5, "benchmark models with combinations");
+        for (name, model) in models {
+            let before = FRAMES_COMPARED.with(|n| n.get());
+            crate::analyze(&model).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let compared = FRAMES_COMPARED.with(|n| n.get()) - before;
+            assert!(compared > 0, "{name}: no frames compared");
+            eprintln!("{name}: {compared} frames compared");
+        }
+    }
+
+    /// A beam whose releases act at its clear-length ends (end offsets) keeps what its hinges moved by in
+    /// each case, for its deflections; that is a value, not part of the frame. An envelope of a load
+    /// case, a one-valued combination of a combination and another load case: every part has the first
+    /// part's frame, and the envelope is the largest and smallest of its parts.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn hinges_inside_a_member_move_with_the_values_not_the_frame() {
+        let model = Model::from_json(
+            &serde_json::json!({
+                "materials": [{"id": "S", "E": 200e6, "nu": 0.3}],
+                "sections": [{"id": "R", "A": 0.01, "I22": 2e-4, "I33": 2e-4, "J": 1e-4}],
+                "nodes": [{"id": "1"}, {"id": "2", "x": 6.0}],
+                "frames": [{"id": "B", "type": "frame", "nodes": ["1", "2"], "material": "S",
+                            "section": "R", "end_offsets": {"i": 0.5, "j": 0.5},
+                            "releases": {"i": ["M2", "M3"], "j": ["M2", "M3"]}}],
+                "supports": [{"node": "1", "fix": "fixed"}, {"node": "2", "fix": "fixed"}],
+                "load_cases": [
+                    {"id": "A", "frame_loads": [{"type": "uniform", "frame": "B", "dir": "Z", "w": -10.0}]},
+                    {"id": "C", "frame_loads": [{"type": "uniform", "frame": "B", "dir": "Z", "w": 4.0}]}
+                ],
+                "load_combinations": [
+                    {"id": "AC", "type": "linear-add", "items": [{"case": "A", "scale": 1.0}, {"case": "C", "scale": 2.0}]},
+                    {"id": "F", "type": "linear-add", "items": [{"combo": "AC", "scale": 1.4}]},
+                    {"id": "ENV", "type": "envelope",
+                     "items": [{"case": "A", "scale": 1.0}, {"combo": "F", "scale": 1.0}, {"case": "C", "scale": 1.0}]}
+                ]
+            })
+            .to_string(),
+        )
+        .expect("model");
+        let before = FRAMES_COMPARED.with(|n| n.get());
+        let r = crate::analyze(&model).expect("analysis");
+        assert_eq!(FRAMES_COMPARED.with(|n| n.get()) - before, 2);
+        let mid = |id: &str, step: Option<Step>| {
+            let c = r
+                .cases
+                .iter()
+                .find(|c| c.id.0 == id && c.step == step)
+                .expect("a result");
+            let s = c.frames[0]
+                .stations
+                .iter()
+                .find(|s| (s.x - 3.0).abs() < 1e-9)
+                .expect("a station at midspan");
+            (s.M3, s.uz)
+        };
+        let parts = [mid("A", None), mid("F", None), mid("C", None)];
+        let (hi, lo) = (mid("ENV", Some(Step::Max)), mid("ENV", Some(Step::Min)));
+        assert_eq!(hi.0, parts.iter().map(|p| p.0).fold(f64::MIN, f64::max));
+        assert_eq!(lo.0, parts.iter().map(|p| p.0).fold(f64::MAX, f64::min));
+        assert_eq!(hi.1, parts.iter().map(|p| p.1).fold(f64::MIN, f64::max));
+        assert_eq!(lo.1, parts.iter().map(|p| p.1).fold(f64::MAX, f64::min));
     }
 }

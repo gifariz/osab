@@ -1,6 +1,6 @@
 # OSAB
 
-**OSAB** (Open Structural Analysis for Buildings) is a free, easy-to-use structural FEM app: model visually, analyze, see results. Frames first, then shells and more.
+**OSAB** (Open Structural Analysis for Buildings) is a free, easy-to-use structural FEM app.
 
 **Try it in your browser:** https://gifariz.com/osab/ (web demo; models up to 8,000 analysis
 joints; nothing is uploaded).
@@ -8,10 +8,15 @@ joints; nothing is uploaded).
 **Download:** [the latest release](https://github.com/gifariz/osab/releases/latest): the Windows desktop app
 (installer or portable) and the command-line tool for Windows and Linux.
 
-**What it does:** a desktop app (Windows, English or Indonesian) to draw frames, slabs and walls on a
-grid, assign sections, supports, springs, rigid links, releases, end offsets, diaphragms, property
-modifiers and loads, and run linear static and modal analysis: deformed shapes, force diagrams, shell
-force contours, mode shapes, reactions and tables. Floors and walls are meshed automatically.
+## Features
+- Interfaces: desktop app and web demo, each in English or Indonesian, and a command-line tool.
+- Elements & entities: frames, slabs and walls, rigid links, springs, grid/story, sections, supports,
+  releases, end offsets, diaphragms, property modifiers, and loads.
+- Loads: automatic seismic and wind loads (ASCE 7, KDS), and load combinations.
+- Meshes: automatic, manual or stored mesh for floors and walls. Tolerant of untidy drawings: nearby joints are
+  merged and small gaps tied.
+- Analyses: linear static, modal, response spectrum, P-Delta, cracked floor deflections.
+- Import and export: ETABS text model (.e2k) and SAFE text model (.f2k).
 
 ## Verification
 OSAB's results are checked against hand calculations and OpenSees on its benchmark models, and against a
@@ -20,11 +25,17 @@ and what OSAB does differently: [docs/VERIFICATION.md](docs/VERIFICATION.md). Wh
 comes from: [docs/SOURCES.md](docs/SOURCES.md).
 
 ## Use the app
-- **Installer:** `OSAB_0.1.0_x64-setup.exe`, or the portable `osab-gui.exe` (needs WebView2, which
-  Windows 10/11 normally have). Both are built by CI on `main` (GitHub Actions artifact *OSAB-windows*)
-  or locally with `npm run app:build` (see below). The EXE is not code-signed yet, so Windows may warn
-  the first time.
+- **Installer:** `OSAB_0.2.0_x64-setup.exe`, or the portable `OSAB-portable.exe` (needs WebView2,
+  which Windows 10/11 normally have). Both are built by CI on `main` (GitHub Actions artifact *OSAB-windows*,
+  where the portable app is `osab-gui.exe`) or locally with `npm run app:build` (see below). The EXE is not
+  code-signed yet, so Windows may warn the first time.
 - How to model a portal frame, a slab and a wall: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
+## Limits
+- The desktop app runs on Windows only; on macOS and Linux, use the web demo or the command-line tool.
+- No nonlinear static cases, staged construction, steady-state or time history yet.
+- No nonlinear links (hooks, gaps, compression-only springs): left out on import.
+- No design checks yet.
 
 ## For scripts and agents
 OSAB runs without a window, so scripts, servers and AI agents can use it: write a model as JSON, run the
@@ -41,7 +52,10 @@ command-line tool, read the results as JSON.
    ```
    It meshes the model, runs every load case, combination, modal and spectrum case, prints one line per case
    (largest displacement and the equilibrium check) and writes the results. `--only displacements,reactions,frames`
-   keeps only the parts you need (also `links`, `shells`, `stories`, `piers`); It uses every core (`--threads N` sets fewer).
+   keeps only the parts you need (also `links`, `shells`, `stories`, `piers`; the others are not worked out); it uses
+   every core (`--threads N` sets fewer). For large models, `-o model.results` writes a results folder instead: the
+   displacements, reactions and other primary results at the run, the rest worked out when asked and kept there
+   (`osab results model.results list`, `get --case DEAD --kind frames`, `make --kind shells`, `delete-derived`).
    A model that cannot run gives an error message naming the object and the reason, and a non-zero exit code.
 4. **Read the results:** one JSON object, `{"title", "units", "notes", "cases": [...]}`. Each case has its `id`, the
    joint `displacements` and `reactions` (`ux uy uz rx ry rz`, `fx fy fz mx my mz`), each frame's `stations`
@@ -97,4 +111,5 @@ Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). The libraries O
 licences are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (`python tools/third_party_licenses.py`).
 
 ## Disclaimer
-OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking its results and for the design decisions made with them.
+OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking its results
+and for the design decisions made with them.

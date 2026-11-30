@@ -27,6 +27,15 @@ const PIVOT_TOL: f64 = 1e-12;
 /// enough that round-off left on it moves nothing visibly.
 const MEND: f64 = 1e-8;
 
+/// The limit in place of `PIVOT_TOL` for the pivots that follow one that failed and was replaced, within
+/// `NEXT` equations of it in the same block of the factor (the other directions of that joint, or the
+/// joint numbered next to it). Where a direction has no stiffness the round-off left in the directions
+/// beside it is far larger than elsewhere (their own stiffness is small next to the terms that cancelled:
+/// a wall piece attached to nothing leaves 1e-10 of a rotation's diagonal, of either sign), so a pivot
+/// there that would be reported as ill-conditioned is that round-off, not a stiffness.
+const NEXT_TO_MENDED: f64 = 1e-8;
+const NEXT: usize = 5;
+
 /// An equation whose pivot failed and was replaced (see [`SymMatrix::factorize_mended`]): the
 /// structure has no stiffness in that direction. `ratio` is the pivot found over the original
 /// diagonal (zero or less when nothing was left of it).
@@ -95,8 +104,46 @@ impl Pattern {
     /// The pattern of a matrix over a graph whose vertex `v` carries `weight[v]` >= 1 equations and is
     /// coupled to its neighbours `adj[v]`; the equations are numbered in a fill-reducing order.
     pub fn new(adj: &[Vec<usize>], weight: &[usize]) -> Pattern {
-        let order = order::minimum_degree(adj, weight);
-        let sym = Symbolic::new(adj, weight, &order, RELAX);
+        Pattern::with_order(adj, weight, &order::minimum_degree(adj, weight))
+    }
+
+    /// [`Pattern::new`] with the equations in the given elimination order of the vertices (made into a
+    /// postorder of its elimination tree).
+    pub fn with_order(adj: &[Vec<usize>], weight: &[usize], order: &[usize]) -> Pattern {
+        let sym = Symbolic::new(adj, weight, order, RELAX);
+        Pattern::from_symbolic(adj, weight, &sym)
+    }
+
+    /// [`Pattern::new`] with the order the analysis is set to ([`order::method`]); nested dissection
+    /// needs the vertices' positions `xyz` (without them, minimum degree).
+    pub fn chosen(adj: &[Vec<usize>], weight: &[usize], xyz: Option<&[[f64; 3]]>) -> Pattern {
+        let method = if xyz.is_some() {
+            order::method()
+        } else {
+            order::Method::MinimumDegree
+        };
+        let nested = || {
+            let xyz = xyz.expect("positions");
+            Symbolic::new(
+                adj,
+                weight,
+                &order::nested_dissection(adj, weight, xyz),
+                RELAX,
+            )
+        };
+        let minimum = || Symbolic::new(adj, weight, &order::minimum_degree(adj, weight), RELAX);
+        let sym = match method {
+            order::Method::MinimumDegree => minimum(),
+            order::Method::NestedDissection => nested(),
+            order::Method::Smaller => {
+                let (a, b) = (minimum(), nested());
+                if b.cost(weight).1 < a.cost(weight).1 {
+                    b
+                } else {
+                    a
+                }
+            }
+        };
         Pattern::from_symbolic(adj, weight, &sym)
     }
 
@@ -237,6 +284,11 @@ impl Pattern {
     }
 
     /// Entries stored in the factor (zeros added by merging supernodes included).
+    /// Entries of the matrix's lower triangle (each a value and a row number).
+    pub fn entries(&self) -> usize {
+        self.row.len()
+    }
+
     pub fn factor_entries(&self) -> usize {
         *self.offset.last().unwrap_or(&0)
     }
@@ -299,6 +351,21 @@ impl Pattern {
     }
 
     /// Number of supernodes and the order of the largest frontal matrix.
+    /// Multiplications and additions of the factorization, about (each column's update of the columns
+    /// after it).
+    pub fn operations(&self) -> f64 {
+        let mut ops = 0.0;
+        for s in 0..self.below.len() {
+            let k = self.first[s + 1] - self.first[s];
+            let m = self.below[s].len();
+            for t in 0..k {
+                let c = (k - 1 - t + m) as f64;
+                ops += c * c;
+            }
+        }
+        ops
+    }
+
     pub fn supernodes(&self) -> (usize, usize) {
         let big = (0..self.below.len())
             .map(|s| self.first[s + 1] - self.first[s] + self.below[s].len())
@@ -368,7 +435,7 @@ impl SymMatrix {
     /// Factorizes K = L D Lᵀ for a K that should be positive definite. On failure returns the equation
     /// whose pivot vanished (or turned negative): the structure is unstable there.
     pub fn factorize(&self) -> Result<(Factor, Conditioning), usize> {
-        self.factorize_on(parallel::threads())
+        self.factorize_on(parallel::factor_threads())
     }
 
     fn factorize_on(&self, threads: usize) -> Result<(Factor, Conditioning), usize> {
@@ -394,8 +461,14 @@ impl SymMatrix {
     /// those equations in elimination order; the conditioning leaves them out.
     pub fn factorize_mended(&self) -> (Factor, Conditioning, Vec<Mended>) {
         let diag0 = self.diagonal();
-        let (l, pivots) = numeric(self, Check::Definite, true, &diag0, parallel::threads())
-            .expect("no pivot fails when they are mended");
+        let (l, pivots) = numeric(
+            self,
+            Check::Definite,
+            true,
+            &diag0,
+            parallel::factor_threads(),
+        )
+        .expect("no pivot fails when they are mended");
         let (worst_ratio, worst_equation) = pivots.worst.unwrap_or((1.0, 0));
         (
             Factor {
@@ -427,7 +500,13 @@ impl SymMatrix {
 
     fn factorize_indefinite_on(&self, mend: bool) -> Result<(Indefinite, Vec<Mended>), usize> {
         let diag0 = self.diagonal();
-        let (l, pivots) = numeric(self, Check::Indefinite, mend, &diag0, parallel::threads())?;
+        let (l, pivots) = numeric(
+            self,
+            Check::Indefinite,
+            mend,
+            &diag0,
+            parallel::factor_threads(),
+        )?;
         let (worst_ratio, worst_equation) = pivots.worst.unwrap_or((1.0, 0));
         Ok((
             (
@@ -451,9 +530,20 @@ impl SymMatrix {
     /// (K - σM for the Sturm check): the number of eigenvalues below σ. Fails (with the equation) on a
     /// pivot that is nearly zero, i.e. σ at an eigenvalue.
     pub fn negative_pivots(&self) -> Result<usize, usize> {
+        self.inertia().map(|(n, _)| n)
+    }
+
+    /// [`SymMatrix::negative_pivots`] with the equation of the first negative pivot (elimination order).
+    pub fn inertia(&self) -> Result<(usize, Option<usize>), usize> {
         let diag0 = self.diagonal();
-        let (_, pivots) = numeric(self, Check::Inertia, false, &diag0, parallel::threads())?;
-        Ok(pivots.negative)
+        let (_, pivots) = numeric(
+            self,
+            Check::Inertia,
+            false,
+            &diag0,
+            parallel::factor_threads(),
+        )?;
+        Ok((pivots.negative, pivots.first_negative))
     }
 }
 
@@ -486,13 +576,21 @@ struct Pivots {
 impl Pivots {
     /// Takes pivot `d` of equation `eq` (diagonal `k_jj` before factorizing): the pivot to go on
     /// with, or none when it fails. With `mend`, a pivot that fails is replaced (the caller then cuts
-    /// the equation from the ones after it).
-    fn take(&mut self, check: Check, mend: bool, eq: usize, d: f64, k_jj: f64) -> Option<f64> {
+    /// the equation from the ones after it). `near`: a pivot shortly before it in its block was
+    /// replaced (see `NEXT_TO_MENDED`).
+    fn take(
+        &mut self,
+        check: Check,
+        mend: bool,
+        near: bool,
+        eq: usize,
+        d: f64,
+        k_jj: f64,
+    ) -> Option<f64> {
+        let limit = if near { NEXT_TO_MENDED } else { PIVOT_TOL };
         let failed = match check {
-            Check::Definite => !(d > PIVOT_TOL * k_jj.abs()) || !d.is_finite(),
-            Check::Inertia | Check::Indefinite => {
-                d.abs() <= PIVOT_TOL * k_jj.abs() || !d.is_finite()
-            }
+            Check::Definite => !(d > limit * k_jj.abs()) || !d.is_finite(),
+            Check::Inertia | Check::Indefinite => d.abs() <= limit * k_jj.abs() || !d.is_finite(),
         };
         if failed {
             if !mend {
@@ -515,6 +613,7 @@ impl Pivots {
             Check::Inertia => {
                 if d < 0.0 {
                     self.negative += 1;
+                    self.first_negative.get_or_insert(eq);
                 }
             }
             Check::Indefinite => {
@@ -882,6 +981,14 @@ impl Factor {
         }
     }
 
+    /// The number of negative pivots of D (held equations count as positive): the number of negative
+    /// eigenvalues of the matrix factorized.
+    pub fn negative_pivots(&self) -> usize {
+        (0..self.pattern.n)
+            .filter(|&eq| self.l[self.pivot_at(eq)] < 0.0)
+            .count()
+    }
+
     /// Where the pivot of an equation is stored.
     fn pivot_at(&self, eq: usize) -> usize {
         let p = &*self.pattern;
@@ -1065,8 +1172,16 @@ fn front(
             }
         }
     }
+    // The last pivot of this block that was replaced (the blocks are the same whatever the threads).
+    let mut replaced: Option<usize> = None;
     dense::ldl_partial(front, nf, k, &mut ws.work, threads, &mut |t, d| {
-        pivots.take(check, mend, f0 + t, d, diag0[f0 + t])
+        let near = replaced.is_some_and(|r| t - r <= NEXT);
+        let before = pivots.mended.len();
+        let pivot = pivots.take(check, mend, near, f0 + t, d, diag0[f0 + t]);
+        if pivots.mended.len() > before {
+            replaced = Some(t);
+        }
+        pivot
     })
     .map_err(|t| f0 + t)?;
     // An empty `block`: the factor is not kept (the pivots are counted only).

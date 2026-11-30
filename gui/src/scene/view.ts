@@ -1,7 +1,7 @@
 // Which objects a view shows, and the snap points it offers.
 
 import { t } from "../i18n";
-import { gridPoints } from "../model/grid";
+import { gridPoints, planLevels } from "../model/grid";
 import { gridOf } from "../model/ops";
 import type { Model, Vec3 } from "../model/types";
 import type { ViewSpec } from "../state/store";
@@ -57,7 +57,7 @@ export function viewName(m: Model, view: ViewSpec): string {
     case "3d":
       return t("view.3d");
     case "plan": {
-      const s = near(g.stories, (s) => s.z);
+      const s = near(planLevels(g), (s) => s.z);
       return t("view.plan", { at: s ? s.label : `Z = ${U.fmt(view.at, "distance")}` });
     }
     case "elev-xz": {

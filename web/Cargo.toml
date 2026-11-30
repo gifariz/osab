@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 osab-solver = { path = "../solver" }
 osab-mesh = { path = "../mesh" }
+osab-convert = { path = "../convert" }
 
 [dev-dependencies]
 serde_json.workspace = true

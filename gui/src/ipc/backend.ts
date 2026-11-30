@@ -3,17 +3,19 @@
 // `npm run dev:web` for development and the click tests) the same solver runs as WebAssembly in a
 // background thread (solver.worker.ts).
 
+import { fileUnits } from "../model/fileUnits";
 import { t } from "../i18n";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 
 import { normalizeModel } from "../model/ops";
-import type { CaseResult, Material, MeshInfo, Model, ModeShape, Results, SolverError, SpectrumFunction } from "../model/types";
+import type { CaseResult, Material, MeshInfo, Model, ModeShape, ResultKind, Results, SolverError, SpectrumFunction } from "../model/types";
 import type { ShapeSpec } from "../model/sectionShapes";
 import { BrowserSolver } from "./browserSolver";
-import { decodeCase, decodeShape, fromSummary, type ResultsSummary } from "./resultCases";
+import { decodeKind, decodeShape, fromSummary, type ResultsSummary } from "./resultCases";
 import type { SolverCommand } from "./wasm";
+import type { StiffZone } from "../scene/buildModelScene";
 
 /**
  * The browser's size limit: analysis joints (object joints + mesh joints) per run; about 12 s for a meshed
@@ -34,6 +36,17 @@ export interface Oriented {
 }
 
 /** The analysis mesh only (View > Show Analysis Mesh before a run), with the mesh step's notes. */
+/** The memory an analysis needs before the run, in GB (`free` unknown in a browser). */
+export interface MemoryEstimate {
+  equations: number;
+  needed: number;
+  factor: number;
+  free: number | null;
+  fits: boolean;
+  /** How the run would save memory (the solver's words), if it must. */
+  note?: string;
+}
+
 export interface MeshView {
   notes: string[];
   mesh: MeshInfo;
@@ -45,6 +58,35 @@ export interface OpenedFile {
   model: Model;
   /** Results saved with the model (desktop: `<name>.results.json`, when they belong to it). */
   results?: Results;
+}
+
+/** The converter's report (`convert/src/report.rs`): what was read or written, and what was not. */
+export interface ConvertReport {
+  source: { format: string; program: string; version: string; units: string[] };
+  unknown?: { line: number; what: string; section: string; keyword: string; key: string; value: string; effect: string; count: number }[];
+  not_converted?: { rule: string; what: string; effect: string; count: number; objects?: string[]; cases?: string[]; combos?: string[] }[];
+  ignored?: { rule: string; reason: string; count: number }[];
+  converted?: Record<string, number>;
+  checks?: { name: string; source: number; osab: number; verdict: string }[];
+  not_written?: { what: string; reason: string; count: number; words?: string }[];
+  relabelled?: string[];
+  notes?: string[];
+}
+
+/** A text model read by the converter (File > Import): the model, its report and the file's name. */
+export interface ImportedFile {
+  name: string;
+  model: Model;
+  report: ConvertReport;
+}
+
+/** The text formats the converter writes. */
+export type TextFormat = "etabs" | "safe";
+
+/** A model written as a text model, with the converter's report. */
+export interface ExportedText {
+  text: string;
+  report: ConvertReport;
 }
 
 /** A section shape's numbers (solver: `osab_mesh::section::SectionProps`) and its outline to draw. */
@@ -66,10 +108,11 @@ export interface ShapeProps {
   fill_outline?: [number, number][][];
 }
 
-/** A spectrum function's points (period, value) and, for ASCE 7-16, Fa, Fv, SDS and SD1. */
+/** A spectrum function's points (period, value) and, for ASCE 7-16 and KDS 41 17 00, Fa, Fv, SDS and SD1. */
 export interface SpectrumPoints {
   points: [number, number][];
   asce7_16?: { fa: number; fv: number; sds: number; sd1: number };
+  kds41_17_00?: { fa: number; fv: number; sds: number; sd1: number };
 }
 
 export interface Backend {
@@ -77,13 +120,27 @@ export interface Backend {
   /** Runs the analysis: the results come with every case pending (`ipc/resultCases.ts`). */
   /** `force`: run even when the analysis is estimated not to fit in memory (desktop only). */
   analyze(model: Model, force?: boolean): Promise<Results>;
-  /** The values of a case of the last run (or of the results opened with the model), by its index. */
-  resultCase(index: number): Promise<CaseResult>;
+  /** A kind of the values of a case of the last run (or of the results opened with the model), by its index. */
+  resultKind(index: number, kind: ResultKind): Promise<Partial<CaseResult>>;
+  /**
+   * Gets a kind of many cases ready (tables over all cases), reporting progress (`done` of `total`); resolves with
+   * the indices that are ready, to read with `resultKind`. `stopResults` stops it, keeping what is done.
+   */
+  makeResults(indices: number[], kind: ResultKind, progress?: (done: number, total: number) => void): Promise<number[]>;
+  stopResults(): Promise<void>;
+  /** Keep the kinds worked out after the run with the results (on), or in memory only. */
+  resultsSettings(storeDerived: boolean): Promise<void>;
+  /** Deletes the kinds worked out after the run (primary results kept). */
+  deleteDerived(): Promise<void>;
   /** The shape of a mode of the last run's modal case, by its index in the modes. */
   modeShape(index: number): Promise<ModeShape>;
   /** Deletes the results of the cases at `indices` (and with `modal` the modal results); the rest close up. */
   deleteResults(indices: number[], modal: boolean): Promise<void>;
   mesh(model: Model): Promise<MeshView>;
+  /** The memory an analysis of the model needs (GB), before a run. */
+  estimate(model: Model): Promise<MemoryEstimate>;
+  /** The automatic stiff zones the analysis adds (empty when no section asks for them). */
+  stiffZones(model: Model): Promise<StiffZone[]>;
   orient(model: Model): Promise<Oriented>;
   /** A spectrum function's points as an analysis uses them (and ASCE 7-16's coefficients); an error says what is wrong. */
   spectrum(f: SpectrumFunction): Promise<SpectrumPoints>;
@@ -97,6 +154,10 @@ export interface Backend {
   stop(): void;
   /** Opens a model: the file at `path`, or one picked in a dialog. */
   openModel(path?: string): Promise<OpenedFile | null>;
+  /** Reads a text model picked in a dialog (File > Import); null when cancelled. */
+  importModel(): Promise<ImportedFile | null>;
+  /** Writes the model as a text model (File > Export); `stories` for the slab format (none: all). */
+  exportModel(model: Model, format: TextFormat, stories: string[]): Promise<ExportedText>;
   /** The model file the app was started with (a double-clicked `.osab` file), if any. */
   startupFile(): Promise<string | null>;
   /**
@@ -106,7 +167,8 @@ export interface Backend {
   saveModel(model: Model, path: string | null, suggestedName: string, withResults?: boolean): Promise<{ path: string | null; name: string } | null>;
   /**
    * Saves bytes the window made (a table export) as a file: the desktop app asks where (`filter`: the file
-   * type), the browser downloads it. Returns the name saved, or null when cancelled.
+   * type), the browser downloads it. Returns where it was saved (the desktop app: the whole path, folder and name;
+   * the browser: the name, in its downloads), or null when cancelled.
    */
   saveFile(suggestedName: string, data: Uint8Array, filter: { name: string; extensions: string[] }): Promise<string | null>;
   confirm(message: string, title: string): Promise<boolean>;
@@ -135,6 +197,9 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 // Models are saved as `.osab` (JSON inside); `.json` files still open.
 const openFilters = () => [{ name: t("msg.fileFilter"), extensions: ["osab", "json"] }];
 const saveFilters = () => [{ name: t("msg.fileFilter"), extensions: ["osab"] }];
+/** The text models File > Import reads and File > Export writes. */
+export const textFilter = (format: TextFormat) => (format === "etabs" ? { name: t("file.e2k"), extensions: ["e2k"] } : { name: t("file.f2k"), extensions: ["f2k"] });
+const importFilters = () => [textFilter("etabs"), textFilter("safe")];
 /** The name a model is saved under: `.osab`, also for a model opened from a `.json` file. */
 export const osabName = (name: string) => (/\.(json|osab)$/i.test(name) ? name.replace(/\.json$/i, ".osab") : `${name}.osab`);
 
@@ -161,12 +226,40 @@ class DesktopBackend implements Backend {
     }
   }
 
-  async resultCase(index: number): Promise<CaseResult> {
+  async resultKind(index: number, kind: ResultKind): Promise<Partial<CaseResult>> {
     try {
-      const bytes = await invoke<ArrayBuffer>("result_case", { index });
+      const bytes = await invoke<ArrayBuffer>("result_kind", { index, kind });
       const s = this.summary;
       if (!s?.cases[index]) throw new BackendError({ kind: "no_results", message: "no results for this case" });
-      return decodeCase(bytes, s.cases[index], s.geometry);
+      return decodeKind(bytes, kind, s.geometry);
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async makeResults(indices: number[], kind: ResultKind, progress?: (done: number, total: number) => void): Promise<number[]> {
+    const { listen } = await import("@tauri-apps/api/event");
+    const off = progress ? await listen<{ kind: string; done: number; total: number }>("results-progress", (e) => e.payload.kind === kind && progress(e.payload.done, e.payload.total)) : null;
+    try {
+      return await invoke<number[]>("make_results", { indices, kind });
+    } catch (e) {
+      throw toError(e);
+    } finally {
+      off?.();
+    }
+  }
+
+  async stopResults() {
+    await invoke("stop_results").catch(() => undefined);
+  }
+
+  async resultsSettings(storeDerived: boolean) {
+    await invoke("results_settings", { storeDerived }).catch(() => undefined);
+  }
+
+  async deleteDerived() {
+    try {
+      await invoke("delete_derived");
     } catch (e) {
       throw toError(e);
     }
@@ -194,6 +287,22 @@ class DesktopBackend implements Backend {
   async mesh(model: Model): Promise<MeshView> {
     try {
       return await invoke<MeshView>("mesh_model", { model });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async estimate(model: Model): Promise<MemoryEstimate> {
+    try {
+      return await invoke<MemoryEstimate>("estimate_memory", { model });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async stiffZones(model: Model): Promise<StiffZone[]> {
+    try {
+      return await invoke<StiffZone[]>("stiff_zones", { model });
     } catch (e) {
       throw toError(e);
     }
@@ -238,7 +347,28 @@ class DesktopBackend implements Backend {
     try {
       const raw = await invoke<unknown>("open_model", { path });
       const saved = await invoke<ResultsSummary | null>("open_results", { path });
-      return { path, name: baseName(path), model: normalizeModel(raw), ...(saved ? { results: this.keep(saved) } : {}) };
+      // Results saved with a file in other units are in those units: not shown (run again).
+      const converted = fileUnits(raw).force !== "kN" || fileUnits(raw).length !== "m";
+      return { path, name: baseName(path), model: normalizeModel(raw), ...(saved && !converted ? { results: this.keep(saved) } : {}) };
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async importModel(): Promise<ImportedFile | null> {
+    const path = await open({ multiple: false, directory: false, filters: importFilters() });
+    if (typeof path !== "string") return null;
+    try {
+      const r = await invoke<{ model: unknown; report: ConvertReport }>("import_text_model", { path });
+      return { name: baseName(path), model: normalizeModel(r.model), report: r.report };
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async exportModel(model: Model, format: TextFormat, stories: string[]): Promise<ExportedText> {
+    try {
+      return await invoke<ExportedText>("export_text_model", { request: { model, format, stories } });
     } catch (e) {
       throw toError(e);
     }
@@ -263,7 +393,8 @@ class DesktopBackend implements Backend {
     } catch (e) {
       throw toError(e);
     }
-    return baseName(target);
+    // The whole path: "Written to ..." says which folder too.
+    return target;
   }
 
   confirm(message: string, title: string) {
@@ -307,7 +438,7 @@ class BrowserBackend implements Backend {
   readonly canStop = true;
   private solver = new BrowserSolver(() => new Worker(new URL("./solver.worker.ts", import.meta.url), { type: "module" }));
 
-  private async call<T>(command: SolverCommand | "case" | "mode" | "delete", model: unknown): Promise<T> {
+  private async call<T>(command: SolverCommand | "kind" | "mode" | "delete", model: unknown): Promise<T> {
     const reply = await this.solver.call<T>(command, model, BROWSER_MAX_JOINTS);
     if (reply.error) throw new BackendError(browserError(reply.error));
     return reply.ok as T;
@@ -321,9 +452,21 @@ class BrowserBackend implements Backend {
     return fromSummary(await this.call<ResultsSummary>("analyze", model));
   }
 
-  resultCase(index: number) {
-    return this.call<CaseResult>("case", index);
+  resultKind(index: number, kind: ResultKind) {
+    return this.call<Partial<CaseResult>>("kind", { index, kind });
   }
+
+  // The browser keeps whole cases in its solver thread: every kind is ready at once.
+  async makeResults(indices: number[], _kind: ResultKind, progress?: (done: number, total: number) => void) {
+    progress?.(indices.length, indices.length);
+    return indices;
+  }
+
+  async stopResults() {}
+
+  async resultsSettings() {}
+
+  async deleteDerived() {}
 
   modeShape(index: number) {
     return this.call<ModeShape>("mode", index);
@@ -335,6 +478,14 @@ class BrowserBackend implements Backend {
 
   mesh(model: Model) {
     return this.call<MeshView>("mesh", model);
+  }
+
+  estimate(model: Model) {
+    return this.call<MemoryEstimate>("estimate", model);
+  }
+
+  stiffZones(model: Model) {
+    return this.call<StiffZone[]>("stiff_zones", model);
   }
 
   async orient(model: Model) {
@@ -376,6 +527,34 @@ class BrowserBackend implements Backend {
     });
   }
 
+  importModel(): Promise<ImportedFile | null> {
+    return new Promise((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".e2k,.f2k";
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return resolve(null);
+        if (file.size > BROWSER_MAX_FILE_MB * 1e6) {
+          const mb = (file.size / 1e6).toFixed(1);
+          return reject(new BackendError({ kind: "io", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
+        }
+        try {
+          // The bytes as they are: the converter works out the file's encoding.
+          const r = await this.call<{ model: unknown; report: ConvertReport }>("import", new Uint8Array(await file.arrayBuffer()));
+          resolve({ name: file.name, model: normalizeModel(r.model), report: r.report });
+        } catch (e) {
+          reject(toError(e));
+        }
+      };
+      input.click();
+    });
+  }
+
+  exportModel(model: Model, format: TextFormat, stories: string[]) {
+    return this.call<ExportedText>("export", { model, format, stories });
+  }
+
   async saveModel(model: Model, _path: string | null, suggestedName: string) {
     const blob = new Blob([JSON.stringify(model, null, 2) + "\n"], { type: "application/json" });
     const a = document.createElement("a");
@@ -401,7 +580,10 @@ class BrowserBackend implements Backend {
   }
 
   setTitle(title: string) {
-    document.title = title;
+    // The page keeps its own title (index.html): the demo opens an example on load, and search engines
+    // would list the page under that model's file name. The window title is kept as data on the page
+    // instead (the end-to-end tests read it there).
+    document.documentElement.dataset.title = title;
   }
 
   setTheme() {

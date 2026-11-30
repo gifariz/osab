@@ -1,5 +1,6 @@
 // Renaming objects: new names for joints, frames, links and areas, carried into everything that refers
-// to them (members' and areas' joints, supports, springs, joint masses and loads). Used to give the
+// to them (members' and areas' joints, supports, springs, joint masses, loads and the wind pressure
+// coefficients by area). Used to give the
 // bundled example models the names of objects drawn in the app (1, M, K, A and a number).
 
 import { AREA_NAME, FRAME_NAME, LINK_NAME } from "./ops";
@@ -42,6 +43,7 @@ export function renameObjects(m: Model, r: Renames): Model {
       node_loads: p.node_loads.map((l) => ({ ...l, node: node(l.node) })),
       frame_loads: p.frame_loads.map((l) => ({ ...l, frame: frame(l.frame) })),
       area_loads: p.area_loads.map((l) => ({ ...l, area: area(l.area) })),
+      ...(p.wind?.area_cp ? { wind: { ...p.wind, area_cp: p.wind.area_cp.map((c) => ({ ...c, area: area(c.area) })) } } : {}),
     })),
   };
   if (m.masses) out.masses = m.masses.map((x) => ({ ...x, node: node(x.node) }));

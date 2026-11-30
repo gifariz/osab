@@ -1,5 +1,199 @@
 # Release notes
 
+## 0.2.0
+
+*Released 2026-11-30.*
+
+The second release. Models now come in and go out as text model files, the codes' seismic and wind loads are
+worked out for you, floors can be analysed cracked, and large models run in less time and memory. Model files
+from 0.1.0 open as they are; saved results need a new run (see *Upgrading from 0.1.0*).
+
+### Downloads
+The same kinds of files as 0.1.0: the Windows installer (`OSAB_0.2.0_x64-setup.exe`) and portable app (now
+simply `OSAB-portable.exe`), the command-line tool for Linux and Windows, and the web demo at
+https://www.gifariz.com/osab/.
+
+### Importing and exporting models
+- **File > Import…** reads an ETABS text model (.e2k) or a SAFE text model (.f2k). A report opens first: what was
+  left out (*Unknown*, *Not converted*) on top, then the checks and notes; **Open model** opens it as a new `.osab`
+  file (the text file is not changed). **Save report…** keeps the report.
+- **File > Export…** writes the model in either format; a SAFE text model (.f2k) takes the stories you choose,
+  each as a floor with the columns and walls below and above it. The report lists what the file could not hold (*Not
+  written*).
+- Read and written: stories and grids, materials (orthotropic too), frame sections (nonprismatic too), floors,
+  walls, decks, openings, springs, links, diaphragms, groups, pier and spandrel labels, mesh options, loads and
+  load patterns (the automatic seismic and wind codes OSAB has, below), load cases (static, modal,
+  response spectrum, P-Delta, cracked floor cases) and combinations.
+- A text model with several towers is read as one model, its towers' stories merged by level (the report says so).
+- Command line: `osab import model.e2k -o model.osab [--report r.json] [--strict]` and
+  `osab export model.osab --to e2k|f2k [--stories S1,S2]`. `--crack-setup` on import sets a model up for
+  cracked floor deflections (each change listed in the report).
+- Checked by analysing the exported files in the programs that read them: on the benchmarks that export with
+  nothing left out their results equal OSAB's, except three written as a SAFE text model (.f2k), whose walls and
+  membrane floor loads are meshed and passed on that program's own way (their base reactions equal).
+
+### Loads
+- **Automatic seismic loads** (equivalent lateral force) on Seismic patterns: ASCE 7-16, ASCE 7-22 (Method 1 from a
+  spectrum, or Method 2) and KDS 41 17 00. The period approximate, from the modal case or given; eccentricity by a
+  ratio, or by a distance per story and diaphragm (*Eccentricity overwrites*); several directions (X, X+e, X-e ...)
+  in one pattern, one step each. The run's notes give T, Cs, W and V.
+- **Automatic wind loads** on Wind patterns: ASCE 7-16 and ASCE 7-22 (on the diaphragms or on areas with pressure
+  coefficients; one of the four load cases or all twelve) and KDS 41 12 00 (rigid and flexible buildings, the
+  general and the simplified procedure, high-rise across-wind and torsional loads, open structures from their frame
+  members, and the wind response for serviceability: displacements and accelerations per story, in **Display >
+  Tables > Wind Response**). Where the reference results OSAB is checked against differ from the KDS code's text,
+  the user guide lists the differences and which one OSAB follows.
+- **What a run applied:** **Display > Tables > Automatic Lateral Loads** and **Display > Automatic Lateral Loads**
+  give each case's story forces from the code patterns, per pattern, story and diaphragm.
+- **User seismic loads** (story forces you give) besides user wind loads; both can hold several load sets, one step
+  each. On semi-rigid floors a further choice: spread by mass, the moment about the centre of mass as joint moments.
+- **Code spectrum functions** ASCE 7-22 and KDS 41 17 00, besides ASCE 7-16 and your own tables.
+- **Multi-step load cases:** a pattern with several directions or load sets gives one result per step (*WX (step
+  1)*, *WX (step 2)*), and combinations take the steps: Linear Add step by step, Envelope over every step, SRSS of
+  each item's largest value over its steps. A joint load can be given to one step only.
+- **Shell load sets:** a floor use (OFFICE: SDL 1.5, LL 2.4 kN/m²) named once in **Define > Shell Load Sets** and
+  given to floors with **Assign > Shell Load Set**.
+- **Notional load patterns** (a ratio of another pattern's vertical loads, along X or Y), from text models and model
+  files.
+
+### Modelling
+- **Partly fixed links:** linear links with each direction fixed, a spring or free, and shear distances (**Define >
+  Link Properties**), e.g. an expansion joint. Their forces are reported, in the fixed directions too.
+- **Nonprismatic frame sections** (tapered, haunched) from segments of other sections, in **Define > Frame
+  Sections**; drawn tapered in the extruded view.
+- **Orthotropic materials** (timber, corrugated plates) in the model file; floors and walls take the moduli in their
+  local axes, frames e1 and g12.
+- **Joint diaphragms:** a joint takes its floors' diaphragm (also a joint lying on or inside such a floor), is kept
+  out of it (*Disconnect*, e.g. where a ramp meets the floor) or names one.
+- **Automatic stiff zones** over column tops and wall tops in floors (a checkbox on the frame or wall section).
+- **Frame output stations** (**Assign > Frame Output Stations**).
+- A frame of a model file released at both ends into a mechanism (e.g. torsion free at both ends) is accepted and
+  carries nothing in that component.
+- Composite sections can give their own weight per length.
+- **Vertical loads only, every level** (Analyze > Analysis Options): a building's floors under gravity with nothing
+  swaying, for floor deflections.
+- Warped floors and walls with more than 4 corners are meshed (they were refused).
+- **General floor mesh:** on irregular regions no element edge is longer than 1.1 times the set size (a mesh
+  warning names any area where one is left), so such floors get more elements.
+
+### Cracked floor deflections (new)
+- A load case can be **cracked**: floors and concrete beams take a reduced bending stiffness where the moment
+  cracks them (effective moment of inertia from the bars, the cracking moment and the in-plane force), and the case
+  is analysed again until the deflections settle (over the whole model, story by story, by element, or strictly).
+- Bars: the minimum, the bars you give, or bars OSAB designs from chosen combinations (floors by Wood-Armer and
+  ACI 318-14 flexure; beams with the pattern live load). Options: rigid vertical elements (columns and walls not
+  shortening), a torsion factor for concrete beams (**Options > Beam Torsion**), floors left out of cracking
+  (**Assign > Floor Cracking**).
+- **Analyze > Cracking Settings**; results: the cracked factors and the designed bars as contours, and **Display >
+  Tables > Designed Beam Bars**. Several cracked cases run side by side as far as the memory allows.
+- Checked against reference results on probe floors (the same number of analyses, factors and deflections within
+  1e-6) and on probe beams and their designed bars (within about 1e-3).
+
+### Analysis and results
+- **Results on request:** a run works out the main results (displacements, reactions, equilibrium) and keeps a
+  results folder; frame, shell, story and pier results are worked out the first time a view or table shows them,
+  then kept (**Options > Preferences**; **Analyze > Delete Results Worked Out After the Run** frees the space).
+  Command line: `osab solve model.osab -o model.results`, then `osab results model.results list | get | make`.
+- **Diaphragm Center of Mass Displacements** per story and case (and per mode), and **Diaphragm Accelerations** of
+  response spectrum cases.
+- **Shell stresses** at the top and bottom faces (S11, S22, S12, principal and von Mises) and transverse shear
+  stresses.
+- **Modal case:** a P-Delta load above a buckling load no longer stops it: parts that buckle without mass are named
+  in a warning, buckling shapes with mass are modes with negative periods, and a spectrum case using them warns
+  with their share of the mass. A block of vectors too narrow for many close modes starts again with more.
+- **P-Delta** that does not converge no longer stops the run: the best iterate within 10 % is used with a warning,
+  else the case runs without P-Delta. Infinite or NaN results always fail the equilibrium check.
+- **Unstable joints** are named in a warning, highlighted in the view and listed in **Display > Tables > Unstable
+  Joints**; **Analyze > Analysis Options** can stop the run instead.
+- **The equilibrium check** judges forces and moments against the size of the loads and reactions, about the
+  joints that carry them: torsion-only cases far from the origin are no longer marked.
+- A results folder carries check sums: a damaged file is named in an error, never read as results.
+
+### Large models
+- **The run plans itself around the free memory:** when the fastest way does not fit, it keeps the values for
+  combinations with a maximum and a minimum in a temporary file, then solves fewer load cases at a time, then
+  factorizes on fewer threads; the results are the same and a message says what was changed. `osab mesh model.osab
+  --estimate` gives the estimate and the plan without running, and Check Model shows the memory a run needs.
+  Measured: a model of 580,000 equations with 106 combinations, which 0.1.0 stopped at 25.7 GB needed, runs in about
+  12 GB.
+- **A second equation order** (nested dissection), kept when it means less work: on two large buildings the
+  factorization's work fell to 29 and 40 % (on one its time to a third) and the factorized stiffness was 24 and 43 %
+  smaller. The choice depends on the model alone, so results are the same on every computer.
+- **Results on request:** on two large models a run writing the main results only took a fifth to a quarter of the
+  time of one writing every result to one file (command line), and wrote about a thirtieth as much.
+- **Faster modal case:** modes that have settled are locked (on one large building a quarter less time, the same
+  periods).
+- **Faster floor meshing** at fine sizes (the speed-up changed no mesh): an irregular benchmark floor at a 16 mm
+  size in 14 s instead of 105 s.
+
+### The app
+- **File > New Model** in three steps: saved defaults or another model's settings, then quick templates (grid
+  only, steel deck, staggered truss, flat slab, waffle and ribbed slabs).
+- **Stories and grid in one window** (Define > Story Data, Edit > Edit Grid), with reference planes, further grid
+  systems (origin, rotation, story range) and general grid lines.
+- **Several views** side by side or as tabs (View > Add View); menu windows stay open together while you work in
+  the view; side panel panes stacked, as tabs or in windows of their own; toolbars with icons.
+- **Editing:** Edit > Divide Frames, Merge Frames, Divide Areas (four ways) and Merge Floor Areas; box selection
+  (Shift + box deselects); Draw > Snap Options; right-click menus on objects and in the view; drag a material or
+  section onto the view to assign it; Delete Unused in the property lists.
+- **Display:** plans show the columns and walls of the story below; supports as small 3D figures; graphics sizes in
+  Options > Preferences; contours in colour bands with a range of your own; area contours on the deformed shape.
+- **Model files in other units** (lb-in, kip-ft, N-mm ...) open into the app's units.
+- **Check Model** shows a model the analysis refuses as an error, with the solver's message; a refused run keeps its
+  message in the Results pane.
+
+### Fixes
+- **One-way Membrane floors** (*Use special one-way load distribution*) with their local axis at 90, 180 or 270
+  degrees passed on only part of their load (as little as three quarters), with no message. Each floor now passes
+  on its whole load.
+- **Drawings of real buildings mesh more cleanly:**
+  - mesh points closer than 1 mm are merged (no more sliver elements), joints that must both stay are tied
+    exactly;
+  - frames are split at joints within 1 mm of their line, and a frame end within 1 mm, or within 7e-4 of the other
+    member's length, of a member's line is framed into it;
+  - walls and beams inside a floor that touch nothing else are joined to the floor's mesh;
+  - Membrane floors are never refused for panel cutting (a panel that stays not convex becomes triangles, with a
+    note);
+  - 4-corner areas warped by no more than 1 mm are meshed;
+  - an area not meshed lying over a meshed one is analysed in full, with a note (it was refused);
+  - frame loads reaching past the frame's end by rounding are cut at the end, with a note;
+  - end offsets longer than a short frame are shortened to fit it, with a note, instead of stopping the run;
+  - an area set to no mesh that cannot be one element (more than 4 corners, or a corner of 180° or more) is meshed,
+    with a note.
+- **Joints held only by a Membrane floor:** a loaded direction nothing else stiffens, or a rotation only a floor
+  holds (every member released for moment there), gets the floor's very small plate stiffness instead of a refused
+  run or an unstable-structure warning; a note or warning lists the joints.
+- **Edge ties:** a joint a little off an area's edge is tied to it through a rigid arm (rigid motions cost nothing);
+  the tie distance is a tenth of the model's merge tolerance (0.1 mm by default); hidden ties next to an edge's end
+  no longer get an extreme stiffness.
+- **Fewer lost digits** where joints sit about a millimetre apart; the warning names the stiffest element at the
+  joint, and the lost-digits note appears from 12 digits.
+- **Frame-to-wall springs on twisted walls** cost nothing for a rigid motion (an unbalance of a few 1e-4 of the
+  applied moment is gone).
+- **Leaning frames:** a frame off vertical by less than the vertical limit keeps balanced end forces (its answer no
+  longer jumps at the limit).
+- **Models far from the origin** (survey coordinates): diaphragms and story levels are judged within a tolerance of
+  the structure's size, so such a model is no longer refused.
+- **Story drifts:** a joint that nothing reaches, or a frame's foot above the level below, no longer pairs in a drift.
+- The command line read about a quarter of 17-digit numbers one bit off (the app did not): both now read every
+  number exactly, so the command line and the app give the same results.
+- No more element-shape warnings after a run (the guidelines are in the user guide).
+
+### Upgrading from 0.1.0
+- **Model files open unchanged** (file format 1, the same as 0.1.0). Every benchmark model file of 0.1.0 is
+  unchanged and runs; their reference results are unchanged but one irregular floor's, remade for its finer mesh.
+- **Saved results need a new run:** the results folder has a new format, and results made by another version are
+  not used. The app opens the model without its results; run the analysis again (F5). On the command line,
+  `osab results` refuses such a folder with a message.
+- **Results that can change** from 0.1.0's:
+  - one-way Membrane floors with their local axis at 90, 180 or 270 degrees now carry their whole load (see
+    *Fixes*): check models that have them;
+  - irregular regions of a General floor mesh get a finer mesh (no element edge longer than 1.1 times the set size),
+    so values there move a little;
+  - untidy drawings (joints, frame ends or edges up to a few millimetres apart, joints on or inside floors with a
+    diaphragm) follow the meshing rules above, so local results there can change;
+  - where the second equation order is chosen (large models), results move in their last digits (rounding).
+
 ## 0.1.0
 
 The first public release of OSAB (Open Structural Analysis for Buildings): a free structural analysis app for
@@ -46,19 +240,6 @@ Tried on real building models of up to about 64,000 joints and 63,000 shells (an
 ### Verification
 Every feature is checked on benchmark models against hand calculations and OpenSees, and against a commercial
 program. The table is in docs/VERIFICATION.md; where each modeling rule comes from is in docs/SOURCES.md.
-
-### Known limits
-- The desktop app is for Windows only; on macOS and Linux, use the web demo or the command-line tool.
-- Linear analysis only, apart from P-Delta: no nonlinear static cases, staged construction or time history yet.
-- Not included: partial fixity springs at frame ends, compression-only or tension-only springs, absolute-add and
-  range-add combinations, design checks (VERIFICATION.md, *Not included*).
-- Not included yet: automatic code-based seismic and wind loads (give them as joint loads or user story loads),
-  links fixed in only some directions (e.g. expansion joints), keeping one joint out of its floor's diaphragm,
-  user story loads on seismic patterns, importing models from other programs.
-- Memory: a large model needs a few times the memory of the factorized stiffness; about 600,000 equations
-  fit a PC with 32 GB, and models with many combinations with a maximum and a minimum need more.
-- Refused, with a message: an area kept as one element that overlaps a meshed area in the same plane, and a
-  very short frame piece whose automatic end offsets are longer than the piece.
 
 ### Licence
 Apache License 2.0. OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking

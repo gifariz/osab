@@ -1,7 +1,7 @@
 // Shared steps for the click tests: find model points on screen, click them, use menus and dialogs,
 // and compare results with a benchmark's reference values.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { expect, type Page } from "@playwright/test";
@@ -66,7 +66,8 @@ export type Vec3 = [number, number, number];
 /** Screen position of a model point (the app exposes its viewport projection for tests). */
 export async function screen(page: Page, p: Vec3) {
   return page.evaluate((pt) => {
-    const r = document.querySelector("[data-testid=viewport]")!.getBoundingClientRect();
+    // The active view (several views: the one last clicked).
+    const r = (document.querySelector(".viewport.active-view") ?? document.querySelector("[data-testid=viewport]"))!.getBoundingClientRect();
     const s = window.__osab!.project(pt as Vec3)!;
     return { x: r.left + s.x, y: r.top + s.y };
   }, p);
@@ -157,4 +158,43 @@ export async function compareResults(page: Page, refs: RefValue[], ids: IdMap = 
   const off = checks.filter((c) => !(Math.abs(c.got - c.want) <= c.tolerance)).map((c) => `${c.label}: ${c.got} vs ${c.want} (± ${c.tolerance})`);
   expect(off.slice(0, 10)).toEqual([]);
   return checks.length;
+}
+
+/** An elevation view in direction "X-Z" or "Y-Z" (the toolbar's Elevation list: its switch turns the view to the
+ * first grid line that way, or keeps the line when that direction is already shown). */
+export async function elevation(page: Page, dir: "X-Z" | "Y-Z") {
+  await page.getByRole("button", { name: "Choose a grid line" }).click();
+  const list = page.getByRole("menu", { name: "Elevation views" });
+  await list.getByRole("radio", { name: new RegExp(`^${dir}`) }).click();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+}
+
+/** File > New Model's first step (built-in settings, in `units` when given), then on the quick templates the custom
+ * grid spacings and story heights (the fields the tests fill; their texts start as 6, 6 and 4). */
+export async function newModelSteps(page: Page, units?: string) {
+  const dlg = page.getByRole("dialog");
+  if (units) await dlg.getByLabel("Units").selectOption(units);
+  await dlg.getByRole("button", { name: "OK" }).click();
+  await dlg.getByRole("radio", { name: "Custom grid spacing" }).check();
+  await dlg.getByRole("radio", { name: "Custom story data" }).check();
+}
+
+/** The public reference files of a benchmark: hand calculations and OpenSees (the private copy also has others). */
+const PUBLIC_REFS = ["hand.json", "opensees.json"];
+/** Reference kinds the click tests do not compare (deflections along members: `osab bench` checks those). */
+const NOT_COMPARED = new Set(["station"]);
+
+/**
+ * The app's results against a benchmark's public references (hand and OpenSees values, those it has), with the same
+ * tolerances; how many values were compared. `keep` leaves values out (e.g. kinds a test does not run).
+ */
+export async function comparePublic(page: Page, name: string, ids: IdMap = {}, keep: (v: RefValue) => boolean = () => true) {
+  let n = 0;
+  for (const f of PUBLIC_REFS) {
+    if (!existsSync(`${repo}tests/benchmarks/${name}/${f}`)) continue;
+    const values = (bench(name, f).values as RefValue[]).filter((v) => !NOT_COMPARED.has(v.kind) && keep(v));
+    if (values.length) n += await compareResults(page, values, ids);
+  }
+  return n;
 }

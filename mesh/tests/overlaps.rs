@@ -158,3 +158,35 @@ fn stiff_wins_partial_overlaps_but_an_object_inside_wins_over_it() {
         );
     }
 }
+
+/// An area that is not meshed (one element) over a meshed one: both are analysed in full there (stiffness,
+/// self-weight and loads on each), with a note, instead of a refusal (a real model has such areas).
+#[test]
+fn an_unmeshed_area_over_a_meshed_one_is_analysed_with_it() {
+    let model: osab_solver::Model = serde_json::from_value(serde_json::json!({
+        "materials": [{"id": "C", "E": 25e6, "nu": 0.2}], "sections": [],
+        "area_sections": [{"id": "S", "type": "shell-thin", "material": "C", "thickness": 0.2}],
+        "nodes": [{"id": "1"}, {"id": "2", "x": 6}, {"id": "3", "x": 6, "y": 6}, {"id": "4", "y": 6},
+                  {"id": "5", "x": 1}, {"id": "6", "x": 3}, {"id": "7", "x": 3, "y": 2}, {"id": "8", "x": 1, "y": 2}],
+        "areas": [{"id": "F", "nodes": ["1", "2", "3", "4"], "section": "S"},
+                  {"id": "P", "nodes": ["5", "6", "7", "8"], "section": "S", "mesh": "none"}],
+        "supports": [{"node": "1", "fix": "fixed"}, {"node": "2", "fix": "fixed"},
+                     {"node": "3", "fix": "fixed"}, {"node": "4", "fix": "fixed"}],
+        "mesh": {"floor_size": 1.0},
+        "load_cases": [{"id": "Q", "area_loads": [{"area": "F", "dir": "Z", "q": -5},
+                                                  {"area": "P", "dir": "Z", "q": -2}]}]
+    }))
+    .unwrap();
+    let r = osab_mesh::run(&model).expect("runs");
+    assert!(
+        r.notes.iter().any(
+            |n| n.starts_with("Warning: areas overlap where one is not meshed")
+                && n.ends_with("P/F")
+        ),
+        "{:?}",
+        r.notes
+    );
+    // Both loads in full: 36 m2 x 5 and 4 m2 x 2.
+    let fz: f64 = r.cases[0].reactions.iter().map(|x| x.values.fz).sum();
+    assert!((fz - 188.0).abs() < 1e-6, "{fz}");
+}

@@ -5,15 +5,42 @@
 //!                                                (compact JSON) case by case (--only: the parts of each case to write,
 //!                                                of displacements, reactions, frames, links, shells, stories,
 //!                                                piers (pier and spandrel forces),
-//!                                                comma-separated; --timing: the time of each phase;
+//!                                                comma-separated; frames, shells, stories and piers
+//!                                                not named are not worked out at all; --timing: the time of each phase;
 //!                                                --threads: threads for the solver, 0 = one per core
-//!                                                (the default))
+//!                                                (the default); --side-by-side N: cracked cases solved
+//!                                                at once, 0 = as many as the memory allows (the default),
+//!                                                1 = one at a time)
+//!   osab solve <model.osab> -o <name>.results [--only parts] ...
+//!                                                the same, into a results folder (format 8): primary
+//!                                                results (and the kinds --only names) at the run, the
+//!                                                rest worked out when asked (`osab results`)
+//!   osab results <name>.results list             the cases and the kinds stored
+//!   osab results <name>.results get --case ID [--step max|min|N] --kind K [-o file]
+//!                                                a kind of a case as JSON (primary, frames, shells,
+//!                                                stories, piers): stored, or worked out and stored
+//!   osab results <name>.results make --kind K [--cases all|A,B]
+//!                                                work out and store a kind, no output (all, the
+//!                                                default: every case)
+//!   osab results <name>.results delete-derived   delete the stored kinds but primary
 //!   osab mesh <model.osab> [-o analysis.json] [--timing]
 //!                                                the mesh step only: print a summary, write the
 //!                                                analysis model (joints, elements, frame pieces)
 //!   osab bench [benchmarks-dir] [--threads N]   compare all benchmarks with their reference results
 //!   osab api <analyze|orient|mesh>              JSON model on stdin -> {"ok": ...} or {"error": ...}
 //!                                                on stdout (the same replies as the app's solver)
+//!   osab import <model.e2k|.$et|.f2k|.$sf> [-o model.osab] [--report r.json] [--names n.json] [--strict] [--crack-setup] [--extra x.json] [--force]
+//!                                                an analysis text model into an OSAB model (with
+//!                                                --extra, what checks/convert_extra.py read from the
+//!                                                model the text came from: generated lateral loads, code spectra,
+//!                                                section properties); prints
+//!                                                the report (unknown and not converted first). Exit 0;
+//!                                                2: not readable (not a text model, another program,
+//!                                                unknown units) or --strict with unknowns; 3: --strict
+//!                                                with items not converted
+//!   osab export <model.osab> --to e2k|f2k [-o out] [--stories S1,S2] [--strict]
+//!                                                an OSAB model as a text model; prints what was not
+//!                                                written (exit 3 with --strict when anything was not)
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +48,30 @@ use std::process::ExitCode;
 
 use osab_solver::{api, bench, Model};
 
-const USAGE: &str = "usage:\n  osab solve <model.osab> [-o results.json] [--only parts] [--timing] [--threads N] [--memory GB] [--force]\n  osab mesh <model.osab> [-o analysis.json] [--timing]\n  osab bench [benchmarks-dir] [--threads N]";
+const USAGE: &str = "usage:\n  osab solve <model.osab> [-o results.json | -o name.results] [--only parts] [--timing] [--threads N] [--memory GB] [--force] [--order md|nd|auto] [--side-by-side N]\n  osab results <name.results> list | get --case ID [--step max|min|N] --kind K [-o file] | make --kind K [--cases all|A,B] | delete-derived\n  osab mesh <model.osab> [-o analysis.json] [--timing] [--estimate [--threads N] [--memory GB] [--order md|nd|auto]]\n  osab bench [benchmarks-dir] [--threads N] [--order md|nd|auto]\n  osab import <model.e2k|.$et|.f2k|.$sf> [-o model.osab] [--report r.json] [--names n.json] [--strict] [--crack-setup]\n  osab export <model.osab> --to e2k|f2k [-o out] [--stories S1,S2] [--strict]";
+
+/// Reads the value of `--memory` (GB, `12` or `12G`) and gives the solver that free memory to plan with.
+fn memory(value: Option<&String>) -> Result<(), String> {
+    let gb = value
+        .and_then(|v| v.trim_end_matches(['G', 'g']).parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .ok_or(USAGE)?;
+    osab_solver::memory::set_available(Some((gb * 1024.0 * 1024.0 * 1024.0) as u64));
+    Ok(())
+}
+
+/// Reads the value of `--order` (`md`: minimum degree; `nd`: nested dissection; `auto`, the default:
+/// both, the one with less work).
+fn order(value: Option<&String>) -> Result<(), String> {
+    use osab_solver::order::{set_method, Method};
+    match value.map(String::as_str) {
+        Some("md") => set_method(Method::MinimumDegree),
+        Some("nd") => set_method(Method::NestedDissection),
+        Some("auto") => set_method(Method::Smaller),
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
 
 /// Reads the value of `--threads` and sets the solver's threads.
 fn threads(value: Option<&String>) -> Result<(), String> {
@@ -44,9 +94,12 @@ fn main() -> ExitCode {
     // One thread per core unless --threads says otherwise (the results do not depend on it).
     osab_solver::parallel::set_threads(0);
     let result = match args.first().map(String::as_str) {
+        Some("import") => return convert_import(&args[1..]),
+        Some("export") => return convert_export(&args[1..]),
         Some("solve") => solve(&args[1..]),
         Some("mesh") => mesh(&args[1..]),
         Some("bench") => run_bench(&args[1..]),
+        Some("results") => results(&args[1..]),
         Some("api") => run_api(&args[1..]),
         _ => Err(USAGE.to_string()),
     };
@@ -70,6 +123,111 @@ const PARTS: [&str; 7] = [
     "piers",
 ];
 
+/// `osab results <folder> list | get | make | delete-derived`.
+fn results(args: &[String]) -> Result<(), String> {
+    use osab_mesh::folder::{self, kind_name, kind_named, Stored};
+    let (dir, what) = match args {
+        [dir, what, ..] => (PathBuf::from(dir), what.as_str()),
+        _ => return Err(USAGE.to_string()),
+    };
+    let mut stored = Stored::open(&dir)?;
+    let mut case = None;
+    let mut step: Option<String> = None;
+    let mut kind = None;
+    let mut cases: Option<String> = None;
+    let mut output = None;
+    let mut it = args[2..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--case" => case = Some(it.next().ok_or(USAGE)?.clone()),
+            "--step" => step = Some(it.next().ok_or(USAGE)?.clone()),
+            "--kind" => {
+                let k = it.next().ok_or(USAGE)?;
+                kind = Some(kind_named(k).ok_or_else(|| {
+                    format!("--kind: unknown kind {k} (primary, frames, shells, stories, piers)")
+                })?);
+            }
+            "--cases" => cases = Some(it.next().ok_or(USAGE)?.clone()),
+            "-o" => output = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    let number = |stored: &Stored, id: &str| {
+        stored
+            .case_number(id)
+            .ok_or_else(|| format!("{}: no case {id}", dir.display()))
+    };
+    match what {
+        "list" => {
+            println!(
+                "{}: {} cases, {} joints, {} modes",
+                dir.display(),
+                stored.cases().len(),
+                stored.joints(),
+                stored.modes()
+            );
+            for k in osab_solver::later::Kind::ALL {
+                let n = (0..stored.cases().len())
+                    .filter(|&c| stored.stored(c, k))
+                    .count();
+                println!(
+                    "  {:8} stored for {n} case(s), {:.1} MB",
+                    kind_name(k),
+                    stored.size(k) as f64 * 1e-6
+                );
+            }
+            for (i, c) in stored.cases().iter().enumerate() {
+                let kinds: Vec<&str> = osab_solver::later::Kind::ALL
+                    .into_iter()
+                    .filter(|k| stored.stored(i, *k))
+                    .map(kind_name)
+                    .collect();
+                println!("  {}: {}", c.name(), kinds.join(", "));
+            }
+        }
+        "get" => {
+            let id = case.ok_or("get: --case is needed")?;
+            let k = kind.ok_or("get: --kind is needed")?;
+            let i = stored
+                .entry(&id, step.as_deref())
+                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            let mut v = folder::get(&mut stored, i, k)?;
+            v["id"] = serde_json::json!(id);
+            if let Some(s) = &stored.cases()[i].step {
+                v["step"] = s.clone();
+            }
+            let text = serde_json::to_string(&v).expect("json");
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?
+                }
+                None => println!("{text}"),
+            }
+        }
+        "make" => {
+            let k = kind.ok_or("make: --kind is needed")?;
+            let made = match cases.as_deref() {
+                // Every case, combinations with a maximum and a minimum and spectrum cases too.
+                None | Some("all") => folder::make_all(&mut stored, k)?,
+                Some(ids) => {
+                    let list: Vec<usize> = ids
+                        .split(',')
+                        .map(|id| number(&stored, id))
+                        .collect::<Result<_, _>>()?;
+                    folder::make(&mut stored, &list, k)?
+                }
+            };
+            println!("{}: {made} case(s) worked out and stored", kind_name(k));
+        }
+        "delete-derived" => {
+            stored.delete_derived()?;
+            println!("{}: stored kinds but primary deleted", dir.display());
+        }
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
+
 fn solve(args: &[String]) -> Result<(), String> {
     let mut input = None;
     let mut output = None;
@@ -81,17 +239,19 @@ fn solve(args: &[String]) -> Result<(), String> {
             "-o" => output = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--timing" => timing = true,
             "--threads" => threads(it.next())?,
+            "--order" => order(it.next())?,
             // The free memory to plan with, in GB, instead of what the system reports.
-            "--memory" => {
-                let gb = it
-                    .next()
-                    .and_then(|v| v.trim_end_matches(['G', 'g']).parse::<f64>().ok())
-                    .filter(|v| *v > 0.0)
-                    .ok_or(USAGE)?;
-                osab_solver::memory::set_available(Some((gb * 1024.0 * 1024.0 * 1024.0) as u64));
-            }
+            "--memory" => memory(it.next())?,
             // Go on even when the estimate says the analysis will not fit in memory.
             "--force" => osab_solver::memory::set_force(true),
+            // Cracked cases solved at once (0: as many as the memory allows); results do not depend on it.
+            "--side-by-side" => {
+                let n: usize = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--side-by-side needs a number of cases (0: as the memory allows)")?;
+                osab_solver::cracked::set_side_by_side((n > 0).then_some(n));
+            }
             "--only" => {
                 let list: Vec<String> = it
                     .next()
@@ -112,6 +272,34 @@ fn solve(args: &[String]) -> Result<(), String> {
         }
     }
     let input = input.ok_or(USAGE)?;
+    // A results folder: primary results, and the kinds --only names, at the run.
+    let folder = output
+        .clone()
+        .filter(|o| o.extension().is_some_and(|e| e == "results"));
+    if folder.is_some() && only.is_none() {
+        osab_solver::later::set_at_run(&[]);
+    }
+    // Only the kinds of results asked for are worked out (displacements, reactions and links always are).
+    if let Some(keep) = &only {
+        use osab_solver::later::Kind;
+        let kinds: Vec<Kind> = [
+            ("frames", Kind::Frames),
+            ("shells", Kind::Shells),
+            ("stories", Kind::Stories),
+            ("piers", Kind::Piers),
+        ]
+        .into_iter()
+        .filter(|(p, _)| keep.iter().any(|k| k == p))
+        .map(|(_, k)| k)
+        .collect();
+        osab_solver::later::set_at_run(&kinds);
+    }
+    // The combinations' parts that do not fit in memory go next to the results (usually the larger
+    // disk), else to the system's temporary folder.
+    if let Some(out) = &output {
+        let dir = out.parent().filter(|d| !d.as_os_str().is_empty());
+        osab_solver::memory::set_spill_dir(Some(dir.map_or_else(|| ".".into(), PathBuf::from)));
+    }
     if timing {
         osab_solver::timing::record();
     }
@@ -122,7 +310,11 @@ fn solve(args: &[String]) -> Result<(), String> {
     // Each case is summed up and written as soon as it is known (into a file of the cases, put together
     // with the rest at the end), so many load cases need the memory of a few.
     let mut lines: Vec<String> = Vec::new();
-    let mut cases_file = match &output {
+    let mut writer = match &folder {
+        Some(dir) => Some(osab_mesh::folder::RunWriter::create(dir, &model)?),
+        None => None,
+    };
+    let mut cases_file = match output.as_ref().filter(|_| folder.is_none()) {
         Some(out) => {
             let path = with_suffix(out, ".cases.part");
             let f = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -133,6 +325,10 @@ fn solve(args: &[String]) -> Result<(), String> {
     let run = osab_mesh::run_each(&model, None, &mut |mut case| {
         let filter_time = osab_solver::timing::Span::new("results: filtering and summary");
         lines.push(summary_line(&case));
+        if let Some(wr) = &mut writer {
+            let _write_time = osab_solver::timing::Span::new("writing: results folder");
+            return wr.case(&case).map_err(osab_solver::Error::Invalid);
+        }
         let Some((_, w, n)) = &mut cases_file else {
             return Ok(());
         };
@@ -157,6 +353,8 @@ fn solve(args: &[String]) -> Result<(), String> {
                 case.joint_drifts.clear();
                 case.story_drifts.clear();
                 case.story_forces.clear();
+                case.diaphragm_cm.clear();
+                case.diaphragm_accelerations.clear();
             }
             if !keep("piers") {
                 case.pier_forces.clear();
@@ -216,7 +414,20 @@ fn solve(args: &[String]) -> Result<(), String> {
         println!("{line}");
     }
     clock.lap("summary");
-    if let (Some(out), Some((path, w, n))) = (output, cases_file) {
+    if let (Some(dir), Some(wr)) = (&folder, writer) {
+        wr.finish(&model, results)?;
+        clock.lap("write results folder");
+        let size: u64 = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok()?.metadata().ok())
+            .map(|m| m.len())
+            .sum();
+        println!(
+            "results written to {} ({:.1} MB)",
+            dir.display(),
+            size as f64 * 1e-6
+        );
+    } else if let (Some(out), Some((path, w, n))) = (output, cases_file) {
         // The rest of the results with an empty `cases`, then the cases written so far in its place.
         let head = serde_json::to_string(&results).expect("results serialize");
         let key = ",\"cases\":";
@@ -305,11 +516,17 @@ fn mesh(args: &[String]) -> Result<(), String> {
     let mut input = None;
     let mut output = None;
     let mut timing = false;
+    let mut estimate = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-o" => output = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--timing" => timing = true,
+            // The memory the analysis will need and how it will be run, without running it.
+            "--estimate" => estimate = true,
+            "--threads" => threads(it.next())?,
+            "--order" => order(it.next())?,
+            "--memory" => memory(it.next())?,
             _ if input.is_none() => input = Some(PathBuf::from(a)),
             _ => return Err(USAGE.to_string()),
         }
@@ -354,6 +571,31 @@ fn mesh(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", out.display()))?;
         println!("analysis model written to {}", out.display());
     }
+    if estimate {
+        if timing {
+            osab_solver::timing::record();
+        }
+        let e = osab_solver::estimate(&m.model).map_err(|e| {
+            let hint = if matches!(e, osab_solver::Error::TooBigForMemory { .. }) {
+                " (--memory GB gives the free memory to plan with)"
+            } else {
+                ""
+            };
+            format!("{e}{hint}")
+        })?;
+        if timing {
+            print!(
+                "time per phase of the estimate:
+{}",
+                osab_solver::timing::report(&osab_solver::timing::take())
+            );
+        }
+        println!("{} equations", e.equations);
+        println!("{}", e.describe().trim_start());
+        if let Some(note) = e.note() {
+            println!("note: {note}");
+        }
+    }
     Ok(())
 }
 
@@ -363,6 +605,7 @@ fn run_bench(args: &[String]) -> Result<(), String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--threads" => threads(it.next())?,
+            "--order" => order(it.next())?,
             _ if root.is_none() => root = Some(PathBuf::from(a)),
             _ => return Err(USAGE.to_string()),
         }
@@ -391,4 +634,207 @@ fn run_api(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     println!("{}", osab_mesh::api::call(command, &text, None));
     Ok(())
+}
+
+/// Prints the usage and gives the exit code of a usage error.
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::FAILURE
+}
+
+/// `osab import <text model> [-o model.osab] [--report r.json] [--names n.json] [--strict] [--extra x.json]
+/// [--force]`. Without `-o` the model goes next to the text (`<name>.osab`); an existing file there is kept
+/// unless `--force`.
+fn convert_import(args: &[String]) -> ExitCode {
+    use osab_convert::{import_bytes, ImportError, ImportOptions};
+    let (mut input, mut output, mut report_file, mut names_file) = (None, None, None, None);
+    let mut opts = ImportOptions::default();
+    let mut extra_file: Option<PathBuf> = None;
+    let mut force = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" | "--report" | "--names" | "--extra" => {
+                let Some(v) = it.next().map(PathBuf::from) else {
+                    return usage();
+                };
+                match a.as_str() {
+                    "-o" => output = Some(v),
+                    "--report" => report_file = Some(v),
+                    "--extra" => extra_file = Some(v),
+                    _ => names_file = Some(v),
+                }
+            }
+            "--strict" => opts.strict = true,
+            "--crack-setup" => opts.crack_setup = true,
+            "--force" => force = true,
+            _ if input.is_none() && !a.starts_with('-') => input = Some(PathBuf::from(a)),
+            _ => return usage(),
+        }
+    }
+    let Some(input) = input else {
+        return usage();
+    };
+    if let Some(f) = &extra_file {
+        let read = std::fs::read_to_string(f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| osab_convert::extra::Extra::from_json(&t));
+        match read {
+            Ok(x) => opts.extra = Some(x),
+            Err(e) => {
+                eprintln!("{}: {e}", f.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let named = output.is_some();
+    let output = output.unwrap_or_else(|| input.with_extension("osab"));
+    if !named && !force && output.exists() {
+        eprintln!(
+            "{} exists: give -o <file>, or --force to write over it",
+            output.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let bytes = match std::fs::read(&input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{}: {e}", input.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let imported = match import_bytes(&bytes, &opts) {
+        Ok(i) => i,
+        Err(ImportError::Strict(i)) => {
+            print!("{}", i.report.text());
+            eprintln!("--strict: no model written");
+            if let Some(f) = &report_file {
+                if let Err(e) = write_json(f, &i.report) {
+                    eprintln!("{e}");
+                }
+            }
+            return ExitCode::from(if i.report.unknown.is_empty() { 3 } else { 2 });
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", input.display());
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", imported.report.text());
+    // The command line's own remedy for sections the text does not give properties of (the app has no extra file).
+    if opts.extra.is_none()
+        && imported
+            .report
+            .not_converted
+            .iter()
+            .any(|d| d.rule == "frame-section.sd" || d.rule == "frame-section.cold-formed")
+    {
+        println!(
+            "Hint: an extra file (--extra, written by checks/convert_extra.py from the model the text came from) gives \
+             those sections' properties."
+        );
+    }
+    let written = write_json(&output, &imported.model)
+        .and_then(|_| {
+            report_file
+                .as_ref()
+                .map_or(Ok(()), |f| write_json(f, &imported.report))
+        })
+        .and_then(|_| {
+            names_file
+                .as_ref()
+                .map_or(Ok(()), |f| write_json(f, &imported.report.names))
+        });
+    match written {
+        Ok(()) => {
+            println!("Written: {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `osab export <model.osab> --to e2k|f2k [-o out] [--stories S1,S2] [--strict]`.
+fn convert_export(args: &[String]) -> ExitCode {
+    use osab_convert::{export, ExportError, ExportOptions, Format};
+    let (mut input, mut output, mut format) = (None, None, None);
+    let mut opts = ExportOptions::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" | "--to" | "--stories" => {
+                let Some(v) = it.next() else {
+                    return usage();
+                };
+                match a.as_str() {
+                    "-o" => output = Some(PathBuf::from(v)),
+                    "--to" => match Format::named(v) {
+                        Some(f) => format = Some(f),
+                        None => return usage(),
+                    },
+                    _ => {
+                        opts.stories = v
+                            .split(',')
+                            .map(|x| x.trim().to_string())
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    }
+                }
+            }
+            "--strict" => opts.strict = true,
+            _ if input.is_none() && !a.starts_with('-') => input = Some(PathBuf::from(a)),
+            _ => return usage(),
+        }
+    }
+    let (Some(input), Some(format)) = (input, format) else {
+        return usage();
+    };
+    let model = match std::fs::read_to_string(&input)
+        .map_err(|e| e.to_string())
+        .and_then(|t| {
+            // The objects' labels are kept in the same file; the analysis model does not hold them.
+            opts.labels = osab_convert::etabs::labels::Given::from_json(&t).ok();
+            // Read as `solve` and `mesh` read it: not checked as an analysis model, since openings, areas of
+            // more corners and sections given by their shape are the mesh step's to work out.
+            serde_json::from_str::<Model>(&t).map_err(|e| e.to_string())
+        }) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{}: {e}", input.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let exported = match export(&model, format, &opts) {
+        Ok(e) => e,
+        Err(ExportError::Strict(e)) => {
+            print!("{}", e.report.text());
+            eprintln!("--strict: no file written");
+            return ExitCode::from(3);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    print!("{}", exported.report.text());
+    let output = output.unwrap_or_else(|| input.with_extension(format.extension()));
+    match std::fs::write(&output, exported.text) {
+        Ok(()) => {
+            println!("Written: {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", output.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes a value as indented JSON.
+fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }

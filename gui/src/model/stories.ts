@@ -91,6 +91,13 @@ export function objectStories(m: Model): ObjectStories {
   return out;
 }
 
+/** Every joint, frame, link and area that belongs to a story (as Properties names it). */
+export function objectsInStory(m: Model, story: Id): { nodes: Id[]; frames: Id[]; links: Id[]; areas: Id[] } {
+  const s = objectStories(m);
+  const of = (map: Map<Id, Id>) => [...map].filter(([, x]) => x === story).map(([id]) => id);
+  return { nodes: of(s.nodes), frames: of(s.frames), links: of(s.links), areas: of(s.areas) };
+}
+
 /** The objects of a story (what deleting it deletes, joints only when no other object uses them). */
 export function storyObjects(m: Model, story: Id): { nodes: Id[]; frames: Id[]; links: Id[]; areas: Id[] } {
   const levels = storyLevels(m);
@@ -134,6 +141,8 @@ export interface StoryEdit {
   meshesCleared: Id[];
   /** User wind load rows removed with deleted stories. */
   windRowsRemoved: number;
+  /** Code patterns' story range ends (back to the default) and wind width rows removed with deleted stories. */
+  codeStoriesRemoved: number;
 }
 
 function checkRows(old: StoryLevel[], rows: StoryRow[]) {
@@ -161,7 +170,8 @@ function checkRows(old: StoryLevel[], rows: StoryRow[]) {
 /**
  * Applies an edited story table (rows base first; each row names the story it was, or none for a new
  * story). Joints keep their distance to their story's level, deleted stories take their structure
- * with them, renamed stories carry their names into user wind loads. One edit: the caller keeps it as
+ * with them, renamed stories carry their names into user wind loads and the code patterns' story ranges and wind
+ * widths (a deleted story's range end goes back to the default, its widths row goes). One edit: the caller keeps it as
  * one undo step.
  */
 export function applyStoryTable(m: Model, rows: StoryRow[]): StoryEdit {
@@ -235,8 +245,35 @@ export function applyStoryTable(m: Model, rows: StoryRow[]): StoryEdit {
     windRowsRemoved += p.wind_loads.length - kept.length;
     p.wind_loads = kept.map((w) => ({ ...w, story: rename.get(w.story)! }));
   }
+  let codeStoriesRemoved = 0;
+  for (const p of model.load_patterns) {
+    for (const spec of [p.seismic, p.wind, p.seismic_spectrum] as ({ top_story?: unknown; bottom_story?: unknown } | undefined)[]) {
+      if (!spec) continue;
+      for (const k of ["top_story", "bottom_story"] as const) {
+        const v = spec[k];
+        if (typeof v !== "string") continue;
+        if (rename.has(v)) spec[k] = rename.get(v);
+        else if (old.some((s) => s.id === v)) {
+          delete spec[k];
+          codeStoriesRemoved++;
+        }
+      }
+    }
+    for (const spec of [p.seismic, p.seismic_spectrum] as ({ ecc_overrides?: { story: Id }[] } | undefined)[]) {
+      if (!spec?.ecc_overrides) continue;
+      const kept = spec.ecc_overrides.filter((o) => rename.has(o.story) || !old.some((s) => s.id === o.story));
+      codeStoriesRemoved += spec.ecc_overrides.length - kept.length;
+      spec.ecc_overrides = kept.map((o) => ({ ...o, story: rename.get(o.story) ?? o.story }));
+      if (!spec.ecc_overrides.length) delete spec.ecc_overrides;
+    }
+    if (p.wind?.widths) {
+      const kept = p.wind.widths.filter((w) => rename.has(w.story) || !old.some((s) => s.id === w.story));
+      codeStoriesRemoved += p.wind.widths.length - kept.length;
+      p.wind.widths = kept.map((w) => ({ ...w, story: rename.get(w.story) ?? w.story }));
+    }
+  }
 
-  return { model: setStoryLevels(model, levels), deleted, merged, meshesCleared, windRowsRemoved };
+  return { model: setStoryLevels(model, levels), deleted, merged, meshesCleared, windRowsRemoved, codeStoriesRemoved };
 }
 
 

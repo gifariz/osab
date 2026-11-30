@@ -26,45 +26,45 @@ test("Ctrl+W sets what the view shows; the options open with the model", async (
   await expect(dialog).toBeVisible();
   await expect.poll(texts).toEqual(["C1\nCOL", "C2\nCOL", "B1\nBEAM"].sort());
 
-  // General: columns not drawn, colours by object type; Cancel drops what was not applied.
+  // General: columns not drawn, colours by section; Cancel drops what was not applied.
   await dialog.getByRole("tab", { name: "General" }).click();
   await dialog.getByLabel("Columns").uncheck();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   expect((await options()).hiddenTypes).toEqual([]);
   await menu(page, "View", "Set Display Options");
   await dialog.getByLabel("Columns").uncheck();
-  await dialog.getByLabel("Colors by").selectOption("types");
+  await dialog.getByLabel("Colors by").selectOption("sections");
   await dialog.getByRole("button", { name: "OK" }).click();
   await expect(dialog).toBeHidden();
   const o = await options();
   expect(o.hiddenTypes).toEqual(["frame:column"]);
-  expect(o.colorBy).toBe("types");
+  expect(o.colorBy).toBe("sections");
   await expect.poll(texts).toEqual(["B1\nBEAM"]);
 
-  // Model Explorer: Hide / Show Objects Using It on a section. Showing COL's members does not bring the
+  // Model Explorer: Hide / Show on a section (its objects). Showing COL's members does not bring the
   // columns back while Columns is unticked.
   const tree = page.getByRole("tree", { name: "Model explorer" });
   const row = (name: string) => tree.getByRole("treeitem", { name, exact: true });
   await expandTree(page);
   await row("BEAM").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Hide Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
   expect((await page.evaluate(() => window.__osab!.state().hidden.frames))).toEqual(["2"]);
   await expect.poll(texts).toEqual([]);
   await row("BEAM").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Show Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Show", exact: true }).click();
   await row("COL").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Show Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Show", exact: true }).click();
   await expect.poll(texts).toEqual(["B1\nBEAM"]);
   // Objects of a type not drawn are not selected either.
   const selected = () => page.evaluate(() => window.__osab!.state().selection.frames);
   await row("COL").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Select Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Select", exact: true }).click();
   expect(await selected()).toEqual([]);
   await row("BEAM").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Select Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Select", exact: true }).click();
   expect(await selected()).toEqual(["2"]);
   await row("BEAM").click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Deselect Objects Using It", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Deselect", exact: true }).click();
   expect(await selected()).toEqual([]);
 
   // View > Show Labels turns the labels of every kind on and off; the dialog's other items stay.

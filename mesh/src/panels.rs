@@ -26,6 +26,10 @@ pub fn convex_cuts(arr: &Arrangement, tol: f64) -> Vec<[P2; 2]> {
             .filter(|(a, b)| a != b)
             .collect();
         for c in &loops {
+            // Judged on the loop without points on a line (`corners`): a point of the walk a fraction of a
+            // millimetre from a corner, or many small turns the same way, do not hide it.
+            let pts: Vec<P2> = c.iter().map(|&i| arr.verts[i]).collect();
+            let c: Vec<usize> = corners(&pts, tol).into_iter().map(|k| c[k]).collect();
             let n = c.len();
             for k in 0..n {
                 let (u, v, w) = (c[(k + n - 1) % n], c[k], c[(k + 1) % n]);
@@ -36,10 +40,11 @@ pub fn convex_cuts(arr: &Arrangement, tol: f64) -> Vec<[P2; 2]> {
                 if lin <= tol || lout <= tol {
                     continue;
                 }
-                // Turning right (or straight back at the tip of a line ending inside) = re-entrant.
-                let tip = u == w;
-                let turn = geom::cross(din, dout) / (lin * lout);
-                if !(tip || turn < -1e-9) {
+                // Re-entrant: the corner lies more than `tol` inside the line between its neighbours (or the
+                // line turns straight back, at the tip of a line ending inside). A length, not an angle: two
+                // beams meeting a micrometre off one straight line make no corner.
+                let tip = u == w || geom::dist(pu, pw) <= tol;
+                if !(tip || re_entrant(pu, pv, pw, tol)) {
                     continue;
                 }
                 // Candidate directions: the incoming edge carried on, the outgoing edge carried back.
@@ -84,11 +89,18 @@ fn ray_hit(arr: &Arrangement, edges: &[(usize, usize)], v: usize, dir: P2, tol: 
     best.map(|t| geom::add(p, geom::scale(dir, t)))
 }
 
-/// Whether a face is convex with no holes (within `tol`).
+/// Whether a face is convex with no holes (within `tol`): no tip (a line ending inside), and no corner of the
+/// loop without points on a line (`corners`) re-entrant between its neighbours there.
 pub fn is_convex(arr: &Arrangement, outer: &[usize], holes: usize, tol: f64) -> bool {
     if holes > 0 {
         return false;
     }
+    let n = outer.len();
+    if (0..n).any(|k| outer[(k + n - 1) % n] == outer[(k + 1) % n]) {
+        return false;
+    }
+    let pts: Vec<P2> = outer.iter().map(|&i| arr.verts[i]).collect();
+    let outer: Vec<usize> = corners(&pts, tol).into_iter().map(|k| outer[k]).collect();
     let n = outer.len();
     (0..n).all(|k| {
         let (u, v, w) = (outer[(k + n - 1) % n], outer[k], outer[(k + 1) % n]);
@@ -100,12 +112,22 @@ pub fn is_convex(arr: &Arrangement, outer: &[usize], holes: usize, tol: f64) -> 
             geom::sub(arr.verts[w], arr.verts[v]),
         );
         let (lin, lout) = (geom::norm(din), geom::norm(dout));
-        lin <= tol || lout <= tol || geom::cross(din, dout) / (lin * lout) >= -1e-9
+        lin <= tol || lout <= tol || !re_entrant(arr.verts[u], arr.verts[v], arr.verts[w], tol)
     })
 }
 
+/// Whether corner `v` (between `u` and `w`, counterclockwise) lies more than `tol` inside the line from `u` to
+/// `w`: a re-entrant corner.
+fn re_entrant(u: P2, v: P2, w: P2, tol: f64) -> bool {
+    let chord = geom::sub(w, u);
+    let len = geom::norm(chord);
+    len > tol && geom::cross(chord, geom::sub(v, u)) / len > tol
+}
+
 /// Positions in `pts` of the corners of a closed loop, without points lying on the line between their
-/// neighbours (within `tol`).
+/// neighbours (within `tol`). The point nearest its neighbours' line goes first (one on its previous point
+/// before any), so a real corner with a point of the loop a fraction of a millimetre from it stays and the
+/// near point goes.
 pub fn corners(pts: &[P2], tol: f64) -> Vec<usize> {
     let mut keep: Vec<usize> = (0..pts.len()).collect();
     loop {
@@ -113,14 +135,21 @@ pub fn corners(pts: &[P2], tol: f64) -> Vec<usize> {
         if n <= 3 {
             return keep;
         }
-        let drop = (0..n).find(|&k| {
-            let (a, b, c) = (
-                pts[keep[(k + n - 1) % n]],
-                pts[keep[k]],
-                pts[keep[(k + 1) % n]],
-            );
-            geom::seg_dist(b, a, c) <= tol || geom::dist(a, b) <= tol
-        });
+        let drop = (0..n)
+            .filter_map(|k| {
+                let (a, b, c) = (
+                    pts[keep[(k + n - 1) % n]],
+                    pts[keep[k]],
+                    pts[keep[(k + 1) % n]],
+                );
+                if geom::dist(a, b) <= tol {
+                    return Some((k, -1.0));
+                }
+                let d = geom::seg_dist(b, a, c);
+                (d <= tol).then_some((k, d))
+            })
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+            .map(|(k, _)| k);
         match drop {
             Some(k) => {
                 keep.remove(k);
@@ -238,17 +267,33 @@ pub fn tributary(poly: &[P2]) -> Vec<Vec<Piece>> {
 /// to the element's area.
 pub fn one_way_tributary(poly: &[P2]) -> Vec<Vec<Piece>> {
     let n = poly.len();
+    // Heights closer than this are one height: an edge drawn along x can lie a round-off off it (a local axis
+    // turned by 90 or 180 degrees: its cosine is about 6e-17, not 0), and the strip at its corner must still
+    // span the whole element, not stop at that corner (it gave one edge half its share).
+    let (ymin, ymax) = poly
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[1]), hi.max(p[1]))
+        });
+    let (xmin, xmax) = poly
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[0]), hi.max(p[0]))
+        });
+    let eps = 1e-12 * (xmax - xmin).max(ymax - ymin);
     // Length of the strip (chord along x) at height y.
     let chord = |y: f64| {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for k in 0..n {
             let (p, q) = (poly[k], poly[(k + 1) % n]);
-            if (p[1] - y) * (q[1] - y) > 0.0 {
+            let (e_lo, e_hi) = (p[1].min(q[1]), p[1].max(q[1]));
+            if y < e_lo - eps || y > e_hi + eps {
                 continue;
             }
-            let xs = if (q[1] - p[1]).abs() <= f64::EPSILON * (p[1].abs() + q[1].abs()).max(1.0) {
+            let xs = if e_hi - e_lo <= eps {
                 [p[0], q[0]]
             } else {
+                let y = y.clamp(e_lo, e_hi);
                 let x = p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]);
                 [x, x]
             };
@@ -526,13 +571,48 @@ pub fn plan(site: &Site, elements: &[Vec<Vec3>]) -> Result<Plan, String> {
             }
             Ok(js)
         };
+        // A stretch's shares at its joints; one that lands on a joint nothing holds up moves on to the nearest
+        // held joint of the stretch, else of the element (a joint on a wall's line that is not the wall's, real
+        // model 02: it took its share with nothing under it).
+        let settle = |k: usize,
+                      lo: f64,
+                      hi: f64,
+                      prof: &[Piece],
+                      out: &mut Vec<(usize, f64)>|
+         -> Result<(), String> {
+            let mut shares = Vec::new();
+            let js = to_joints(k, lo, hi, prof, &mut shares)?;
+            for (j, share) in shares {
+                if site.joints[j].1 {
+                    out.push((j, share));
+                    continue;
+                }
+                let s = js.iter().find(|x| x.1 == j).map_or(0.0, |x| x.0);
+                let near = js
+                    .iter()
+                    .filter(|x| site.joints[x.1].1)
+                    .min_by(|a, b| (a.0 - s).abs().total_cmp(&(b.0 - s).abs()))
+                    .map(|x| x.1)
+                    .or_else(|| {
+                        held.iter().flatten().copied().min_by(|&a, &b| {
+                            geom::dist3(site.joints[a].0, site.joints[j].0)
+                                .total_cmp(&geom::dist3(site.joints[b].0, site.joints[j].0))
+                        })
+                    })
+                    .ok_or_else(|| {
+                        "a panel has no beam, wall or held-up corner to rest on".to_string()
+                    })?;
+                out.push((near, share));
+            }
+            Ok(())
+        };
         for &(fi, k, lo, hi) in &beams {
             for piece in part(&trib[k], lo, hi) {
                 on_frame(fi, k, piece, &mut out);
             }
         }
         for &(k, lo, hi) in &walls {
-            to_joints(k, lo, hi, &part(&trib[k], lo, hi), &mut out.joints)?;
+            settle(k, lo, hi, &part(&trib[k], lo, hi), &mut out.joints)?;
         }
         let support_len: f64 = beams.iter().map(|b| b.3 - b.2).sum::<f64>()
             + walls.iter().map(|w| w.2 - w.1).sum::<f64>();
@@ -552,36 +632,12 @@ pub fn plan(site: &Site, elements: &[Vec<Vec3>]) -> Result<Plan, String> {
                 on_frame(fi, k, even(lo, hi), &mut out);
             }
             for &(k, lo, hi) in &walls {
-                to_joints(k, lo, hi, &[even(lo, hi)], &mut out.joints)?;
+                settle(k, lo, hi, &[even(lo, hi)], &mut out.joints)?;
             }
             continue;
         }
         for &(k, lo, hi) in &free {
-            let mut shares = Vec::new();
-            let js = to_joints(k, lo, hi, &part(&trib[k], lo, hi), &mut shares)?;
-            for (j, share) in shares {
-                if site.joints[j].1 {
-                    out.joints.push((j, share));
-                    continue;
-                }
-                // Not held up: to the nearest held joint of the stretch, else of the element.
-                let s = js.iter().find(|x| x.1 == j).map_or(0.0, |x| x.0);
-                let near = js
-                    .iter()
-                    .filter(|x| site.joints[x.1].1)
-                    .min_by(|a, b| (a.0 - s).abs().total_cmp(&(b.0 - s).abs()))
-                    .map(|x| x.1)
-                    .or_else(|| {
-                        held.iter().flatten().copied().min_by(|&a, &b| {
-                            geom::dist3(site.joints[a].0, site.joints[j].0)
-                                .total_cmp(&geom::dist3(site.joints[b].0, site.joints[j].0))
-                        })
-                    })
-                    .ok_or_else(|| {
-                        "a panel has no beam, wall or held-up corner to rest on".to_string()
-                    })?;
-                out.joints.push((near, share));
-            }
+            settle(k, lo, hi, &part(&trib[k], lo, hi), &mut out.joints)?;
         }
     }
     Ok(out)
@@ -597,6 +653,43 @@ mod tests {
             .iter()
             .map(|p| moments(p, f64::NEG_INFINITY, f64::INFINITY).0)
             .collect()
+    }
+
+    /// Along a wall a joint that nothing holds up (a joint on the wall's line that is not one of the wall's: real
+    /// model 02) takes no share: it passes it on to the nearest held joint of the stretch, the total kept.
+    #[test]
+    fn a_joint_on_a_walls_line_that_nothing_holds_takes_no_share() {
+        let plane = geom::Plane::flat(
+            [0.0; 3],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        );
+        let corners = vec![
+            [0.0, 0.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [6.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+        ];
+        let joints: Vec<(Vec3, bool)> = corners
+            .iter()
+            .map(|&c| (c, true))
+            .chain([([4.0, 0.0, 0.0], false)])
+            .collect();
+        let site = Site {
+            plane: &plane,
+            frames: &[],
+            joints: &joints,
+            support_edges: &[([0.0, 0.0, 0.0], [6.0, 0.0, 0.0])],
+            one_way: false,
+            tol: 1e-6,
+        };
+        let plan = plan(&site, &[corners]).unwrap();
+        let total: f64 = plan.joints.iter().map(|j| j.1).sum();
+        assert!((total - 24.0).abs() < 1e-9, "{total}");
+        assert!(
+            plan.joints.iter().all(|&(j, _)| j != 4),
+            "{:?}",
+            plan.joints
+        );
     }
 
     #[test]
@@ -631,6 +724,40 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn one_way_depths_add_up_to_the_area_when_turned_by_a_right_angle() {
+        // Turned by 90, 180 and 270 degrees through their cosine and sine (not exact): an edge along x lies a
+        // round-off off it, and the strip at its corner must still span the element.
+        for deg in [90.0f64, 180.0, 270.0, -90.0] {
+            let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+            for (lx, ly) in [(8.5, 11.75), (5.25, 9.5), (6.0, 6.0), (10.25, 4.5)] {
+                for shape in [
+                    vec![[0.0, 0.0], [lx, 0.0], [lx, ly], [0.0, ly]],
+                    vec![[0.0, 0.0], [lx, 0.0], [0.6 * lx, ly], [0.0, ly]],
+                    vec![[0.0, 0.0], [lx, 0.0], [0.0, ly]],
+                ] {
+                    let mut poly: Vec<P2> = shape
+                        .iter()
+                        .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]])
+                        .collect();
+                    if geom::area(&poly) < 0.0 {
+                        poly.reverse();
+                    }
+                    let area = geom::area(&poly);
+                    let total: f64 = one_way_tributary(&poly)
+                        .iter()
+                        .map(|p| moments(p, f64::NEG_INFINITY, f64::INFINITY).0)
+                        .sum();
+                    assert!(
+                        (total - area).abs() <= 1e-9 * area,
+                        "{deg} degrees, {lx} x {ly}, {} corners: {total} of {area}",
+                        poly.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -776,6 +903,34 @@ mod tests {
         let (cuts, faces) = cut_once(&outer, &[hole]);
         assert_eq!(cuts.len(), 4);
         assert_eq!(faces, 4);
+    }
+
+    /// A re-entrant corner of 10 degrees with a point of the walk 5 `tol` from it on the next edge (a beam
+    /// framing in a fraction of a millimetre from the corner): judged on the loop without points on a line,
+    /// the corner is re-entrant and gets its cut.
+    #[test]
+    fn a_re_entrant_corner_with_a_point_next_to_it_is_cut() {
+        let tol = 1e-5;
+        let d = 3.0 * 5f64.to_radians().tan();
+        let v = [3.0, 6.0 - d];
+        let along = geom::scale([-3.0, d], 5.0 * tol / geom::norm([-3.0, d]));
+        let outer = [
+            [0.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 6.0],
+            v,
+            geom::add(v, along),
+            [0.0, 6.0],
+        ];
+        let segs: Vec<[P2; 2]> = (0..outer.len())
+            .map(|k| [outer[k], outer[(k + 1) % outer.len()]])
+            .collect();
+        let arr = arrange(&segs, &[], &outer, &[], tol);
+        assert_eq!(arr.faces.len(), 1);
+        assert!(!is_convex(&arr, &arr.faces[0].outer, 0, tol));
+        let cuts = convex_cuts(&arr, tol);
+        assert_eq!(cuts.len(), 1, "{cuts:?}");
+        assert!(geom::dist(cuts[0][0], v) < 1e-12, "{cuts:?}");
     }
 
     #[test]

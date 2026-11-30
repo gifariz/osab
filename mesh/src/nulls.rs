@@ -37,7 +37,6 @@ fn left_out(am: &Model) -> HashSet<Id> {
 /// notes.
 pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>) {
     let out = left_out(am);
-    let floor = Floor::new(am, tol);
     let xyz: HashMap<&Id, Vec3> = obj.nodes.iter().map(|n| (&n.id, coords(n))).collect();
     let null_frames: HashMap<&Id, &osab_solver::model::Frame> = obj
         .frames
@@ -51,6 +50,20 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
         .filter(|a| a.is_null())
         .map(|a| (&a.id, a))
         .collect();
+    // The elements are indexed only when a load needs them (most models have none to move).
+    let needed = obj.load_sets().any(|oc| {
+        oc.node_loads.iter().any(|l| out.contains(&l.node))
+            || oc
+                .frame_loads
+                .iter()
+                .any(|l| null_frames.contains_key(l.frame()))
+            || oc
+                .area_loads
+                .iter()
+                .any(|l| null_areas.contains_key(&l.area))
+    });
+    let floor = needed.then(|| Floor::new(am, tol));
+    let floor = || floor.as_ref().expect("indexed when a load needs it");
     let mut moved: Vec<String> = Vec::new();
     let mut lost: Vec<String> = Vec::new();
     let note = |list: &mut Vec<String>, id: &Id| {
@@ -79,13 +92,14 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
                         mx: f[3] * w,
                         my: f[4] * w,
                         mz: f[5] * w,
+                        step: 0,
                     });
                 }
             }
         };
         // Joint loads on joints left out of the mesh: the shape functions at the joint, every component.
         for l in oc.node_loads.iter().filter(|l| out.contains(&l.node)) {
-            match floor.at_point(xyz[&l.node]) {
+            match floor().at_point(xyz[&l.node]) {
                 Some(s) => {
                     add(c, &s, l.as_array());
                     note(&mut moved, &l.node);
@@ -129,12 +143,12 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
                         FrameLoad::Trapezoidal { w2, .. } => *w2,
                         _ => *w,
                     };
-                    let (sh, carried) = floor.along(a, b, s / len, e / len, *w, w2);
+                    let (sh, carried) = floor().along(a, b, s / len, e / len, *w, w2);
                     (sh, dir(d), carried >= (e - s) - 1e3 * tol)
                 }
                 FrameLoad::Point { dir: d, p, at, .. } => {
                     let q = axes::add(a, axes::scale(axes::sub(b, a), at / len));
-                    match floor.at_point(q) {
+                    match floor().at_point(q) {
                         Some(mut sh) => {
                             sh.0.iter_mut().for_each(|e| e.1 *= p);
                             (sh, dir(d), true)
@@ -161,11 +175,8 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
                 LoadDir::L2 => ax[1],
                 LoadDir::L3 => ax[2],
             };
-            let (shares, carried) = floor.over(&p, ax[2]);
-            let plane = Plane {
-                origin: p[0],
-                axes: ax,
-            };
+            let (shares, carried) = floor().over(&p, ax[2]);
+            let plane = Plane::flat(p[0], ax);
             let full = geom::area(&p.iter().map(|q| plane.to2(*q)).collect::<Vec<_>>()).abs();
             add(
                 c,
@@ -315,10 +326,7 @@ impl Floor {
                     .iter()
                     .map(|id| at.get(id).copied())
                     .collect::<Option<_>>()?;
-                let plane = Plane {
-                    origin: p[0],
-                    axes: axes::area_axes(&p, 0.0),
-                };
+                let plane = Plane::flat(p[0], axes::area_axes(&p, 0.0));
                 let p2: Vec<P2> = p.iter().map(|q| plane.to2(*q)).collect();
                 let mut ccw = p2.clone();
                 if geom::area(&ccw) < 0.0 {

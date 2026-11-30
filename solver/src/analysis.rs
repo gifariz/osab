@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::area;
 use crate::axes::{self, Axes};
+use crate::balance::{self, Balance, Resultant};
 use crate::combine;
 use crate::dof::{DofMap, NDF};
 use crate::eigen::{self, SymSparse};
@@ -34,8 +34,20 @@ const STATIONS: usize = combine::STATIONS;
 /// stiff member elsewhere must not make a connected joint count as free.
 const ZERO_STIFFNESS: f64 = 1e-12;
 
-/// Pivot ratio below which results get an accuracy warning (about 8 digits lost).
-const ILL_CONDITIONED: f64 = 1e-8;
+/// A direction without stiffness at a Membrane floor's joint is one the floor's plate can hold when the
+/// plate's diagonal there is above this fraction of its largest in the same kind of direction (the
+/// translations, or the rotations): out of the floor's plane, not in it, where the plate gives round-off.
+const PLATE_HOLDS: f64 = 1e-9;
+
+/// A load on a DOF restrained automatically counts (and the DOF keeps its equation) when it is above this
+/// fraction of the case's largest joint force.
+const LOADED_FREE: f64 = 1e-9;
+
+/// Pivot ratio below which the run notes the digits lost (10 of 16: results there keep about 6). Fewer lost
+/// digits are normal in buildings (stiff walls next to slender members) and are not reported, as the
+/// reference program does not report them either. It must stay above the pivot test's limit (1e-12, `sparse.rs`):
+/// a smaller pivot is replaced, so a note below that limit could never appear.
+const ILL_CONDITIONED: f64 = 1e-10;
 
 /// Load cases solved together in one pass over the factor.
 const SOLVE_BATCH: usize = 32;
@@ -47,12 +59,16 @@ struct Loaded {
     /// Joint loads per DOF (node * 6 + d).
     nodal: Vec<f64>,
     elem_loads: Vec<Vec<LocalLoad>>,
-    /// Resultant and moment about the origin of the member loads.
-    applied_member: [f64; 6],
+    /// The member loads' resultants, for the equilibrium check.
+    applied_member: Vec<Resultant>,
     /// Fixed-end forces of each member.
     fixed: Vec<[f64; 12]>,
     /// Each area's loads at its joints (6 per joint; empty without loads), for the story cuts.
     shell_loads: Vec<Vec<f64>>,
+    /// The automatic lateral loads per pattern, story and diaphragm, for the results.
+    lateral: Vec<crate::results::LateralLoad>,
+    /// The KDS wind patterns' response per story, for the results.
+    wind_response: Vec<crate::results::WindResponse>,
 }
 
 struct Elem {
@@ -74,9 +90,25 @@ struct Elem {
     arms: Option<[[f64; 3]; 2]>,
     /// Where the element starts (end i: its joint plus the arm).
     start: [f64; 3],
+    /// The frame's length between its joints (the drawn frame).
+    drawn: f64,
 }
 
 impl Elem {
+    /// A member load's distances (along the drawn frame, from joint i) to distances along the element: the
+    /// same share of each, so a load at a share of the drawn frame acts at that share of the element. They
+    /// differ only when an insertion point's joint offsets change the length between the element's ends
+    /// (offsets that differ at the two ends, or along local 1); a distributed load keeps its value per
+    /// length of the element. Measured: docs/phases/INSERTION_LOADS_STUDY.md.
+    fn load_scale(&self) -> f64 {
+        let l = self.props.l;
+        if self.arms.is_none() || (l - self.drawn).abs() <= 1e-12 * self.drawn {
+            1.0
+        } else {
+            l / self.drawn
+        }
+    }
+
     /// Sets `k_full` and `k_global` from the element's properties (its P-Delta axial force included).
     fn stiffen(&mut self) {
         self.k_full = elements::local_stiffness(&self.props);
@@ -131,7 +163,7 @@ impl Elem {
                         pd: 0.0,
                         as2: 0.0,
                         as3: 0.0,
-                        ..self.props
+                        ..self.props.clone()
                     });
                     let mut shape = ul;
                     frame::released_displacements(&plain, &[0.0; 12], &self.rel, &mut shape);
@@ -166,6 +198,8 @@ struct ShellEl {
     /// mid-plane and turn the joints through it. A warped quad's arms do not move its loads
     /// (docs/SOURCES.md).
     load_arm: Option<[f64; 3]>,
+    /// Whether its vanishing plate stiffness (a Membrane element's) has been added to `k_global`.
+    plated: bool,
 }
 
 impl ShellEl {
@@ -223,7 +257,7 @@ fn rigid_cap(off: &[f64; 2], l: f64, rz: [f64; 2]) -> f64 {
 
 pub fn analyze(model: &Model) -> Result<Results, Error> {
     let mut cases = Vec::new();
-    let mut r = analyze_each(model, &mut |c| {
+    let mut r = crate::cracked::analyze_each(model, &mut |c| {
         cases.push(c);
         Ok(())
     })?;
@@ -232,9 +266,10 @@ pub fn analyze(model: &Model) -> Result<Results, Error> {
 }
 
 /// [`analyze`] handing each case's results to `out` as soon as they are known, in the same order, and
-/// returning the rest (`cases` empty). A combination with a maximum and a minimum takes its parts as
-/// they are solved (two running results, see [`combine::Order`]), so a model with many load cases
-/// and combinations needs the memory of a few results.
+/// returning the rest (`cases` empty). A combination with a maximum and a minimum is worked out at its
+/// turn from a store of its parts' values, in memory as far as the free memory allows and in a
+/// temporary file beyond it (see [`combine::Order`]), so a model with many load cases and combinations
+/// needs the memory of a few results.
 ///
 /// A modal case that fails (no convergence, modes proven missing) does not take the other cases with
 /// it: the analysis is made again without it, and without the response spectrum cases and the
@@ -244,7 +279,7 @@ pub fn analyze_each(
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
 ) -> Result<Results, Error> {
     let mut modal_failed = None;
-    let first = analyze_run(model, out, &mut modal_failed);
+    let first = analyze_run(model, out, &mut modal_failed, None, None, None);
     // The modal case comes before any case is handed on, so nothing has reached `out` yet.
     let (Err(error), Some(case)) = (&first, modal_failed) else {
         return first;
@@ -253,15 +288,9 @@ pub fn analyze_each(
         Error::Invalid(msg) => msg.clone(),
         other => other.to_string(),
     };
-    let mut rest = model.clone();
-    let spectrum: Vec<Id> = rest.spectrum_cases.iter().map(|c| c.id.clone()).collect();
-    for id in std::iter::once(case.clone()).chain(spectrum) {
-        if !rest.not_run.contains(&id) {
-            rest.not_run.push(id);
-        }
-    }
+    let rest = without_modal(model, &case);
     // Nothing else to analyse (or the rest fails too): the modal case's own error stands.
-    let Ok(mut results) = analyze_run(&rest, out, &mut None) else {
+    let Ok(mut results) = analyze_run(&rest, out, &mut None, None, None, None) else {
         return first;
     };
     results.notes.insert(
@@ -277,19 +306,114 @@ pub fn analyze_each(
     Ok(results)
 }
 
+/// The model a run goes on with after its modal case `case` failed (see [`analyze_each`]): that case and
+/// the response spectrum cases set not to run, which also leaves out the combinations that need them.
+/// Results worked out later from such a run's results are worked out on this model.
+pub fn without_modal(model: &Model, case: &Id) -> Model {
+    let mut rest = model.clone();
+    let spectrum: Vec<Id> = rest.spectrum_cases.iter().map(|c| c.id.clone()).collect();
+    for id in std::iter::once(case.clone()).chain(spectrum) {
+        if !rest.not_run.contains(&id) {
+            rest.not_run.push(id);
+        }
+    }
+    rest
+}
+
+/// The memory a model's analysis needs and the plan it would be made with, worked out as a run does
+/// before factorizing (the equations ordered, nothing large made), without running it. Stops with
+/// `too_big_for_memory` as the run would.
+pub fn estimate(model: &Model) -> Result<crate::memory::Estimate, Error> {
+    let mut slot = None;
+    let run = analyze_run(
+        model,
+        &mut |_| Ok(()),
+        &mut None,
+        Some(&mut slot),
+        None,
+        None,
+    );
+    match slot {
+        Some(estimate) => Ok(estimate),
+        None => Err(run
+            .err()
+            .unwrap_or_else(|| Error::Invalid("no estimate made".into()))),
+    }
+}
+
+/// Works out results of a model's cases after its run, from their displacements (see [`crate::later`]):
+/// the run's set-up is made (no factorization, no solve) and `session` is called with the function that
+/// works a kind of a case out. `state` is the run's [`Results::run_state`] (needed with P-Delta from
+/// loads, and where the run plated floors after its factorization).
+pub fn with_results_context(
+    model: &Model,
+    state: Option<&crate::later::RunState>,
+    session: &mut dyn FnMut(&crate::later::Derive) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let context = crate::later::Context { state, session };
+    analyze_run(model, &mut |_| Ok(()), &mut None, None, Some(context), None).map(|_| ())
+}
+
+/// Makes one kind of results of every case again from what the run stored (see [`crate::later::Replay`]),
+/// handing each case on to `out` in the run's order: load cases, spectrum cases and combinations alike.
+pub fn replay(
+    model: &Model,
+    replay: crate::later::Replay,
+    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
+) -> Result<(), Error> {
+    analyze_run(model, out, &mut None, None, None, Some(replay)).map(|_| ())
+}
+
+/// Gives a result the id and step it is shown with (`crate::model::shown_id`); false for a combination made
+/// only to work others out.
+fn shown_as(c: &mut CaseResults) -> bool {
+    match crate::model::shown_id(&c.id) {
+        None => false,
+        Some((id, step)) => {
+            c.id = id;
+            if let Some(n) = step {
+                c.step = Some(crate::results::Step::Number(n));
+            }
+            true
+        }
+    }
+}
+
 /// [`analyze_each`] proper. `modal_failed` is set to the modal case's name when the error returned is
-/// that case's failure.
+/// that case's failure. With `context`, nothing is solved: the set-up serves requests for results worked
+/// out later and the run ends there.
 fn analyze_run(
     model: &Model,
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
     modal_failed: &mut Option<Id>,
+    estimate_only: Option<&mut Option<crate::memory::Estimate>>,
+    context: Option<crate::later::Context<'_>>,
+    replay: Option<crate::later::Replay<'_>>,
 ) -> Result<Results, Error> {
     let mut clock = Clock::new();
+    // Results are handed on under the ids they are shown with: a step of a multi-step case or combination
+    // as its id and step number; a combination made only to work others out is not handed on.
+    let mut shown = |mut c: CaseResults| -> Result<(), Error> {
+        if shown_as(&mut c) {
+            out(c)
+        } else {
+            Ok(())
+        }
+    };
+    let out: &mut dyn FnMut(CaseResults) -> Result<(), Error> = &mut shown;
+    let (fitted, load_note) = model.with_fitted_frame_loads();
+    let model = &*fitted;
     model.validate()?;
     let (run, run_note) = model.for_run()?;
     let model = &*run.with_patterns()?;
     // Members follow the end-order rule (end i at the lower Z, then X, then Y), so end i/j results are
     // independent of the drawing direction.
+    // The kinds of results this run works out (see `crate::later::set_at_run`); `primary` always.
+    let at_run = match &replay {
+        Some(r) => vec![crate::later::Kind::Primary, r.kind],
+        None => crate::later::at_run(),
+    };
+    let make = |k: crate::later::Kind| at_run.contains(&k);
     let (oriented, reversed) = model.oriented();
     let model = &oriented;
     let n_nodes = model.nodes.len();
@@ -299,7 +423,8 @@ fn analyze_run(
         .enumerate()
         .map(|(i, n)| (&n.id, i))
         .collect();
-    let mut notes: Vec<String> = run_note.into_iter().collect();
+    let mut notes: Vec<String> = run_note.into_iter().chain(load_note).collect();
+    notes.extend(model.beam_torsion_notes());
     if !reversed.is_empty() {
         let ids: Vec<String> = reversed.iter().map(|id| id.to_string()).collect();
         notes.push(format!(
@@ -320,8 +445,9 @@ fn analyze_run(
             let (a, b) = (&model.nodes[ni], &model.nodes[nj]);
             let mat = model.material(&e.material).unwrap();
             let sec = model.section(&e.section).unwrap();
-            // Property modifiers: the section's times the frame's own.
-            let m = model.frame_modifiers(e);
+            // Property modifiers: the section's times the frame's own (a beam's torsion modifier of 1 replaced
+            // by the model's beam torsion factor when it has one).
+            let m = model.stiffness_modifiers(e);
             // Rigid-zone factor of each end in each bending plane: a release makes the whole offset at
             // its end rigid in its own plane (V2 or M3: the 1-2 plane; V3 or M2: the 1-3 plane), P and T
             // change nothing (the hinge sits at the clear-length end, the offset behind it does
@@ -348,21 +474,43 @@ fn analyze_run(
             };
             let d = axes::sub(ends[1], ends[0]);
             let l = axes::dot(d, d).sqrt();
+            // A frame mirrored about one local axis (2 or 3, not both) mirrors its section: the product of
+            // inertia changes sign, and the member bends about the mirrored principal axes.
+            let mirrored = e.insertion.is_some_and(|i| i.mirror2 != i.mirror3);
+            let i23 = if mirrored { -sec.I23 } else { sec.I23 };
             let bend = Principal::of(
                 sec.I33 * m.I33,
                 sec.I22 * m.I22,
-                sec.I23 * (m.I22 * m.I33).sqrt(),
+                i23 * (m.I22 * m.I33).sqrt(),
                 sec.As2 * m.As2,
                 sec.As3 * m.As3,
             );
+            let (ev, gv) = (mat.e, mat.shear_modulus());
+            // A nonprismatic section: its rigidities along the element, and those at its middle as the
+            // scalar properties (they give its P-Delta geometric stiffness; measured, docs/SOURCES.md).
+            let profile = model.nonprismatic_profile(e, l, *off, &m, ev, gv);
+            let (sa, sj, bend) = match &profile {
+                Some(pr) => {
+                    let r = pr.at(l / 2.0);
+                    let bend = Principal {
+                        i22: r.ei22 / ev,
+                        i33: r.ei33 / ev,
+                        as2: r.gas2 / gv,
+                        as3: r.gas3 / gv,
+                        turn: 0.0,
+                    };
+                    (r.ea / ev, r.gj / gv, bend)
+                }
+                None => (sec.A * m.A, sec.J * m.J, bend),
+            };
             let props = Props {
                 kind: e.kind,
-                e: mat.e,
-                g: mat.shear_modulus(),
-                a: sec.A * m.A,
+                e: ev,
+                g: gv,
+                a: sa,
                 i22: bend.i22,
                 i33: bend.i33,
-                j: sec.J * m.J,
+                j: sj,
                 as2: bend.as2,
                 as3: bend.as3,
                 l,
@@ -375,6 +523,8 @@ fn analyze_run(
                 oi: off[0],
                 oj: off[1],
                 pd: 0.0,
+                profile: profile.map(std::sync::Arc::new),
+                x0: 0.0,
             };
             let geo = axes::local_axes(ends[0], ends[1], e.angle);
             let mut el = Elem {
@@ -388,6 +538,7 @@ fn analyze_run(
                 k_global: [[0.0; 12]; 12],
                 arms,
                 start: ends[0],
+                drawn: length(a, b),
             };
             el.stiffen();
             el
@@ -395,78 +546,56 @@ fn analyze_run(
         .collect();
 
     // Areas: one shell element each (Phase 3a has no hidden mesh).
-    let mut shells: Vec<ShellEl> = model
-        .areas
-        .iter()
-        .map(|a| {
-            let nodes: Vec<usize> = a.nodes.iter().map(|id| node_index[id]).collect();
-            let pts: Vec<[f64; 3]> = nodes.iter().map(|&n| coords(&model.nodes[n])).collect();
-            let sec = model.area_section(&a.section).expect("validated");
-            let (mat_id, t) = sec.analysed();
-            let mat = model.material(mat_id).expect("validated");
-            let ax = axes::area_axes(&pts, a.angle);
-            // An insertion point that changes the stiffness: the element lies on the shell's mid-plane,
-            // tied to the joints by rigid arms along local 3. A warped quad: the flat element on its
-            // mean plane, tied to the joints by rigid arms along the normal.
-            let ins = model.area_arm(a, ax[2]);
-            let warp = crate::area::warp_arms(&pts, &ax);
-            let arm: Option<Vec<[f64; 3]>> = match (ins, warp) {
-                (None, None) => None,
-                (i, w) => Some(
-                    (0..pts.len())
-                        .map(|k| {
-                            let wk = w.as_ref().map_or([0.0; 3], |w| w[k]);
-                            axes::add(wk, i.unwrap_or([0.0; 3]))
-                        })
-                        .collect(),
-                ),
-            };
-            let at: Vec<[f64; 3]> = pts
-                .iter()
-                .enumerate()
-                .map(|(k, p)| arm.as_ref().map_or(*p, |e| axes::add(*p, e[k])))
-                .collect();
-            let shell = Shell::with_modifiers(
-                sec.kind,
-                &at,
-                ax,
-                mat.e,
-                mat.poisson(),
-                t,
-                model.area_modifiers(a).stiffness(),
-            );
-            let k_global = match &arm {
-                Some(e) => crate::arms::stiffness(&shell.k_global(), e),
-                None => shell.k_global(),
-            };
-            ShellEl {
-                nodes,
-                k_global,
-                shell,
-                arm,
-                load_arm: ins,
-            }
-        })
-        .collect();
-    let warnings: Vec<String> = model
-        .areas
-        .iter()
-        .filter_map(|a| {
-            let pts: Vec<[f64; 3]> = a
-                .nodes
-                .iter()
-                .map(|id| coords(&model.nodes[node_index[id]]))
-                .collect();
-            area::shape_warning(&pts).map(|w| format!("{} ({w})", a.id))
-        })
-        .collect();
-    if !warnings.is_empty() {
-        notes.push(format!(
-            "Badly shaped areas, results less accurate: {}",
-            warnings.join(", ")
-        ));
-    }
-
+    // Each shell's stiffness on its own: worked out on several threads, in the areas' order.
+    let mut shells: Vec<ShellEl> = crate::parallel::map(&model.areas, |a| {
+        let nodes: Vec<usize> = a.nodes.iter().map(|id| node_index[id]).collect();
+        let pts: Vec<[f64; 3]> = nodes.iter().map(|&n| coords(&model.nodes[n])).collect();
+        let sec = model.area_section(&a.section).expect("validated");
+        let (mat_id, t) = sec.analysed();
+        let mat = model.material(mat_id).expect("validated");
+        let ax = axes::area_axes(&pts, a.angle);
+        // An insertion point that changes the stiffness: the element lies on the shell's mid-plane,
+        // tied to the joints by rigid arms along local 3. A warped quad: the flat element on its
+        // mean plane, tied to the joints by rigid arms along the normal.
+        let ins = model.area_arm(a, ax[2]);
+        let warp = crate::area::warp_arms(&pts, &ax);
+        let arm: Option<Vec<[f64; 3]>> = match (ins, warp) {
+            (None, None) => None,
+            (i, w) => Some(
+                (0..pts.len())
+                    .map(|k| {
+                        let wk = w.as_ref().map_or([0.0; 3], |w| w[k]);
+                        axes::add(wk, i.unwrap_or([0.0; 3]))
+                    })
+                    .collect(),
+            ),
+        };
+        let at: Vec<[f64; 3]> = pts
+            .iter()
+            .enumerate()
+            .map(|(k, p)| arm.as_ref().map_or(*p, |e| axes::add(*p, e[k])))
+            .collect();
+        let shell = Shell::with_modifiers(
+            sec.kind,
+            &at,
+            ax,
+            mat.shell(),
+            t,
+            model.area_modifiers(a).stiffness(),
+        );
+        let k_global = match &arm {
+            Some(e) => crate::arms::stiffness(&shell.k_global(), e),
+            None => shell.k_global(),
+        };
+        ShellEl {
+            nodes,
+            k_global,
+            shell,
+            arm,
+            load_arm: ins,
+            plated: false,
+        }
+    });
     // Edge constraints: joints tied to an area's edge by hidden beams (see `elements::edge`).
     let areas_by_id: HashMap<&Id, &crate::model::Area> =
         model.areas.iter().rev().map(|a| (&a.id, a)).collect();
@@ -546,6 +675,7 @@ fn analyze_run(
         // The spring follows the wall's membrane modifiers: the smallest of f11, f22, f12
         // (measured, checks/wall_joint_probe.py group M).
         let fm = model.area_modifiers(a);
+        // An orthotropic wall: e1 whatever its material axes (measured, B79 WJ0 and WJ90).
         let e = mat.e * fm.f11.min(fm.f22).min(fm.f12);
         for (j, k, kk) in wall_joint::springs(&p, e, t, flags) {
             wall_springs.push(([sh.nodes[j], sh.nodes[k]], kk));
@@ -564,8 +694,11 @@ fn analyze_run(
     let bodies = Bodies::new(model)?;
     let mut levels = crate::diaphragm::levels(model)?;
     if !levels.is_empty() {
-        if model.dimension == crate::model::Dimension::Grid {
-            notes.push("Diaphragms do nothing in a plane grid (UX, UY and RZ are held)".into());
+        if model.dimension.no_lateral() {
+            notes.push(format!(
+                "Diaphragms do nothing in {} (UX, UY and RZ are held)",
+                model.dimension.name()
+            ));
             levels.clear();
         } else {
             notes.push(format!(
@@ -575,7 +708,62 @@ fn analyze_run(
             ));
         }
     }
-    let ties = Ties::new(n_nodes, &bodies, &levels, |n| coords(&model.nodes[n]));
+    let mut ties = Ties::new(n_nodes, &bodies, &levels, |n| coords(&model.nodes[n]));
+    // Linear links: fixed directions are constraints added to the ties (on restrained DOFs and the DOFs
+    // a plane model leaves out, a constraint holds by itself); springs are stiffness blocks below.
+    let linear_links = crate::links::linear_links(model, &node_index);
+    // (link, direction, index into `ties.taken`) of each fixed direction's equation, in the order taken.
+    let mut fixed_order: Vec<(usize, usize, usize)> = Vec::new();
+    {
+        let mut held = vec![false; n_nodes * NDF];
+        for s in &model.supports {
+            for (d, r) in s.restraints()?.iter().enumerate() {
+                held[node_index[&s.node] * NDF + d] |= *r;
+            }
+        }
+        for n in 0..n_nodes {
+            for &d in model.dimension.inactive() {
+                held[n * NDF + d] = true;
+            }
+        }
+        let mut redundant = 0;
+        for (li, l) in linear_links.iter().enumerate() {
+            // The rotations at end i come first as the dependent DOF; that decides only how the masses
+            // are passed on (`Ties::carry_mass`), except for a link fixed in all six directions: a rigid
+            // body, its masses carried in full.
+            let i = l.nodes[0] * NDF;
+            let lump = l.fixed != [true; 6];
+            for (d, eq) in l.constraints() {
+                match ties.constrain(&eq, &[i + 3, i + 4, i + 5], lump, |k| held[k]) {
+                    Some(_) => fixed_order.push((li, d, ties.taken.len() - 1)),
+                    None => redundant += 1,
+                }
+            }
+        }
+        if !linear_links.is_empty() {
+            notes.push(format!(
+                "Linear links: {} ({} fixed directions{})",
+                linear_links.len(),
+                linear_links
+                    .iter()
+                    .map(|l| l.fixed.iter().filter(|f| **f).count())
+                    .sum::<usize>(),
+                if redundant > 0 {
+                    format!(", {redundant} already held by restraints or other ties")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+
+    // A rigid diaphragm's mass-only joints (floor corners disconnected or in another diaphragm): their
+    // lateral mass follows the master as if they were tied.
+    if !model.dimension.no_lateral() {
+        ties.tie_masses(&crate::diaphragm::groups(model)?, |n| {
+            coords(&model.nodes[n])
+        });
+    }
 
     // Restraints: supports, plane-frame DOFs, then DOFs nothing stiffens. Slaves have no equations.
     let mut restrained = vec![false; n_nodes * NDF];
@@ -683,14 +871,19 @@ fn analyze_run(
             Block::carried(&el.nodes, flat, &ties)
         })
         .collect();
-    for sh in &shells {
-        blocks.push(Block::carried(&sh.nodes, sh.k_global.clone(), &ties));
-    }
+    blocks.extend(crate::parallel::map(&shells, |sh| {
+        Block::carried(&sh.nodes, sh.k_global.clone(), &ties)
+    }));
     for (ids, kc) in &edges {
         blocks.push(Block::carried(ids, kc.clone(), &ties));
     }
     for (ids, kc) in &wall_springs {
         blocks.push(Block::carried(ids, kc.clone(), &ties));
+    }
+    for l in &linear_links {
+        if let Some(kc) = l.stiffness() {
+            blocks.push(Block::carried(&l.nodes, kc, &ties));
+        }
     }
     for n in (0..n_nodes).filter(|&n| spring[n].iter().any(|k| *k > 0.0) || has_spread[n]) {
         let mut flat = vec![0.0; NDF * NDF];
@@ -703,6 +896,27 @@ fn analyze_run(
         blocks.push(Block::carried(&[n], flat, &ties));
     }
     clock.lap("analysis: element stiffness, ties");
+    // What a block is, for a message that names it (the blocks in the order made above).
+    let block_counts = [elems.len(), shells.len(), edges.len(), wall_springs.len()];
+    let block_name = |b: usize| -> String {
+        let [frames, areas, ties, joints] = block_counts;
+        if b < frames {
+            format!("frame {}", model.frames[b].id)
+        } else if b < frames + areas {
+            format!("area {}", model.areas[b - frames].id)
+        } else if b < frames + areas + ties {
+            let ec = &model.edge_constraints[b - frames - areas];
+            format!(
+                "the tie of joint {} to an edge of area {}",
+                ec.node, ec.area
+            )
+        } else if b < frames + areas + ties + joints {
+            let area = spring_area[b - frames - areas - ties];
+            format!("the frame-to-wall joint of area {}", model.areas[area].id)
+        } else {
+            "a link or a spring".to_string()
+        }
+    };
 
     // Each DOF's stiffness diagonal, and the largest part of it that one element gives (several rows of
     // an element can share a carrier DOF, so an element's part is summed first).
@@ -728,12 +942,51 @@ fn analyze_run(
             largest_part[dof] = largest_part[dof].max(v.abs());
         }
     }
+    // The largest diagonal one element (or spring) gives each DOF at its own joints, before carrying: a
+    // diaphragm joint's UX, UY and RZ, and a tied joint's DOFs, go to other joints, but what its elements
+    // give it there still sizes the joint.
+    let mut own_part = vec![0.0f64; n_nodes * NDF];
+    {
+        let mut note = |nodes: &[usize], k: &[f64]| {
+            let size = NDF * nodes.len();
+            for a in 0..size {
+                let dof = nodes[a / NDF] * NDF + a % NDF;
+                own_part[dof] = own_part[dof].max(k[a * size + a].abs());
+            }
+        };
+        for el in &elems {
+            let flat: Vec<f64> = el.k_global.iter().flatten().copied().collect();
+            note(&el.nodes, &flat);
+        }
+        for sh in &shells {
+            note(&sh.nodes, &sh.k_global);
+        }
+        for (ids, kc) in &edges {
+            note(ids, kc);
+        }
+        for (ids, kc) in &wall_springs {
+            note(ids, kc);
+        }
+        for l in &linear_links {
+            if let Some(kc) = l.stiffness() {
+                note(&l.nodes, &kc);
+            }
+        }
+        for n in 0..n_nodes {
+            for r in 0..NDF {
+                let v = (spread[n][r][r] + spring[n][r]).abs();
+                own_part[n * NDF + r] = own_part[n * NDF + r].max(v);
+            }
+        }
+    }
     // What a DOF's diagonal is judged against: the largest part among its joint's three translations,
-    // or three rotations.
+    // or three rotations, carried or before carrying (so a diaphragm joint is judged as the same joint
+    // outside a diaphragm; at a joint that keeps all its DOFs the two are the same).
     let own_scale = |k: usize| -> f64 {
         let first = k - k % 3;
         largest_part[first..first + 3]
             .iter()
+            .chain(&own_part[first..first + 3])
             .cloned()
             .fold(0.0, f64::max)
     };
@@ -786,7 +1039,12 @@ fn analyze_run(
             skipped.join("; ")
         ));
     }
-    let masses = if model.modal.is_some() || !groups.is_empty() || pd_method == PDeltaMethod::Mass {
+    let seismic = model.load_cases.iter().any(|c| !c.seismic_loads.is_empty());
+    let masses = if model.modal.is_some()
+        || !groups.is_empty()
+        || pd_method == PDeltaMethod::Mass
+        || seismic
+    {
         let corners = |ai: usize, qz: f64| -> Vec<f64> {
             shells[ai]
                 .shell
@@ -799,6 +1057,8 @@ fn analyze_run(
     } else {
         Vec::new()
     };
+    // Each diaphragm's centre of mass per story and the joint whose motion is carried there.
+    let cm_plan = crate::diaphragm::MotionPlan::new(model, &groups, &masses);
     // Joints with something attached (user wind loads tied to the nearest joint use only those).
     let mut attached = vec![false; n_nodes];
     for id in model
@@ -812,21 +1072,45 @@ fn analyze_run(
     {
         attached[node_index[id]] = true;
     }
-    // The floor element of a semi-rigid level under a point (in plan), with its shape function values.
+    // The floor element of a semi-rigid level under a point (in plan), with its shape function values: the
+    // first element, in the model's order, whose corners are all the level's and that holds the point. Each
+    // level's elements are indexed once, when a load first asks (a model's generated story loads come as a
+    // row per joint, hundreds of thousands of them).
     let shell_nodes: Vec<Vec<usize>> = shells.iter().map(|sh| sh.nodes.clone()).collect();
+    let floor_index: Vec<std::sync::OnceLock<crate::area::PlanIndex>> =
+        groups.iter().map(|_| std::sync::OnceLock::new()).collect();
+    let plan = |nodes: &[usize]| -> Vec<[f64; 2]> {
+        nodes
+            .iter()
+            .map(|&n| [model.nodes[n].x, model.nodes[n].y])
+            .collect()
+    };
     let floor = |g: &crate::diaphragm::Level, p: (f64, f64)| -> Option<Vec<(usize, f64)>> {
-        let mine: std::collections::HashSet<usize> = g.joints.iter().copied().collect();
-        shell_nodes.iter().find_map(|nodes| {
-            if !nodes.iter().all(|n| mine.contains(n)) {
-                return None;
-            }
-            let pts: Vec<[f64; 2]> = nodes
-                .iter()
-                .map(|&n| [model.nodes[n].x, model.nodes[n].y])
-                .collect();
-            let s = crate::area::plan_shape(&pts, [p.0, p.1])?;
+        let shape = |nodes: &[usize]| {
+            let s = crate::area::plan_shape(&plan(nodes), [p.0, p.1])?;
             Some(nodes.iter().copied().zip(s).collect())
-        })
+        };
+        let Some(k) = groups.iter().position(|h| std::ptr::eq(h, g)) else {
+            let mine: std::collections::HashSet<usize> = g.mass_joints().collect();
+            return shell_nodes
+                .iter()
+                .filter(|nodes| nodes.iter().all(|n| mine.contains(n)))
+                .find_map(|nodes| shape(nodes));
+        };
+        let index = floor_index[k].get_or_init(|| {
+            let mine: std::collections::HashSet<usize> = g.mass_joints().collect();
+            let own: Vec<(usize, Vec<[f64; 2]>)> = shell_nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, nodes)| nodes.iter().all(|n| mine.contains(n)))
+                .map(|(i, nodes)| (i, plan(nodes)))
+                .collect();
+            crate::area::PlanIndex::new(own)
+        });
+        index
+            .candidates([p.0, p.1])
+            .iter()
+            .find_map(|&i| shape(&shell_nodes[i]))
     };
     let element_index: HashMap<&Id, usize> = model
         .frames
@@ -841,6 +1125,176 @@ fn analyze_run(
         .map(|(i, a)| (&a.id, i))
         .collect();
     clock.lap("analysis: masses");
+
+    // An automatic restraint holds a DOF only if no load reaches it in any case: a loaded DOF that almost
+    // nothing holds (members released at both ends, Membrane floors) keeps its equation and is solved as it
+    // stands, as the reference program does, instead of being a hidden support or refusing the run.
+    let mut loaded_free: Vec<(usize, Id, f64)> = Vec::new();
+    if auto_restrained.contains(&true) {
+        let none = vec![true; n_nodes * NDF];
+        let no_map = DofMap::new(n_nodes, &none, &[]);
+        let not_restrained = vec![false; n_nodes * NDF];
+        let placeholder_periods: Vec<(f64, [f64; 6])> = vec![(1.0, [1.0; 6]); 3];
+        let cx = LoadContext {
+            model,
+            elems: &elems,
+            shells: &shells,
+            node_index: &node_index,
+            element_index: &element_index,
+            area_index: &area_index,
+            inactive,
+            ties: &ties,
+            map: &no_map,
+            auto_restrained: &not_restrained,
+            groups: &groups,
+            masses: &masses,
+            attached: &attached,
+            floor: &floor,
+            // Which directions a load reaches does not depend on the period's value: a placeholder lets a
+            // seismic case that takes its period from the modes be made here too.
+            periods: &placeholder_periods,
+            modes: None,
+        };
+        let mut worst: HashMap<usize, (Id, f64)> = HashMap::new();
+        let p_delta_load = model.p_delta_load();
+        // A Ritz case's starting load patterns too: their loads are made like a load case's.
+        let ritz_starts = model
+            .modal
+            .iter()
+            .filter(|mc| mc.kind == ModalType::Ritz)
+            .flat_map(|mc| mc.starts.iter().filter_map(|st| st.loads.as_deref()));
+        for case in model
+            .load_cases
+            .iter()
+            .chain(p_delta_load.iter())
+            .chain(ritz_starts)
+        {
+            // A case that cannot be made at all is reported at its turn.
+            let Ok((loaded, _)) = case_loads(&cx, case, None, &mut Vec::new()) else {
+                continue;
+            };
+            let f = carried_forces(&elems, &ties, &loaded, n_nodes).total;
+            let largest = f.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for (k, v) in f.iter().enumerate() {
+                if auto_restrained[k] && v.abs() > LOADED_FREE * largest {
+                    let w = worst.entry(k).or_insert((case.id.clone(), 0.0));
+                    if v.abs() > w.1.abs() {
+                        *w = (case.id.clone(), *v);
+                    }
+                }
+            }
+        }
+        for (&k, (case, v)) in &worst {
+            restrained[k] = false;
+            auto_restrained[k] = false;
+            loaded_free.push((k, case.clone(), *v));
+        }
+        if !loaded_free.is_empty() {
+            loaded_free.sort_by_key(|x| x.0);
+            // The Membrane elements at such a joint give it their vanishing plate stiffness (the share an
+            // edge tie keeps, `edge::MEMBRANE_BENDING` of a Shell-Thin element's), so that it moves as far as
+            // that stiffness lets it, as in the reference program, not as far as a tiny stiffness put in.
+            let at_joint: std::collections::HashSet<usize> =
+                loaded_free.iter().map(|x| x.0 / NDF).collect();
+            plate_at(&at_joint, &mut shells, &mut blocks, elems.len(), &ties);
+            followers = Followers::new(&shells, &auto_restrained);
+            let listed: Vec<String> = loaded_free
+                .iter()
+                .take(20)
+                .map(|(k, case, v)| {
+                    format!(
+                        "{} {} ({case}: {v:.4})",
+                        model.nodes[k / NDF].id,
+                        DOF_NAMES[k % NDF].to_uppercase()
+                    )
+                })
+                .collect();
+            let more = loaded_free.len().saturating_sub(20);
+            notes.push(format!(
+                "Warning: {} joint direction(s) carry load but are held by almost nothing there (members \
+                 released at both ends, Membrane floors); they are solved as they stand, and their \
+                 displacements are not real deflections: {}{}. Hold them (a column, a member without \
+                 releases, a floor that bends) or move the load",
+                loaded_free.len(),
+                listed.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
+        }
+    }
+
+    // A joint's rotations can have a free direction that no single global axis shows: every member released
+    // for moment there, one keeping its torsion about a skewed axis, so RX and RY each get some stiffness and
+    // their mix none. Where Membrane elements meet such a joint, they give it their vanishing plate stiffness
+    // (as at a loaded joint), which is what holds it in the reference program; elsewhere the factorization
+    // finds the direction and the unstable-structure rule applies.
+    {
+        let membrane: Vec<bool> = {
+            let mut at = vec![false; n_nodes];
+            for sh in &shells {
+                if sh.shell.membrane_plate_global().is_some() {
+                    for &n in &sh.nodes {
+                        at[n] = true;
+                    }
+                }
+            }
+            at
+        };
+        let mut rot: HashMap<usize, [f64; 9]> = HashMap::new();
+        for blk in &blocks {
+            let size = blk.size();
+            for a in 0..size {
+                let da = blk.dof(a);
+                let (na, ra) = (da / NDF, da % NDF);
+                if ra < 3 || !membrane[na] {
+                    continue;
+                }
+                for b in 0..size {
+                    let db = blk.dof(b);
+                    if db / NDF == na && db % NDF >= 3 {
+                        rot.entry(na).or_insert([0.0; 9])[(ra - 3) * 3 + db % NDF - 3] +=
+                            blk.k[a * size + b];
+                    }
+                }
+            }
+        }
+        let mut free_turn: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for (&n, k) in &rot {
+            let own: Vec<usize> = (0..3)
+                .filter(|&r| ties.own[n * NDF + 3 + r] && !restrained[n * NDF + 3 + r])
+                .collect();
+            if own.len() < 2 {
+                continue;
+            }
+            let m = own.len();
+            let sub: Vec<f64> = own
+                .iter()
+                .flat_map(|&r| own.iter().map(move |&c| k[r * 3 + c]))
+                .collect();
+            let scale = own_scale(n * NDF + 3);
+            let (values, _) = crate::eigen::jacobi(&sub, m);
+            let lowest = values.iter().cloned().fold(f64::INFINITY, f64::min);
+            if scale > 0.0 && lowest <= ZERO_STIFFNESS * scale {
+                free_turn.insert(n);
+            }
+        }
+        if !free_turn.is_empty() {
+            plate_at(&free_turn, &mut shells, &mut blocks, elems.len(), &ties);
+            followers = Followers::new(&shells, &auto_restrained);
+            let mut ids: Vec<String> = free_turn
+                .iter()
+                .map(|&n| model.nodes[n].id.to_string())
+                .collect();
+            ids.sort();
+            let more = ids.len().saturating_sub(20);
+            ids.truncate(20);
+            notes.push(format!(
+                "Joints where every member is released for moment and only Membrane floors hold a rotation: \
+                 held by the floors' vanishing plate stiffness: {}{}",
+                ids.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ));
+        }
+    }
 
     // Number equations in a fill-reducing order: joints that share an element, and the carriers of a
     // tied joint (its mass couples them), are neighbours.
@@ -862,7 +1316,8 @@ fn analyze_run(
             }
         }
     }
-    let map = DofMap::new(n_nodes, &no_equation, &connections);
+    let xyz: Vec<[f64; 3]> = model.nodes.iter().map(|n| [n.x, n.y, n.z]).collect();
+    let map = DofMap::placed_reused(n_nodes, &no_equation, &connections, Some(&xyz));
     timing::note(|| {
         let (count, largest) = map.pattern.supernodes();
         let entries = map.pattern.factor_entries();
@@ -877,12 +1332,52 @@ fn analyze_run(
         )
     });
     clock.lap("analysis: equation order and factor structure");
+    // Load cases, then one-valued combinations as cases with the scaled loads.
+    let mut linear: Vec<(LoadCase, Option<ComboType>)> =
+        model.load_cases.iter().map(|c| (c.clone(), None)).collect();
+    for c in &model.load_combinations {
+        if let Some(lc) = combine::as_linear_case(model, c) {
+            linear.push((lc, Some(c.kind)));
+        }
+    }
+    // Where each case has point loads inside frames: a combination with a maximum and a minimum has
+    // stations at both sides of its parts' point loads.
+    let mut points: HashMap<Id, Vec<(usize, f64)>> = HashMap::new();
+    for (c, _) in &linear {
+        let mut at = Vec::new();
+        for ml in &c.frame_loads {
+            if !matches!(ml, FrameLoad::Point { .. }) {
+                continue;
+            }
+            let ei = element_index[ml.frame()];
+            let el = &elems[ei];
+            let l = el.props.l;
+            let tol = 1e-9 * l;
+            for ld in resolve(ml, &el.geo, &el.axes, l, el.load_scale()).1 {
+                match ld {
+                    LocalLoad::Point { at: x, .. } if x > tol && x < l - tol => at.push((ei, x)),
+                    _ => {}
+                }
+            }
+        }
+        if !at.is_empty() {
+            points.insert(c.id.clone(), at);
+        }
+    }
     // Will it fit in memory? The factor's size is known now, before anything large is made (see
-    // `crate::memory`).
-    {
+    // `crate::memory`). What it leaves of the free memory may hold the combinations' parts.
+    let (plan, plan_note) = if context.is_some() || replay.is_some() {
+        // Nothing is factorized; a replay keeps the combinations' parts in memory as far as the memory
+        // free now allows (the set-up above is made already), the rest in the temporary file.
+        let one = crate::memory::Plan {
+            threads: 1,
+            batch: 1,
+            part_allowance: crate::memory::replay_allowance(),
+        };
+        (one, None)
+    } else {
         let single = |c: &&crate::model::LoadCombination| combine::is_single(model, c);
-        // Running maximum and minimum of a combination with two values: one pair per level of such
-        // combinations inside it.
+        // Combinations with a maximum and a minimum nested inside each other, counting itself.
         fn levels(model: &Model, c: &crate::model::LoadCombination) -> usize {
             1 + c
                 .items
@@ -894,7 +1389,7 @@ fn analyze_run(
                 .max()
                 .unwrap_or(0)
         }
-        let need = crate::memory::Need::of(&crate::memory::Sizes {
+        let sizes = crate::memory::Sizes {
             equations: map.n_eq,
             joints: n_nodes,
             frames: elems.len(),
@@ -902,344 +1397,553 @@ fn analyze_run(
             corners: shells.iter().map(|sh| sh.nodes.len()).sum(),
             stations: STATIONS,
             factor_entries: map.pattern.factor_entries(),
-            work: map.pattern.work_bytes(crate::parallel::threads()),
-            batch: SOLVE_BATCH.min(
-                model.load_cases.len() + model.load_combinations.iter().filter(single).count(),
-            ),
+            work: 0,
+            batch: 0,
             modes: model.modal.as_ref().map_or(0, |mc| mc.modes),
-            running_levels: model
+            levels: model
                 .load_combinations
                 .iter()
                 .filter(|c| !single(c))
                 .map(|c| levels(model, c))
-                .sum(),
-        });
-        timing::note(|| need.describe(crate::memory::available()));
-        need.check(map.n_eq)?;
-    }
-    let mut stiffness = SymMatrix::new(map.pattern.clone());
-    assemble(&blocks, &map, &mut stiffness);
-    clock.lap("analysis: assembly");
-    // An unstable structure (a direction without stiffness) stops the analysis, or goes on with a tiny
-    // stiffness in each such direction (`mended`: the equations, also of the factorizations with
-    // P-Delta), as the model asks.
-    let mend = model.on_instability == crate::model::OnInstability::Continue;
-    let mut mended: Vec<crate::sparse::Mended> = Vec::new();
-    let factorized = if mend {
-        let (k, cond, found) = stiffness.factorize_mended();
-        mended = found;
-        Ok((k, cond))
-    } else {
-        stiffness.factorize()
-    };
-    // The equations mended in the factor now in use: the modal case holds them.
-    let mut held: Vec<usize> = mended.iter().map(|m| m.equation).collect();
-    clock.lap("analysis: factorization");
-    let mut k = match factorized {
-        Err(eq) => {
-            let (node, d) = map.locate(eq);
-            return Err(Error::Unstable {
-                node: model.nodes[node].id.clone(),
-                dof: DOF_NAMES[d],
-            });
+                .max()
+                .unwrap_or(0),
+            layouts: 0,
+            parts: 0,
+            matrix_entries: map.pattern.entries(),
+        };
+        let (layouts, parts) = combine::stored_parts(model, &points);
+        let sizes = crate::memory::Sizes {
+            layouts,
+            parts,
+            ..sizes
+        };
+        let cases = model.load_cases.len() + model.load_combinations.iter().filter(single).count();
+        let estimate = crate::memory::with_factor(
+            crate::memory::plan(
+                &sizes,
+                |t| map.pattern.work_bytes(t),
+                crate::parallel::threads(),
+                SOLVE_BATCH.min(cases),
+                map.n_eq,
+            )?,
+            map.pattern.operations(),
+            map.pattern.supernodes().1,
+        );
+        timing::note(|| estimate.describe());
+        let note = estimate.note();
+        if let Some(slot) = estimate_only {
+            *slot = Some(estimate);
+            return Err(Error::Invalid(String::new()));
         }
-        Ok((k, cond)) => {
-            if cond.worst_ratio < ILL_CONDITIONED {
-                let (node, d) = map.locate(cond.worst_equation);
-                notes.push(format!(
-                    "Ill-conditioned stiffness: about {:.0} of 16 digits lost at node {} {} \
-                     (e.g. a very stiff member next to a very soft one); check the results",
-                    -cond.worst_ratio.log10(),
-                    model.nodes[node].id,
-                    DOF_NAMES[d]
+        (estimate.plan, note)
+    };
+    // The factorizations use the plan's threads; the results do not depend on them.
+    let _factor_threads = crate::parallel::cap_factor_threads(plan.threads);
+    if let Some(note) = plan_note {
+        notes.push(note);
+    }
+    // P-Delta from the mass: negative springs at the joints with mass (set below).
+    let mut mass_springs = vec![[0.0f64; NDF]; n_nodes];
+    // What results worked out later need from the run's factorizations and solves (see `crate::later`).
+    let mut run_state = crate::later::RunState::default();
+    // Working out results later (`context`): nothing is factorized or solved; the run's state is put back
+    // as the run made it: the floors plated after the factorization (first, as in the run), then P-Delta.
+    let later_state = match (&context, &replay) {
+        (Some(c), _) => c.state,
+        (_, Some(r)) => r.state,
+        _ => None,
+    };
+    let solved = if context.is_some() || replay.is_some() {
+        if let Some(state) = later_state.filter(|s| !s.plated.is_empty()) {
+            if state.plated.iter().any(|&n| n >= n_nodes) {
+                return Err(Error::Invalid(
+                    "results worked out later: the run's state is of another model".into(),
                 ));
             }
-            k
+            let at: std::collections::HashSet<usize> = state.plated.iter().copied().collect();
+            plate_at(&at, &mut shells, &mut blocks, elems.len(), &ties);
+            followers = Followers::new(&shells, &auto_restrained);
         }
-    };
-    // P-Delta (see `pdelta`): from here on the stiffness carries the geometric stiffness. From the mass:
-    // negative springs at the joints with mass. From loads: the P-Delta load's iterations on the
-    // stiffness just factorized give each frame its axial force, so its geometric stiffness.
-    let mut mass_springs = vec![[0.0f64; NDF]; n_nodes];
-    // Centres of rigidity of rigid levels (3D only): unit Fx, Fy and Mz at the master, the other levels
-    // free; the point where a force moves the level without turning it. All the unit loads are solved at
-    // once on a factorized stiffness: the one without the geometric stiffness of P-Delta from loads
-    // (worked out before that P-Delta, so that factor need not be kept), else the final one (the mass
-    // method's springs are in it).
-    let centres_of_rigidity = |factor: &Factor| -> HashMap<usize, (f64, f64)> {
-        let mut rigidity: HashMap<usize, (f64, f64)> = HashMap::new();
-        if model.dimension != crate::model::Dimension::ThreeD {
-            return rigidity;
-        }
-        let rigid: Vec<usize> = (0..groups.len())
-            .filter(|&gi| !groups[gi].semi_rigid)
-            .collect();
-        let units: Vec<(usize, usize)> = rigid
-            .iter()
-            .flat_map(|&gi| [0, 1, 5].map(|d| (groups[gi].joints[0], d)))
-            .collect();
-        let nrhs = units.len();
-        let mut rhs = vec![0.0f64; map.n_eq * nrhs];
-        let mut any = vec![false; nrhs];
-        for (r, &(n, d)) in units.iter().enumerate() {
-            let mut f = [0.0; NDF];
-            f[d] = 1.0;
-            for (c, fc) in ties.carried(n, &f) {
-                for (dd, v) in fc.iter().enumerate() {
-                    if let Some(e) = map.eq[c * NDF + dd] {
-                        rhs[e * nrhs + r] += v;
-                        any[r] |= *v != 0.0;
+        match pd_method {
+            PDeltaMethod::None => {}
+            PDeltaMethod::Mass => mass_springs = crate::pdelta::mass_springs(model, &masses),
+            PDeltaMethod::Loads => {
+                let Some(state) = later_state else {
+                    return Err(Error::Invalid(
+                        "results of a P-Delta run: the run's P-Delta state is needed".into(),
+                    ));
+                };
+                if state.axial.len() != elems.len() || state.u.len() != n_nodes * NDF {
+                    return Err(Error::Invalid(
+                        "results of a P-Delta run: the P-Delta state is of another model".into(),
+                    ));
+                }
+                for (el, p) in elems.iter_mut().zip(&state.axial) {
+                    el.props.pd = *p;
+                    el.stiffen();
+                }
+                for sh in shells.iter_mut() {
+                    let kg = sh.geometric(&state.u);
+                    for (a, b) in sh.k_global.iter_mut().zip(kg) {
+                        *a += b;
                     }
                 }
             }
         }
-        if nrhs > 0 {
-            factor.solve_many(&mut rhs, nrhs);
-        }
-        // The rotation about Z of the master under unit load r (None when it reaches no equation).
-        let mut u = vec![0.0f64; n_nodes * NDF];
-        let mut turn = |r: usize| -> Option<f64> {
-            if !any[r] {
-                return None;
-            }
-            for (kk, e) in map.eq.iter().enumerate() {
-                u[kk] = e.map_or(0.0, |e| rhs[e * nrhs + r]);
-            }
-            ties.place(&mut u);
-            let m = units[r].0;
-            Some(u[m * NDF + 5])
-        };
-        for (i, &gi) in rigid.iter().enumerate() {
-            let g = &groups[gi];
-            let m = g.joints[0];
-            if let (Some(tx), Some(ty), Some(tm)) = (turn(3 * i), turn(3 * i + 1), turn(3 * i + 2))
-            {
-                if tm != 0.0 {
-                    let (x0, y0) = (model.nodes[m].x, model.nodes[m].y);
-                    rigidity.insert(gi, (x0 - ty / tm, y0 + tx / tm));
+        None
+    } else {
+        Some({
+            let mut stiffness = SymMatrix::new(map.pattern.clone());
+            assemble(&blocks, &map, &mut stiffness);
+            clock.lap("analysis: assembly");
+            // An unstable structure (a direction without stiffness) stops the analysis, or goes on with a tiny
+            // stiffness in each such direction (`mended`: the equations, also of the factorizations with
+            // P-Delta), as the model asks.
+            let mend = model.on_instability == crate::model::OnInstability::Continue;
+            let mut mended: Vec<crate::sparse::Mended> = Vec::new();
+            let factorize = |stiffness: &SymMatrix| {
+                if mend {
+                    let (k, cond, found) = stiffness.factorize_mended();
+                    Ok((k, cond, found))
+                } else {
+                    stiffness.factorize().map(|(k, cond)| (k, cond, Vec::new()))
                 }
-            }
-        }
-        rigidity
-    };
-    let mut rigidity = (pd_method == PDeltaMethod::Loads).then(|| centres_of_rigidity(&k));
-    if pd_method != PDeltaMethod::None {
-        if pd_method == PDeltaMethod::Mass {
-            mass_springs = crate::pdelta::mass_springs(model, &masses);
-            for n in (0..n_nodes).filter(|&n| mass_springs[n].iter().any(|k| *k != 0.0)) {
-                let mut flat = vec![0.0; NDF * NDF];
-                for d in 0..NDF {
-                    flat[d * NDF + d] = mass_springs[n][d];
-                }
-                blocks.push(Block::carried(&[n], flat, &ties));
-            }
-        } else {
-            let load = model.p_delta_load().expect("the loads method has a load");
-            let cx = LoadContext {
-                model,
-                elems: &elems,
-                shells: &shells,
-                node_index: &node_index,
-                element_index: &element_index,
-                area_index: &area_index,
-                inactive,
-                ties: &ties,
-                map: &map,
-                auto_restrained: &auto_restrained,
-                groups: &groups,
-                masses: &masses,
-                attached: &attached,
-                floor: &floor,
             };
-            let (loaded, _) = case_loads(&cx, &load, None, &mut notes)?;
-            let (axial, u) = p_delta_axial(
-                &elems,
-                &shells,
-                &blocks,
-                &ties,
-                &map,
-                &mut followers,
-                &k,
-                &loaded,
-                mend,
-                &mut notes,
-            )?;
-            for (i, (el, p)) in elems.iter_mut().zip(axial).enumerate() {
-                el.props.pd = p;
-                el.stiffen();
-                let flat: Vec<f64> = el.k_global.iter().flatten().copied().collect();
-                blocks[i] = Block::carried(&el.nodes, flat, &ties);
-            }
-            for (i, sh) in shells.iter_mut().enumerate() {
-                let kg = sh.geometric(&u);
-                for (a, b) in sh.k_global.iter_mut().zip(kg) {
-                    *a += b;
+            // Directions without stiffness at joints a Membrane floor touches (a chain of members that can
+            // twist as a whole, more than one joint's rotations): the floors' vanishing plate stiffness holds
+            // them, as in the reference program; factorized again with it. Only directions the plate gives
+            // stiffness to count (out of the floor's plane: not a floor sliding or spinning in its plane).
+            // Under Stop the directions are found by a mended factorization of the stiffness that failed, so
+            // that Stop refuses only what Continue cannot hold either.
+            let deck_joints = |found: &[crate::sparse::Mended], shells: &[ShellEl]| {
+                let mut plate: HashMap<usize, [f64; NDF]> = HashMap::new();
+                if !found.is_empty() {
+                    for sh in shells.iter().filter(|sh| !sh.plated) {
+                        if let Some(k) = sh.shell.membrane_plate_global() {
+                            let size = NDF * sh.nodes.len();
+                            for (c, &n) in sh.nodes.iter().enumerate() {
+                                let d = plate.entry(n).or_insert([0.0; NDF]);
+                                for (r, v) in d.iter_mut().enumerate() {
+                                    let a = c * NDF + r;
+                                    *v += k[a * size + a];
+                                }
+                            }
+                        }
+                    }
                 }
-                blocks[elems.len() + i] = Block::carried(&sh.nodes, sh.k_global.clone(), &ties);
-            }
-        }
-        stiffness = SymMatrix::new(map.pattern.clone());
-        assemble(&blocks, &map, &mut stiffness);
-        // The first factor is not needed again: freed before the next is made, so only one is in
-        // memory at a time.
-        k.free();
-        let (f, _, negative, first) = if mend {
-            let (f, found) = stiffness.factorize_indefinite_mended();
-            held = found.iter().map(|m| m.equation).collect();
-            mended.extend(found);
-            f
-        } else {
-            stiffness.factorize_indefinite().map_err(|eq| {
-                let (node, d) = map.locate(eq);
-                Error::Unstable {
-                    node: model.nodes[node].id.clone(),
-                    dof: DOF_NAMES[d],
+                found
+                    .iter()
+                    .map(|m| map.locate(m.equation))
+                    .filter(|&(n, d)| {
+                        plate.get(&n).is_some_and(|p| {
+                            let kind = if d < 3 { &p[..3] } else { &p[3..] };
+                            let most = kind.iter().cloned().fold(0.0, f64::max);
+                            p[d] > PLATE_HOLDS * most
+                        })
+                    })
+                    .map(|(n, _)| n)
+                    .collect::<std::collections::HashSet<usize>>()
+            };
+            let first = factorize(&stiffness);
+            let at = match &first {
+                Ok((_, _, found)) => deck_joints(found, &shells),
+                Err(_) => deck_joints(&stiffness.factorize_mended().2, &shells),
+            };
+            let factorized = if at.is_empty() {
+                first
+            } else {
+                drop(first);
+                plate_at(&at, &mut shells, &mut blocks, elems.len(), &ties);
+                followers = Followers::new(&shells, &auto_restrained);
+                let mut plated: Vec<usize> = at.iter().copied().collect();
+                plated.sort_unstable();
+                run_state.plated = plated;
+                stiffness = SymMatrix::new(map.pattern.clone());
+                assemble(&blocks, &map, &mut stiffness);
+                let again = factorize(&stiffness);
+                // The note names the joints the plate now holds: those not mended again.
+                if let Ok((_, _, found)) = &again {
+                    let still: std::collections::HashSet<usize> =
+                        found.iter().map(|m| map.locate(m.equation).0).collect();
+                    let mut ids: Vec<String> = at
+                        .iter()
+                        .filter(|n| !still.contains(n))
+                        .map(|&n| model.nodes[n].id.to_string())
+                        .collect();
+                    if !ids.is_empty() {
+                        ids.sort();
+                        let more = ids.len().saturating_sub(20);
+                        ids.truncate(20);
+                        notes.push(format!(
+                            "Directions without stiffness at joints of Membrane floors (members that can turn there): held by the floors' vanishing plate stiffness: {}{}",
+                            ids.join(", "),
+                            if more > 0 { format!(" and {more} more") } else { String::new() }
+                        ));
+                    }
                 }
-            })?
-        };
-        if let (true, Some(eq)) = (negative > 0, first) {
-            let (node, _) = map.locate(eq);
-            notes.push(format!(
+                again
+            };
+            let factorized = factorized.map(|(k, cond, found)| {
+                mended = found;
+                (k, cond)
+            });
+            // The equations mended in the factor now in use, and the loaded directions almost nothing
+            // holds (with mass they would be modes of hours): the modal case holds them.
+            let free_held: Vec<usize> = loaded_free.iter().filter_map(|x| map.eq[x.0]).collect();
+            let mut held: Vec<usize> = mended
+                .iter()
+                .map(|m| m.equation)
+                .chain(free_held.iter().copied())
+                .collect();
+            clock.lap("analysis: factorization");
+            let mut k = match factorized {
+                Err(eq) => {
+                    let (node, d) = map.locate(eq);
+                    return Err(Error::Unstable {
+                        node: model.nodes[node].id.clone(),
+                        dof: DOF_NAMES[d],
+                    });
+                }
+                Ok((k, cond)) => {
+                    if cond.worst_ratio < ILL_CONDITIONED {
+                        let (node, d) = map.locate(cond.worst_equation);
+                        // The element that gives the joint the most stiffness in that direction: the
+                        // one so much stiffer than the rest (where to look in the model).
+                        let dof = node * NDF + d;
+                        let stiffest = blocks
+                            .iter()
+                            .enumerate()
+                            .map(|(b, blk)| {
+                                let size = blk.size();
+                                let rows: Vec<usize> =
+                                    (0..size).filter(|&a| blk.dof(a) == dof).collect();
+                                let part: f64 = rows
+                                    .iter()
+                                    .flat_map(|&a| rows.iter().map(move |&c| blk.k[a * size + c]))
+                                    .sum();
+                                (b, part)
+                            })
+                            .max_by(|x, y| x.1.total_cmp(&y.1))
+                            .filter(|(_, part)| *part > 0.0)
+                            .map_or_else(String::new, |(b, _)| {
+                                format!(": the stiffest element there is {}", block_name(b))
+                            });
+                        notes.push(format!(
+                            "Ill-conditioned stiffness: about {:.0} of 16 digits lost at node {} {}{} \
+                             (a very stiff or very short element next to much softer ones); results near \
+                             it keep about {:.0} digits",
+                            -cond.worst_ratio.log10(),
+                            model.nodes[node].id,
+                            DOF_NAMES[d],
+                            stiffest,
+                            16.0 + cond.worst_ratio.log10()
+                        ));
+                    }
+                    k
+                }
+            };
+            // P-Delta (see `pdelta`): from here on the stiffness carries the geometric stiffness. From the mass:
+            // negative springs at the joints with mass. From loads: the P-Delta load's iterations on the
+            // stiffness just factorized give each frame its axial force, so its geometric stiffness.
+            // Centres of rigidity of rigid levels (3D only): unit Fx, Fy and Mz at the master, the other levels
+            // free; the point where a force moves the level without turning it. All the unit loads are solved at
+            // once on a factorized stiffness: the one without the geometric stiffness of P-Delta from loads
+            // (worked out before that P-Delta, so that factor need not be kept), else the final one (the mass
+            // method's springs are in it).
+            let centres_of_rigidity = |factor: &Factor| -> HashMap<usize, (f64, f64)> {
+                let mut rigidity: HashMap<usize, (f64, f64)> = HashMap::new();
+                if model.dimension != crate::model::Dimension::ThreeD {
+                    return rigidity;
+                }
+                let rigid: Vec<usize> = (0..groups.len())
+                    .filter(|&gi| !groups[gi].semi_rigid)
+                    .collect();
+                let units: Vec<(usize, usize)> = rigid
+                    .iter()
+                    .flat_map(|&gi| [0, 1, 5].map(|d| (groups[gi].joints[0], d)))
+                    .collect();
+                let nrhs = units.len();
+                let mut rhs = vec![0.0f64; map.n_eq * nrhs];
+                let mut any = vec![false; nrhs];
+                for (r, &(n, d)) in units.iter().enumerate() {
+                    let mut f = [0.0; NDF];
+                    f[d] = 1.0;
+                    for (c, fc) in ties.carried(n, &f) {
+                        for (dd, v) in fc.iter().enumerate() {
+                            if let Some(e) = map.eq[c * NDF + dd] {
+                                rhs[e * nrhs + r] += v;
+                                any[r] |= *v != 0.0;
+                            }
+                        }
+                    }
+                }
+                if nrhs > 0 {
+                    factor.solve_many(&mut rhs, nrhs);
+                }
+                // The rotation about Z of the master under unit load r (None when it reaches no equation).
+                let mut u = vec![0.0f64; n_nodes * NDF];
+                let mut turn = |r: usize| -> Option<f64> {
+                    if !any[r] {
+                        return None;
+                    }
+                    for (kk, e) in map.eq.iter().enumerate() {
+                        u[kk] = e.map_or(0.0, |e| rhs[e * nrhs + r]);
+                    }
+                    ties.place(&mut u);
+                    let m = units[r].0;
+                    Some(u[m * NDF + 5])
+                };
+                for (i, &gi) in rigid.iter().enumerate() {
+                    let g = &groups[gi];
+                    let m = g.joints[0];
+                    if let (Some(tx), Some(ty), Some(tm)) =
+                        (turn(3 * i), turn(3 * i + 1), turn(3 * i + 2))
+                    {
+                        if tm != 0.0 {
+                            let (x0, y0) = (model.nodes[m].x, model.nodes[m].y);
+                            rigidity.insert(gi, (x0 - ty / tm, y0 + tx / tm));
+                        }
+                    }
+                }
+                rigidity
+            };
+            let mut rigidity = (pd_method == PDeltaMethod::Loads).then(|| centres_of_rigidity(&k));
+            if pd_method != PDeltaMethod::None {
+                'pdelta: {
+                    if pd_method == PDeltaMethod::Mass {
+                        mass_springs = crate::pdelta::mass_springs(model, &masses);
+                        for n in (0..n_nodes).filter(|&n| mass_springs[n].iter().any(|k| *k != 0.0))
+                        {
+                            let mut flat = vec![0.0; NDF * NDF];
+                            for d in 0..NDF {
+                                flat[d * NDF + d] = mass_springs[n][d];
+                            }
+                            blocks.push(Block::carried(&[n], flat, &ties));
+                        }
+                    } else {
+                        let load = model.p_delta_load().expect("the loads method has a load");
+                        let cx = LoadContext {
+                            model,
+                            elems: &elems,
+                            shells: &shells,
+                            node_index: &node_index,
+                            element_index: &element_index,
+                            area_index: &area_index,
+                            inactive,
+                            ties: &ties,
+                            map: &map,
+                            auto_restrained: &auto_restrained,
+                            groups: &groups,
+                            masses: &masses,
+                            attached: &attached,
+                            floor: &floor,
+                            periods: &[],
+                            modes: None,
+                        };
+                        let (loaded, _) = case_loads(&cx, &load, None, &mut notes)?;
+                        let solved = p_delta_axial(
+                            &elems,
+                            &shells,
+                            &blocks,
+                            &ties,
+                            &map,
+                            &mut followers,
+                            &k,
+                            &loaded,
+                            mend,
+                            &mut notes,
+                        )?;
+                        // None: P-Delta left out (it failed far from balance); the stiffness and its factor
+                        // stay as they are. The state kept for results worked out later is then zero axial
+                        // forces and zero displacements, which adds no geometric stiffness there either.
+                        let Some((axial, u)) = solved else {
+                            run_state.axial = vec![0.0; elems.len()];
+                            run_state.u = vec![0.0; n_nodes * NDF];
+                            clock.lap("analysis: P-Delta");
+                            break 'pdelta;
+                        };
+                        run_state.axial = axial.clone();
+                        run_state.u = u.clone();
+                        for (i, (el, p)) in elems.iter_mut().zip(axial).enumerate() {
+                            el.props.pd = p;
+                            el.stiffen();
+                            let flat: Vec<f64> = el.k_global.iter().flatten().copied().collect();
+                            blocks[i] = Block::carried(&el.nodes, flat, &ties);
+                        }
+                        for (i, sh) in shells.iter_mut().enumerate() {
+                            let kg = sh.geometric(&u);
+                            for (a, b) in sh.k_global.iter_mut().zip(kg) {
+                                *a += b;
+                            }
+                            blocks[elems.len() + i] =
+                                Block::carried(&sh.nodes, sh.k_global.clone(), &ties);
+                        }
+                    }
+                    stiffness = SymMatrix::new(map.pattern.clone());
+                    assemble(&blocks, &map, &mut stiffness);
+                    // The first factor is not needed again: freed before the next is made, so only one is in
+                    // memory at a time.
+                    k.free();
+                    let (f, _, negative, first) = if mend {
+                        let (f, found) = stiffness.factorize_indefinite_mended();
+                        held = found
+                            .iter()
+                            .map(|m| m.equation)
+                            .chain(free_held.iter().copied())
+                            .collect();
+                        mended.extend(found);
+                        f
+                    } else {
+                        stiffness.factorize_indefinite().map_err(|eq| {
+                            let (node, d) = map.locate(eq);
+                            Error::Unstable {
+                                node: model.nodes[node].id.clone(),
+                                dof: DOF_NAMES[d],
+                            }
+                        })?
+                    };
+                    if let (true, Some(eq)) = (negative > 0, first) {
+                        let (node, _) = map.locate(eq);
+                        notes.push(format!(
                 "P-Delta: the stiffness has {negative} negative pivot(s) (the first near node {}): \
                  the structure buckles under the P-Delta load; results given anyway",
                 model.nodes[node].id
             ));
-        }
-        k = f;
-        clock.lap("analysis: P-Delta");
-    }
-    // The directions without stiffness, in the model's order (each once, with the most digits lost).
-    let instabilities: Vec<Instability> = if mended.is_empty() {
-        Vec::new()
-    } else {
-        let mut dof_of = vec![0usize; map.n_eq];
-        for (kk, e) in map.eq.iter().enumerate() {
-            if let Some(e) = e {
-                dof_of[*e] = kk;
+                    }
+                    k = f;
+                    clock.lap("analysis: P-Delta");
+                }
             }
-        }
-        let mut lost: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
-        for m in &mended {
-            let digits = lost.entry(dof_of[m.equation]).or_insert(0.0);
-            *digits = digits.max(m.digits_lost());
-        }
-        lost.into_iter()
-            .map(|(kk, digits_lost)| Instability {
-                node: model.nodes[kk / NDF].id.clone(),
-                dof: DOF_NAMES[kk % NDF],
-                digits_lost,
-            })
-            .collect()
-    };
-    if !instabilities.is_empty() {
-        const LISTED: usize = 20;
-        let mut list: Vec<String> = instabilities
-            .iter()
-            .take(LISTED)
-            .map(|i| format!("{}:{} ({:.0} digits lost)", i.node, i.dof, i.digits_lost))
-            .collect();
-        if instabilities.len() > LISTED {
-            list.push(format!(
-                "and {} more (all are listed with the results)",
-                instabilities.len() - LISTED
-            ));
-        }
-        notes.push(format!(
+            // The directions without stiffness, in the model's order (each once, with the most digits lost).
+            let instabilities: Vec<Instability> = if mended.is_empty() {
+                Vec::new()
+            } else {
+                let mut dof_of = vec![0usize; map.n_eq];
+                for (kk, e) in map.eq.iter().enumerate() {
+                    if let Some(e) = e {
+                        dof_of[*e] = kk;
+                    }
+                }
+                let mut lost: std::collections::BTreeMap<usize, f64> =
+                    std::collections::BTreeMap::new();
+                for m in &mended {
+                    let digits = lost.entry(dof_of[m.equation]).or_insert(0.0);
+                    *digits = digits.max(m.digits_lost());
+                }
+                lost.into_iter()
+                    .map(|(kk, digits_lost)| Instability {
+                        node: model.nodes[kk / NDF].id.clone(),
+                        dof: DOF_NAMES[kk % NDF],
+                        digits_lost,
+                    })
+                    .collect()
+            };
+            if !instabilities.is_empty() {
+                const LISTED: usize = 20;
+                let mut list: Vec<String> = instabilities
+                    .iter()
+                    .take(LISTED)
+                    .map(|i| format!("{}:{} ({:.0} digits lost)", i.node, i.dof, i.digits_lost))
+                    .collect();
+                if instabilities.len() > LISTED {
+                    list.push(format!(
+                        "and {} more (all are listed with the results)",
+                        instabilities.len() - LISTED
+                    ));
+                }
+                notes.push(format!(
             "Warning: the structure is unstable. It has no stiffness in {} direction(s) (a part that \
              is not held, or a mechanism); a tiny stiffness was put in each to continue. Results at \
              and near these joints are not reliable: {}",
             instabilities.len(),
             list.join(", ")
         ));
-    }
-    let rigidity = rigidity.take().unwrap_or_else(|| centres_of_rigidity(&k));
-    let diaphragm_centers = crate::diaphragm::centres(model, &groups, &masses, &rigidity);
-    clock.lap("analysis: diaphragm centres");
-    // The modal case, on the factorized stiffness. A Ritz case's starting loads on the equations: an
-    // acceleration's is each joint's mass in that direction, a load pattern's its loads as in a load case.
-    let starts = match &model.modal {
-        Some(mc) if mc.kind == ModalType::Ritz => {
-            let cx = LoadContext {
-                model,
-                elems: &elems,
-                shells: &shells,
-                node_index: &node_index,
-                element_index: &element_index,
-                area_index: &area_index,
-                inactive,
-                ties: &ties,
-                map: &map,
-                auto_restrained: &auto_restrained,
-                groups: &groups,
-                masses: &masses,
-                attached: &attached,
-                floor: &floor,
-            };
-            let mut out = Vec::with_capacity(mc.starts.len());
-            for st in &mc.starts {
-                let load = match (st.accel, st.loads.as_deref()) {
-                    (Some(a), _) => accel_load(
+            }
+            let rigidity = rigidity.take().unwrap_or_else(|| centres_of_rigidity(&k));
+            let diaphragm_centers = crate::diaphragm::centres(model, &groups, &masses, &rigidity);
+            clock.lap("analysis: diaphragm centres");
+            // The modal case, on the factorized stiffness. A Ritz case's starting loads on the equations: an
+            // acceleration's is each joint's mass in that direction, a load pattern's its loads as in a load case.
+            let starts = match &model.modal {
+                Some(mc) if mc.kind == ModalType::Ritz => {
+                    let cx = LoadContext {
                         model,
-                        &masses,
-                        &ties,
-                        &map,
-                        a.dir(),
-                        mass_centre(model, &masses),
-                    ),
-                    (None, Some(loads)) => case_loads(&cx, loads, None, &mut notes)?.1,
-                    (None, None) => {
-                        return Err(Error::Invalid(format!(
-                            "modal case {}: starting load {} has no loads",
-                            mc.id,
-                            st.name()
-                        )))
+                        elems: &elems,
+                        shells: &shells,
+                        node_index: &node_index,
+                        element_index: &element_index,
+                        area_index: &area_index,
+                        inactive,
+                        ties: &ties,
+                        map: &map,
+                        auto_restrained: &auto_restrained,
+                        groups: &groups,
+                        masses: &masses,
+                        attached: &attached,
+                        floor: &floor,
+                        periods: &[],
+                        modes: None,
+                    };
+                    let mut out = Vec::with_capacity(mc.starts.len());
+                    for st in &mc.starts {
+                        let load = match (st.accel, st.loads.as_deref()) {
+                            (Some(a), _) => accel_load(
+                                model,
+                                &masses,
+                                &ties,
+                                &map,
+                                a.dir(),
+                                mass_centre(model, &masses),
+                            ),
+                            (None, Some(loads)) => case_loads(&cx, loads, None, &mut notes)?.1,
+                            (None, None) => {
+                                return Err(Error::Invalid(format!(
+                                    "modal case {}: starting load {} has no loads",
+                                    mc.id,
+                                    st.name()
+                                )))
+                            }
+                        };
+                        out.push(crate::ritz::Start {
+                            load,
+                            cycles: st.cycles,
+                        });
                     }
-                };
-                out.push(crate::ritz::Start {
-                    load,
-                    cycles: st.cycles,
-                });
-            }
-            out
-        }
-        _ => Vec::new(),
+                    out
+                }
+                _ => Vec::new(),
+            };
+            let modal = match &model.modal {
+                Some(mc) => {
+                    // Directions without stiffness do not move in the modal case (in the static cases they
+                    // have a tiny stiffness): with one they would be modes of their own, with huge periods.
+                    let pivots = k.hold(&held);
+                    let made = modal_case(
+                        model,
+                        mc,
+                        &starts,
+                        &k,
+                        &stiffness,
+                        &held,
+                        &map,
+                        &ties,
+                        &restrained,
+                        &masses,
+                        &mut notes,
+                    );
+                    k.release(pivots);
+                    if made.is_err() {
+                        *modal_failed = Some(mc.id.clone());
+                    }
+                    made?
+                }
+                None => None,
+            };
+            clock.lap("modal (total)");
+            (k, instabilities, diaphragm_centers, modal)
+        })
     };
-    let modal = match &model.modal {
-        Some(mc) => {
-            // Directions without stiffness do not move in the modal case (in the static cases they
-            // have a tiny stiffness): with one they would be modes of their own, with huge periods.
-            let pivots = k.hold(&held);
-            let made = modal_case(
-                model,
-                mc,
-                &starts,
-                &k,
-                &stiffness,
-                &held,
-                &map,
-                &ties,
-                &restrained,
-                &masses,
-                &mut notes,
-            );
-            k.release(pivots);
-            if made.is_err() {
-                *modal_failed = Some(mc.id.clone());
-            }
-            made?
-        }
-        None => None,
-    };
-    clock.lap("modal (total)");
 
-    // Load cases, then one-valued combinations as cases with the scaled loads.
-    let mut linear: Vec<(LoadCase, Option<ComboType>)> =
-        model.load_cases.iter().map(|c| (c.clone(), None)).collect();
-    for c in &model.load_combinations {
-        if let Some(lc) = combine::as_linear_case(model, c) {
-            linear.push((lc, Some(c.kind)));
-        }
-    }
     // A batch of cases at a time: their loads, one solve for all of them, then each case's forces,
     // handed on in order (combinations with a maximum and a minimum once their parts are known).
     // One case's results from its joint displacements `u` (ties and followers placed) and its loads:
@@ -1258,268 +1962,139 @@ fn analyze_run(
         .iter()
         .map(|ec| area_index[&ec.area])
         .collect();
-    let recover = |id: Id,
+    // One case's element forces: each element's K u at its joints (global axes), computed once and shared
+    // by the kinds of results below.
+    struct Forces {
+        /// Each frame's results without stations (in its element axes), and its end forces at its joints.
+        frames: Vec<(ElementResults, [f64; 12])>,
+        shells: Vec<Vec<f64>>,
+        springs: Vec<Vec<f64>>,
+        edges: Vec<Vec<f64>>,
+        /// Each linear link's spring forces at its two joints (global).
+        links: Vec<Vec<f64>>,
+    }
+    let k_u = |ids: &[usize], kc: &[f64], u: &[f64]| -> Vec<f64> {
+        let m = NDF * ids.len();
+        let ug: Vec<f64> = (0..m).map(|a| u[ids[a / NDF] * NDF + a % NDF]).collect();
+        (0..m)
+            .map(|a| (0..m).map(|b| kc[a * m + b] * ug[b]).sum::<f64>())
+            .collect()
+    };
+    let element_forces =
+        |u: &[f64], fixed: &[[f64; 12]], elem_loads: Vec<Vec<LocalLoad>>| -> Forces {
+            let _time = timing::Span::new("recovery: element forces");
+            let frames = elems
+                .iter()
+                .zip(fixed)
+                .zip(model.frames.iter().zip(elem_loads))
+                .enumerate()
+                .map(|(i, ((el, fef), (src, loads)))| {
+                    let (end, ul, hinges) = el.end_forces(u, fef, &loads);
+                    let mut end_global = axes::vec12_to_global(&el.axes, &end);
+                    if let Some(arms) = &el.arms {
+                        crate::arms::to_joints(&mut end_global, arms);
+                    }
+                    let er = ElementResults {
+                        element: src.id.clone(),
+                        nodes: src.nodes.clone(),
+                        length: el.props.l,
+                        offsets: offsets[i],
+                        axes: el.axes,
+                        stations: Vec::new(),
+                        end_forces: end,
+                        loads,
+                        end_displacements: ul,
+                        hinges,
+                        enveloped: false,
+                        pieces: Vec::new(),
+                        pdelta: (el.props.pd != 0.0).then(|| {
+                            Box::new(crate::results::PDeltaShape {
+                                props: el.props.clone(),
+                                ul,
+                                hinges,
+                                turn: 0.0,
+                            })
+                        }),
+                    };
+                    (er, end_global)
+                })
+                .collect();
+            Forces {
+                frames,
+                shells: shells
+                    .iter()
+                    .map(|sh| k_u(&sh.nodes, &sh.k_global, u))
+                    .collect(),
+                springs: wall_springs
+                    .iter()
+                    .map(|(ids, kc)| k_u(ids, kc, u))
+                    .collect(),
+                edges: edges.iter().map(|(ids, kc)| k_u(ids, kc, u)).collect(),
+                links: linear_links
+                    .iter()
+                    .map(|l| l.end_forces_global(u))
+                    .collect(),
+            }
+        };
+
+    // Primary results: displacements, reactions, the equilibrium check, the base reaction and the links'
+    // forces. `need`: per DOF what the elements and springs need minus the applied load.
+    // The equilibrium check's sums are taken about the middle of the joints that can carry a load or a
+    // reaction (`balance`).
+    let centre = balance::centre(
+        model
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| attached[*i] || n.diaphragm.is_some())
+            .map(|(_, n)| coords(n)),
+    );
+    let primary = |id: Id,
                    combination: Option<ComboType>,
-                   u: Vec<f64>,
-                   nodal: Vec<f64>,
-                   fixed: Vec<[f64; 12]>,
-                   elem_loads: Vec<Vec<LocalLoad>>,
-                   shell_loads: Vec<Vec<f64>>,
-                   applied_member: [f64; 6],
-                   layout: Option<&[Vec<(f64, Side)>]>|
+                   f: &Forces,
+                   u: &[f64],
+                   nodal: &[f64],
+                   applied_member: &[Resultant]|
      -> CaseResults {
-        let _recovery_time = timing::Span::new("recovery (total)");
-        let frame_time = timing::Span::new("recovery: frames (incl. cuts)");
-        // Element end forces, and per DOF what frames and springs need minus the applied load.
+        let _time = timing::Span::new("recovery: reactions, equilibrium, displacements");
         let mut need = vec![0.0f64; n_nodes * NDF];
         // With P-Delta from loads, the frames' end forces with their geometric stiffness do not balance
         // their loads in moment: the sum of the frames' end forces (and so of the reactions) is off by the
-        // P-Delta moments, gathered here (about the origin, with the member loads' moment) for the
-        // equilibrium check.
-        let mut geometric = [0.0f64; 6];
-        // Story cuts: each element's joints, their positions and K u at them; its own loads given at its
-        // joints (`own`, empty for none).
-        let mut cuts = stories.as_ref().map(|s| s.zero()).unwrap_or_default();
-        let mut wall_sums = piers.as_ref().map(|p| p.zero()).unwrap_or_default();
-        let cut = |cuts: &mut Vec<[f64; 6]>, nodes: &[usize], f: &[f64], own: &[f64]| {
-            let _cut_time = timing::Span::new("derived: story cuts");
-            if let Some(st) = &stories {
-                let place = |v: &dyn Fn(usize) -> f64| -> Vec<([f64; 3], [f64; 6])> {
-                    nodes
-                        .iter()
-                        .enumerate()
-                        .map(|(k, &n)| {
-                            let g: [f64; 6] = std::array::from_fn(|d| v(k * NDF + d));
-                            (coords(&model.nodes[n]), g)
-                        })
-                        .collect()
-                };
-                let load = |a: usize| own.get(a).copied().unwrap_or(0.0);
-                let loads = place(&load);
-                // The joints' forces on the element: K u less its own loads there. With P-Delta from loads,
-                // their moment (about the origin): K u carries the P-Delta moment.
-                let couple = pd_frames.then(|| {
-                    let mut c = [0.0f64; 6];
-                    for (k, &n) in nodes.iter().enumerate() {
-                        add_about_origin(
-                            &mut c,
-                            coords(&model.nodes[n]),
-                            &f[k * NDF..k * NDF + NDF],
-                        );
-                    }
-                    [c[3], c[4], c[5]]
-                });
-                let zs: Vec<f64> = nodes.iter().map(|&n| model.nodes[n].z).collect();
-                st.add(
-                    cuts,
-                    &place(&|a| f[a] - load(a)),
-                    &zs,
-                    &|zc, z| crate::story::joint_loads_above(&loads, zc, z),
-                    couple,
-                );
-            }
-        };
-        let mut elem_results = Vec::with_capacity(elems.len());
-        for ((el, fef), (src, loads)) in elems
-            .iter()
-            .zip(&fixed)
-            .zip(model.frames.iter().zip(elem_loads))
-        {
-            let (end, ul, hinges) = el.end_forces(&u, fef, &loads);
-            let mut end_global = axes::vec12_to_global(&el.axes, &end);
-            if let Some(arms) = &el.arms {
-                crate::arms::to_joints(&mut end_global, arms);
-            }
+        // P-Delta moments, gathered here (with the member loads) for the equilibrium check.
+        let mut geometric = Balance::new(centre);
+        for (el, (_, end_global)) in elems.iter().zip(&f.frames) {
             for a in 0..12 {
                 need[el.nodes[a / NDF] * NDF + a % NDF] += end_global[a];
             }
             if pd_frames {
                 for s in 0..2 {
                     let p = coords(&model.nodes[el.nodes[s]]);
-                    add_about_origin(&mut geometric, p, &end_global[s * NDF..s * NDF + NDF]);
+                    geometric.add(p, &end_global[s * NDF..s * NDF + NDF]);
                 }
             }
-            if let Some(p) = &piers {
-                let _pier_time = timing::Span::new("derived: pier cuts");
-                let ends = &p.frame_ends[elem_results.len()];
-                p.add(&mut wall_sums, ends, &el.nodes, &|k| {
-                    std::array::from_fn(|d| end_global[k * NDF + d])
-                });
-            }
-            let mut er = ElementResults {
-                element: src.id.clone(),
-                nodes: src.nodes.clone(),
-                length: el.props.l,
-                offsets: offsets[elem_results.len()],
-                axes: el.axes,
-                stations: Vec::new(),
-                end_forces: end,
-                loads,
-                end_displacements: ul,
-                hinges,
-                enveloped: false,
-                pieces: Vec::new(),
-                pdelta: (el.props.pd != 0.0).then(|| {
-                    Box::new(crate::results::PDeltaShape {
-                        props: el.props,
-                        ul,
-                        hinges,
-                        turn: 0.0,
-                    })
-                }),
-            };
-            match layout {
-                Some(at) => er.set_stations(&at[elem_results.len()]),
-                None => er.make_stations(STATIONS),
-            }
-            let xs: Vec<f64> = er.stations.iter().map(|s| s.x).collect();
-            let disp = elements::local_displacements(
-                &el.props,
-                &ul,
-                &er.end_forces,
-                &er.loads,
-                &hinges,
-                &xs,
-            );
-            for (s, d) in er.stations.iter_mut().zip(disp) {
-                [s.ux, s.uy, s.uz] = axes::to_global(&el.axes, d);
-            }
-            if let Some(st) = &stories {
-                let _story_time = timing::Span::new("derived: story cuts");
-                let object = st.object_ends(elem_results.len());
-                let at = [0, 1].map(|s| {
-                    let g: [f64; 6] = std::array::from_fn(|d| end_global[s * NDF + d]);
-                    (coords(&model.nodes[el.nodes[s]]), g)
-                });
-                if pd_frames && el.props.kind == crate::model::FrameKind::Frame {
-                    // The member's internal forces at the cut (the P-Delta moment along it included):
-                    // on the positive face, from the part above; the story takes the opposite.
-                    let section = |zc: f64, z: f64| {
-                        let x = (zc - el.start[2]) / el.axes[0][2];
-                        let q = er.forces_at_side(x, Side::Left);
-                        let f = axes::to_global(&el.axes, [q[0], q[1], q[2]]);
-                        let m = axes::to_global(&el.axes, [q[3], -q[4], q[5]]);
-                        let r = axes::sub(
-                            axes::add(el.start, axes::scale(el.axes[0], x)),
-                            [0.0, 0.0, z],
-                        );
-                        (
-                            axes::scale(f, -1.0),
-                            axes::scale(axes::add(m, axes::cross(r, f)), -1.0),
-                        )
-                    };
-                    let (lo, hi) = (at[0].0[2].min(at[1].0[2]), at[0].0[2].max(at[1].0[2]));
-                    st.add_section(&mut cuts, lo, hi, &object, &section);
-                } else {
-                    let loads_above = |_: f64, z: f64| {
-                        crate::story::frame_loads_above(
-                            el.start, &el.axes, el.props.l, &er.loads, z,
-                        )
-                    };
-                    st.add(&mut cuts, &at, &object, &loads_above, None);
-                }
-            }
-            if el.turn != 0.0 {
-                to_frame_axes(&mut er, &el.geo, el.turn);
-            }
-            elem_results.push(er);
         }
-        drop(frame_time);
-        let shell_time = timing::Span::new("recovery: shells (incl. cuts)");
-        // Shell corner forces (K u) and the reported per-length forces at the corners.
-        let mut shell_results = Vec::with_capacity(shells.len());
-        for (sh, area) in shells.iter().zip(&model.areas) {
-            let m = NDF * sh.nodes.len();
-            let mut ug: Vec<f64> = (0..m)
-                .map(|a| u[sh.nodes[a / NDF] * NDF + a % NDF])
-                .collect();
-            let fe: Vec<f64> = (0..m)
-                .map(|a| (0..m).map(|b| sh.k_global[a * m + b] * ug[b]).sum::<f64>())
-                .collect();
-            for a in 0..m {
+        for (sh, fe) in shells.iter().zip(&f.shells) {
+            for a in 0..fe.len() {
                 need[sh.nodes[a / NDF] * NDF + a % NDF] += fe[a];
             }
             if pd_frames {
                 for (c, &n) in sh.nodes.iter().enumerate() {
                     let p = coords(&model.nodes[n]);
-                    add_about_origin(&mut geometric, p, &fe[c * NDF..c * NDF + NDF]);
+                    geometric.add(p, &fe[c * NDF..c * NDF + NDF]);
                 }
             }
-            let own = &shell_loads[shell_results.len()];
-            cut(&mut cuts, &sh.nodes, &fe, own);
-            if let Some(p) = &piers {
-                let _pier_time = timing::Span::new("derived: pier cuts");
-                let ends = &p.area_ends[shell_results.len()];
-                let own = |a: usize| own.get(a).copied().unwrap_or(0.0);
-                p.add(&mut wall_sums, ends, &sh.nodes, &|k| {
-                    std::array::from_fn(|d| fe[k * NDF + d] - own(k * NDF + d))
-                });
-            }
-            if let Some(e) = &sh.arm {
-                crate::arms::to_ends(&mut ug, e);
-            }
-            let f = sh.shell.corner_forces(&ug);
-            shell_results.push(ShellResults {
-                element: area.id.clone(),
-                area: area.id.clone(),
-                nodes: area.nodes.clone(),
-                axes: sh.shell.axes,
-                corners: area
-                    .nodes
-                    .iter()
-                    .zip(f)
-                    .map(|(n, v)| ShellCorner::new(n.clone(), v))
-                    .collect(),
-            });
         }
-        drop(shell_time);
-        let hidden_time = timing::Span::new("recovery: hidden elements (incl. cuts)");
-        for ((ids, kc), &ai) in wall_springs.iter().zip(&spring_area) {
-            let ug: Vec<f64> = (0..2 * NDF)
-                .map(|a| u[ids[a / NDF] * NDF + a % NDF])
-                .collect();
-            let fe: Vec<f64> = (0..2 * NDF)
-                .map(|a| {
-                    (0..2 * NDF)
-                        .map(|b| kc[a * 2 * NDF + b] * ug[b])
-                        .sum::<f64>()
-                })
-                .collect();
-            for a in 0..2 * NDF {
+        for (ids, fe) in wall_springs
+            .iter()
+            .map(|(ids, _)| &ids[..])
+            .chain(edges.iter().map(|(ids, _)| &ids[..]))
+            .chain(linear_links.iter().map(|l| &l.nodes[..]))
+            .zip(f.springs.iter().chain(&f.edges).chain(&f.links))
+        {
+            for a in 0..fe.len() {
                 need[ids[a / NDF] * NDF + a % NDF] += fe[a];
             }
-            cut(&mut cuts, ids, &fe, &[]);
-            if let Some(p) = &piers {
-                let _pier_time = timing::Span::new("derived: pier cuts");
-                p.add_hidden(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
-                    std::array::from_fn(|d| fe[k * NDF + d])
-                });
-            }
         }
-        for ((ids, kc), &ai) in edges.iter().zip(&edge_area) {
-            let ug: Vec<f64> = (0..3 * NDF)
-                .map(|a| u[ids[a / NDF] * NDF + a % NDF])
-                .collect();
-            let fe: Vec<f64> = (0..3 * NDF)
-                .map(|a| {
-                    (0..3 * NDF)
-                        .map(|b| kc[a * 3 * NDF + b] * ug[b])
-                        .sum::<f64>()
-                })
-                .collect();
-            for a in 0..3 * NDF {
-                need[ids[a / NDF] * NDF + a % NDF] += fe[a];
-            }
-            cut(&mut cuts, ids, &fe, &[]);
-            if let Some(p) = &piers {
-                let _pier_time = timing::Span::new("derived: pier cuts");
-                p.add_hidden(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
-                    std::array::from_fn(|d| fe[k * NDF + d])
-                });
-            }
-        }
-        drop(hidden_time);
-        let reaction_time = timing::Span::new("recovery: reactions, equilibrium, displacements");
         for kk in 0..n_nodes * NDF {
             need[kk] +=
                 (spring[kk / NDF][kk % NDF] + mass_springs[kk / NDF][kk % NDF]) * u[kk] - nodal[kk];
@@ -1558,16 +2133,28 @@ fn analyze_run(
         // lost or the solve is wrong; the residual is reported separately. The P-Delta mass method's
         // springs count like springs (and so in the base reaction), though not as joint reactions.
         if pd_frames {
-            for d in 0..6 {
-                geometric[d] += applied_member[d];
+            for r in applied_member {
+                geometric.add_resultant(r);
             }
         }
-        let mut applied = applied_member;
-        let mut react_sum = [0.0f64; 6];
-        let mut residual_max = 0.0f64;
+        // A NaN anywhere makes the check fail (`f64::max` would drop it and report 0).
+        let nan_max = |m: f64, v: f64| {
+            if m.is_nan() || v.is_nan() {
+                f64::NAN
+            } else {
+                m.max(v)
+            }
+        };
+        let mut applied = Balance::new(centre);
+        for r in applied_member {
+            applied.add_resultant(r);
+        }
+        let mut react_sum = Balance::new(centre);
+        // The largest out-of-balance force and moment at a free DOF.
+        let mut residual_max = [0.0f64; 2];
         for n in 0..n_nodes {
             let p = coords(&model.nodes[n]);
-            add_about_origin(&mut applied, p, &nodal[n * NDF..n * NDF + NDF]);
+            applied.add(p, &nodal[n * NDF..n * NDF + NDF]);
             let mut r = spring_force(n);
             for d in 0..NDF {
                 r[d] -= mass_springs[n][d] * u[n * NDF + d];
@@ -1580,18 +2167,29 @@ fn analyze_run(
                 if restrained[k] {
                     r[d] += at_carrier[k];
                 } else {
-                    residual_max = residual_max.max(at_carrier[k].abs());
+                    residual_max[d / 3] = nan_max(residual_max[d / 3], at_carrier[k].abs());
                 }
             }
-            add_about_origin(&mut react_sum, p, &r);
+            react_sum.add(p, &r);
         }
-        let scale = applied.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let rel = |v: f64| if scale > 0.0 { v / scale } else { v };
-        let worst = (0..6).fold(0.0f64, |m, d| {
-            m.max((applied[d] + react_sum[d] - geometric[d]).abs())
-        });
-        let relative_error = rel(worst);
-        let residual = rel(residual_max);
+        // Forces and moments each against the size of the loads and reactions (`balance`). With P-Delta
+        // the elements' end forces are in the sums but not in the scales: they are many times the loads,
+        // and would hide an unbalance of that size.
+        let (relative_error, residual) = {
+            let mut sums = vec![(1.0, &applied), (1.0, &react_sum)];
+            if pd_frames {
+                sums.push((-1.0, &geometric));
+            }
+            let scales = balance::Scales::new(&[&applied, &react_sum]);
+            (
+                balance::relative_error(&sums, &scales),
+                nan_max(
+                    scales.relative(0, residual_max[0]),
+                    scales.relative(3, residual_max[1]),
+                ),
+            )
+        };
+        let react_sum = react_sum.origin;
 
         let displacements = (0..n_nodes)
             .map(|n| {
@@ -1619,26 +2217,10 @@ fn analyze_run(
                 }
             })
             .collect();
-
-        drop(reaction_time);
-        let derived_time = timing::Span::new("derived: drifts, story and pier tables");
-        let joint_drifts = stories
-            .as_ref()
-            .map(|s| s.drifts(model, &u))
-            .unwrap_or_default();
-        let (pier_forces, spandrel_forces) = piers
-            .as_ref()
-            .map(|p| p.forces(&wall_sums))
-            .unwrap_or_default();
-        let story_drifts = crate::story::story_drifts(&joint_drifts);
-        let story_forces = stories
-            .as_ref()
-            .map(|s| s.forces(&cuts))
-            .unwrap_or_default();
-        drop(derived_time);
         let links = {
             let _link_time = timing::Span::new("recovery: links");
-            link_results(model, &bodies, &need, &u)
+            let fixed = crate::links::fixed_forces(&linear_links, &fixed_order, &ties.taken, &need);
+            link_results(model, &bodies, &linear_links, &fixed, &need, u)
         };
         CaseResults {
             id,
@@ -1646,51 +2228,446 @@ fn analyze_run(
             step: None,
             displacements,
             reactions,
-            frames: elem_results,
-            shells: shell_results,
+            frames: Vec::new(),
+            shells: Vec::new(),
             links,
             equilibrium: Some(Equilibrium {
-                applied,
+                applied: applied.origin,
                 reactions: react_sum,
                 relative_error,
                 residual,
             }),
             spectrum: false,
             base_reaction: Some(react_sum),
-            joint_drifts: joint_drifts.clone(),
-            story_drifts,
-            story_forces,
-            pier_forces,
-            spandrel_forces,
+            joint_drifts: Vec::new(),
+            story_drifts: Vec::new(),
+            story_forces: Vec::new(),
+            diaphragm_cm: Vec::new(),
+            diaphragm_accelerations: Vec::new(),
+            lateral_loads: Vec::new(),
+            wind_response: Vec::new(),
+            pier_forces: Vec::new(),
+            spandrel_forces: Vec::new(),
+            cracked: Vec::new(),
+            cracked_beams: Vec::new(),
         }
     };
 
-    let props: Vec<Props> = elems.iter().map(|e| e.props).collect();
-    // Where each case has point loads inside frames: a combination with a maximum and a minimum has
-    // stations at both sides of its parts' point loads, and takes its parts as they are solved.
-    let mut points: HashMap<Id, Vec<(usize, f64)>> = HashMap::new();
-    for (c, _) in &linear {
-        let mut at = Vec::new();
-        for ml in &c.frame_loads {
-            if !matches!(ml, FrameLoad::Point { .. }) {
-                continue;
-            }
-            let ei = element_index[ml.frame()];
-            let el = &elems[ei];
-            let l = el.props.l;
-            let tol = 1e-9 * l;
-            for ld in resolve(ml, &el.geo, &el.axes, l).1 {
-                match ld {
-                    LocalLoad::Point { at: x, .. } if x > tol && x < l - tol => at.push((ei, x)),
-                    _ => {}
+    // Frames: forces and displacements at stations (at `layout` when given, else equally spaced and both
+    // sides of their point loads), in the frame's axes.
+    let frame_results = |f: &Forces, layout: Option<&[Vec<(f64, Side)>]>| -> Vec<ElementResults> {
+        let _time = timing::Span::new("recovery: frames");
+        elems
+            .iter()
+            .zip(&f.frames)
+            .enumerate()
+            .map(|(i, (el, (base, _)))| {
+                let mut er = base.clone();
+                match layout {
+                    Some(at) => er.set_stations(&at[i]),
+                    None => er.make_stations(STATIONS),
                 }
+                let xs: Vec<f64> = er.stations.iter().map(|s| s.x).collect();
+                let disp = elements::local_displacements(
+                    &el.props,
+                    &er.end_displacements,
+                    &er.end_forces,
+                    &er.loads,
+                    &er.hinges,
+                    &xs,
+                );
+                for (s, d) in er.stations.iter_mut().zip(disp) {
+                    [s.ux, s.uy, s.uz] = axes::to_global(&el.axes, d);
+                }
+                if el.turn != 0.0 {
+                    to_frame_axes(&mut er, &el.geo, el.turn);
+                }
+                er
+            })
+            .collect()
+    };
+
+    // Shells: the reported per-length forces at the corners.
+    let shell_results = |u: &[f64]| -> Vec<ShellResults> {
+        let _time = timing::Span::new("recovery: shells");
+        shells
+            .iter()
+            .zip(&model.areas)
+            .map(|(sh, area)| {
+                let m = NDF * sh.nodes.len();
+                let mut ug: Vec<f64> = (0..m)
+                    .map(|a| u[sh.nodes[a / NDF] * NDF + a % NDF])
+                    .collect();
+                if let Some(e) = &sh.arm {
+                    crate::arms::to_ends(&mut ug, e);
+                }
+                let f = sh.shell.corner_forces(&ug);
+                ShellResults {
+                    element: area.id.clone(),
+                    area: area.id.clone(),
+                    nodes: area.nodes.clone(),
+                    axes: sh.shell.axes,
+                    corners: area
+                        .nodes
+                        .iter()
+                        .zip(f)
+                        .map(|(n, v)| ShellCorner::new(n.clone(), v))
+                        .collect(),
+                }
+            })
+            .collect()
+    };
+
+    // Stories: joint and story drifts, and story forces from cuts through every element (each element's
+    // joints, their positions and K u at them, less its own loads given at its joints).
+    let story_results = |f: &Forces, u: &[f64], shell_loads: &[Vec<f64>]| {
+        let _time = timing::Span::new("derived: story cuts");
+        let Some(st) = &stories else {
+            return (Vec::new(), Vec::new(), Vec::new());
+        };
+        let mut cuts = st.zero();
+        for (i, (el, (er, end_global))) in elems.iter().zip(&f.frames).enumerate() {
+            let object = st.object_ends(i);
+            let at = [0, 1].map(|s| {
+                let g: [f64; 6] = std::array::from_fn(|d| end_global[s * NDF + d]);
+                (coords(&model.nodes[el.nodes[s]]), g)
+            });
+            if pd_frames && el.props.kind == crate::model::FrameKind::Frame {
+                // The member's internal forces at the cut (the P-Delta moment along it included):
+                // on the positive face, from the part above; the story takes the opposite.
+                let section = |zc: f64, z: f64| {
+                    let x = (zc - el.start[2]) / el.axes[0][2];
+                    let q = er.forces_at_side(x, Side::Left);
+                    let f = axes::to_global(&el.axes, [q[0], q[1], q[2]]);
+                    let m = axes::to_global(&el.axes, [q[3], -q[4], q[5]]);
+                    let r = axes::sub(
+                        axes::add(el.start, axes::scale(el.axes[0], x)),
+                        [0.0, 0.0, z],
+                    );
+                    (
+                        axes::scale(f, -1.0),
+                        axes::scale(axes::add(m, axes::cross(r, f)), -1.0),
+                    )
+                };
+                let (lo, hi) = (at[0].0[2].min(at[1].0[2]), at[0].0[2].max(at[1].0[2]));
+                st.add_section(&mut cuts, lo, hi, &object, &section);
+            } else {
+                let loads_above = |_: f64, z: f64| {
+                    crate::story::frame_loads_above(el.start, &el.axes, el.props.l, &er.loads, z)
+                };
+                st.add(&mut cuts, &at, &object, &loads_above, None);
             }
         }
-        if !at.is_empty() {
-            points.insert(c.id.clone(), at);
+        let mut cut = |nodes: &[usize], f: &[f64], own: &[f64]| {
+            let place = |v: &dyn Fn(usize) -> f64| -> Vec<([f64; 3], [f64; 6])> {
+                nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &n)| {
+                        let g: [f64; 6] = std::array::from_fn(|d| v(k * NDF + d));
+                        (coords(&model.nodes[n]), g)
+                    })
+                    .collect()
+            };
+            let load = |a: usize| own.get(a).copied().unwrap_or(0.0);
+            let loads = place(&load);
+            // The joints' forces on the element: K u less its own loads there. With P-Delta from loads,
+            // their moment (about the origin): K u carries the P-Delta moment.
+            let couple = pd_frames.then(|| {
+                let mut c = [0.0f64; 6];
+                for (k, &n) in nodes.iter().enumerate() {
+                    add_about_origin(&mut c, coords(&model.nodes[n]), &f[k * NDF..k * NDF + NDF]);
+                }
+                [c[3], c[4], c[5]]
+            });
+            let zs: Vec<f64> = nodes.iter().map(|&n| model.nodes[n].z).collect();
+            st.add(
+                &mut cuts,
+                &place(&|a| f[a] - load(a)),
+                &zs,
+                &|zc, z| crate::story::joint_loads_above(&loads, zc, z),
+                couple,
+            );
+        };
+        for ((sh, fe), own) in shells.iter().zip(&f.shells).zip(shell_loads) {
+            cut(&sh.nodes, fe, own);
         }
+        for ((ids, _), fe) in wall_springs.iter().zip(&f.springs) {
+            cut(ids, fe, &[]);
+        }
+        for ((ids, _), fe) in edges.iter().zip(&f.edges) {
+            cut(ids, fe, &[]);
+        }
+        for (l, fe) in linear_links.iter().zip(&f.links) {
+            cut(&l.nodes, fe, &[]);
+        }
+        let joint_drifts = st.drifts(model, u);
+        let story_drifts = crate::story::story_drifts(&joint_drifts);
+        let story_forces = st.forces(&cuts);
+        (joint_drifts, story_drifts, story_forces)
+    };
+
+    // Piers and spandrels: forces from the sums over their cuts.
+    let pier_results = |f: &Forces, shell_loads: &[Vec<f64>]| {
+        let _time = timing::Span::new("derived: pier cuts");
+        let Some(p) = &piers else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut wall_sums = p.zero();
+        for (i, (el, (_, end_global))) in elems.iter().zip(&f.frames).enumerate() {
+            p.add(&mut wall_sums, &p.frame_ends[i], &el.nodes, &|k| {
+                std::array::from_fn(|d| end_global[k * NDF + d])
+            });
+        }
+        for (i, (sh, fe)) in shells.iter().zip(&f.shells).enumerate() {
+            let own = &shell_loads[i];
+            let own = |a: usize| own.get(a).copied().unwrap_or(0.0);
+            p.add(&mut wall_sums, &p.area_ends[i], &sh.nodes, &|k| {
+                std::array::from_fn(|d| fe[k * NDF + d] - own(k * NDF + d))
+            });
+        }
+        for (((ids, _), &ai), fe) in wall_springs.iter().zip(&spring_area).zip(&f.springs) {
+            p.add_hidden(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
+                std::array::from_fn(|d| fe[k * NDF + d])
+            });
+        }
+        for (((ids, _), &ai), fe) in edges.iter().zip(&edge_area).zip(&f.edges) {
+            p.add_hidden(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
+                std::array::from_fn(|d| fe[k * NDF + d])
+            });
+        }
+        p.forces(&wall_sums)
+    };
+
+    // One case's results from its joint displacements `u` (ties and followers placed) and its loads:
+    // every kind, in turn.
+    let recover = |id: Id,
+                   combination: Option<ComboType>,
+                   u: Vec<f64>,
+                   nodal: Vec<f64>,
+                   fixed: Vec<[f64; 12]>,
+                   elem_loads: Vec<Vec<LocalLoad>>,
+                   shell_loads: Vec<Vec<f64>>,
+                   applied_member: Vec<Resultant>,
+                   layout: Option<&[Vec<(f64, Side)>]>,
+                   stories_too: bool|
+     -> CaseResults {
+        let _recovery_time = timing::Span::new("recovery (total)");
+        use crate::later::Kind;
+        let f = element_forces(&u, &fixed, elem_loads);
+        let mut case = primary(id, combination, &f, &u, &nodal, &applied_member);
+        if make(Kind::Frames) {
+            case.frames = frame_results(&f, layout);
+        }
+        if make(Kind::Shells) {
+            case.shells = shell_results(&u);
+        }
+        if make(Kind::Stories) || stories_too {
+            (case.joint_drifts, case.story_drifts, case.story_forces) =
+                story_results(&f, &u, &shell_loads);
+            case.diaphragm_cm = cm_plan.motion(model, &u);
+        }
+        if make(Kind::Piers) {
+            (case.pier_forces, case.spandrel_forces) = pier_results(&f, &shell_loads);
+        }
+        case
+    };
+
+    if let Some(ctx) = context {
+        // The run's modes: a replay's, or else (results worked out later on request) the run's state's.
+        let run_modes: &[crate::later::ModeState] = match &replay {
+            Some(r) => r.modes,
+            None => later_state.map_or(&[][..], |s| &s.modes[..]),
+        };
+        let replay_periods: Vec<(f64, [f64; 6])> = run_modes
+            .iter()
+            .filter(|md| !md.static_mode)
+            .map(|md| (md.period, md.participation))
+            .collect();
+        // A flexible building's wind needs the modes' shapes (only then made).
+        let replay_modes: Vec<crate::wind::DynMode> = if crate::wind::needs_modes(model) {
+            run_modes
+                .iter()
+                .filter(|md| !md.static_mode && md.period > 0.0)
+                .map(|md| crate::wind::DynMode {
+                    frequency: 1.0 / md.period,
+                    participation: md.participation,
+                    shape: md.shape.chunks(6).map(|u| [u[0], u[1]]).collect(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cx = LoadContext {
+            model,
+            elems: &elems,
+            shells: &shells,
+            node_index: &node_index,
+            element_index: &element_index,
+            area_index: &area_index,
+            inactive,
+            ties: &ties,
+            map: &map,
+            auto_restrained: &auto_restrained,
+            groups: &groups,
+            masses: &masses,
+            attached: &attached,
+            floor: &floor,
+            periods: &replay_periods,
+            // Given whenever a wind load needs them, also when there are none (its note then says so).
+            modes: crate::wind::needs_modes(model).then_some(&replay_modes[..]),
+        };
+        let linear_index: HashMap<&Id, usize> = linear
+            .iter()
+            .enumerate()
+            .map(|(i, (c, _))| (&c.id, i))
+            .collect();
+        let derive = |id: &Id, kind: crate::later::Kind, u: &[f64]| -> Result<CaseResults, Error> {
+            use crate::later::Kind;
+            let Some(&i) = linear_index.get(id) else {
+                return Err(Error::Invalid(format!(
+                    "{id}: not a load case or a combination with one value"
+                )));
+            };
+            if u.len() != n_nodes * NDF {
+                return Err(Error::Invalid(format!(
+                    "{id}: {} displacements given, the model has {}",
+                    u.len(),
+                    n_nodes * NDF
+                )));
+            }
+            let (case, combination) = &linear[i];
+            let (l, _) = case_loads(&cx, case, *combination, &mut Vec::new())?;
+            let Loaded {
+                id,
+                combination,
+                nodal,
+                elem_loads,
+                applied_member,
+                fixed,
+                shell_loads,
+                lateral: _,
+                wind_response: _,
+            } = l;
+            let f = element_forces(u, &fixed, elem_loads);
+            if kind == Kind::Primary {
+                return Ok(primary(id, combination, &f, u, &nodal, &applied_member));
+            }
+            let mut c = CaseResults {
+                id,
+                combination,
+                step: None,
+                displacements: Vec::new(),
+                reactions: Vec::new(),
+                frames: Vec::new(),
+                shells: Vec::new(),
+                links: Vec::new(),
+                equilibrium: None,
+                spectrum: false,
+                base_reaction: None,
+                joint_drifts: Vec::new(),
+                story_drifts: Vec::new(),
+                story_forces: Vec::new(),
+                diaphragm_cm: Vec::new(),
+                diaphragm_accelerations: Vec::new(),
+                lateral_loads: Vec::new(),
+                wind_response: Vec::new(),
+                pier_forces: Vec::new(),
+                spandrel_forces: Vec::new(),
+                cracked: Vec::new(),
+                cracked_beams: Vec::new(),
+            };
+            match kind {
+                Kind::Primary => {}
+                Kind::Frames => c.frames = frame_results(&f, None),
+                Kind::Shells => c.shells = shell_results(u),
+                Kind::Stories => {
+                    (c.joint_drifts, c.story_drifts, c.story_forces) =
+                        story_results(&f, u, &shell_loads);
+                    c.diaphragm_cm = cm_plan.motion(model, u);
+                }
+                Kind::Piers => (c.pier_forces, c.spandrel_forces) = pier_results(&f, &shell_loads),
+            }
+            Ok(c)
+        };
+        let derive_shown = |id: &Id, kind: crate::later::Kind, u: &[f64]| {
+            derive(id, kind, u).map(|mut c| {
+                shown_as(&mut c);
+                c
+            })
+        };
+        (ctx.session)(&derive_shown)?;
+        return Ok(Results {
+            title: model.title.clone(),
+            units: model.units.clone(),
+            notes,
+            instabilities: Vec::new(),
+            failed: Vec::new(),
+            cases: Vec::new(),
+            mesh: None,
+            modal: None,
+            diaphragm_centers: Vec::new(),
+            pier_sections: Vec::new(),
+            spandrel_sections: Vec::new(),
+            slab_design: Vec::new(),
+            beam_design: Vec::new(),
+            run_state: None,
+            torques: Vec::new(),
+        });
     }
-    let mut order = combine::Order::new(model, &props, &points);
+    let (k, instabilities, diaphragm_centers, modal) = match solved {
+        Some((k, i, d, m)) => (Some(k), i, d, m),
+        None => {
+            let r = replay.as_ref().expect("solved unless replayed");
+            let modal = (!r.modes.is_empty()).then(|| ModalResults {
+                id: model
+                    .modal
+                    .as_ref()
+                    .map_or_else(|| Id("MODAL".into()), |mc| mc.id.clone()),
+                modes: r
+                    .modes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, md)| crate::results::Mode {
+                        mode: i + 1,
+                        period: md.period,
+                        frequency: 0.0,
+                        circular_frequency: 0.0,
+                        eigenvalue: md.eigenvalue,
+                        participation: md.participation,
+                        mass_ratio: [0.0; 6],
+                        sum_mass_ratio: [0.0; 6],
+                        shape: (0..n_nodes)
+                            .map(|n| NodeValues {
+                                node: model.nodes[n].id.clone(),
+                                values: <[f64; 6]>::try_from(&md.shape[n * NDF..n * NDF + NDF])
+                                    .expect("6 values")
+                                    .into(),
+                            })
+                            .collect(),
+                        diaphragm_cm: Vec::new(),
+                        static_mode: md.static_mode,
+                    })
+                    .collect(),
+                masses: Vec::new(),
+                free_mass: [0.0; 6],
+                centre_of_mass: [0.0; 3],
+                load_participation: Vec::new(),
+            });
+            (None, Vec::new(), Vec::new(), modal)
+        }
+    };
+    // Each mode's motion at the diaphragms' centres of mass (its shape, signed).
+    let modal = modal.map(|mut m| {
+        for md in &mut m.modes {
+            let u: Vec<f64> = md.shape.iter().flat_map(|d| d.values.as_array()).collect();
+            md.diaphragm_cm = cm_plan.motion(model, &u);
+        }
+        m
+    });
+    let mut torques: Vec<(Id, Vec<f64>)> = Vec::new();
+    let props: Vec<Props> = elems.iter().map(|e| e.props.clone()).collect();
+    let mut order = combine::Order::new(model, &props, &points, plan.part_allowance);
 
     // Response spectrum cases: every mode's results at unit amplitude, then each case's rules value by
     // value. Their frames have stations at both sides of every load case's point loads too, so each
@@ -1736,7 +2713,7 @@ fn analyze_run(
             for ml in &c.frame_loads {
                 let ei = element_index[ml.frame()];
                 let el = &elems[ei];
-                for ld in resolve(ml, &el.geo, &el.axes, el.props.l).1 {
+                for ld in resolve(ml, &el.geo, &el.axes, el.props.l, el.load_scale()).1 {
                     if let LocalLoad::Point { at, .. } = ld {
                         points[ei].push(at);
                     }
@@ -1751,6 +2728,9 @@ fn analyze_run(
                 crate::results::station_layout(off[0], el.props.l - off[1], pts, STATIONS)
             })
             .collect();
+        // The diaphragm eccentricity takes the story shears from the modes' story forces: worked out with
+        // the modes whatever kinds the run makes, and left out of the cases when not asked for.
+        let eccentric = model.spectrum_cases.iter().any(|c| c.eccentricity > 0.0);
         let mut template: Option<CaseResults> = None;
         let mut unit: Vec<Vec<f64>> = Vec::with_capacity(modal.modes.len());
         for mode in &modal.modes {
@@ -1767,8 +2747,9 @@ fn analyze_run(
                 vec![[0.0; 12]; elems.len()],
                 vec![Vec::new(); elems.len()],
                 vec![Vec::new(); shells.len()],
-                [0.0; 6],
+                Vec::new(),
                 Some(&layouts),
+                eccentric,
             );
             unit.push(combine::values(&r));
             template.get_or_insert_with(|| combine::envelope_template(&r));
@@ -1832,9 +2813,8 @@ fn analyze_run(
                     .modes
                     .iter()
                     .map(|md| {
-                        g.joints
-                            .iter()
-                            .map(|&n| {
+                        g.mass_joints()
+                            .map(|n| {
                                 md.eigenvalue * masses[n][d] * md.shape[n].values.as_array()[d]
                             })
                             .sum()
@@ -1842,7 +2822,7 @@ fn analyze_run(
                     .collect()
             };
             let mass = |g: &crate::diaphragm::Level| -> f64 {
-                g.joints.iter().map(|&n| masses[n][0]).sum()
+                g.mass_joints().map(|n| masses[n][0]).sum()
             };
             // With story levels: every story, bottom first, its name, its share of the values (the
             // story forces come last, 12 per story: top, then bottom P VX VY T MX MY) and its mass.
@@ -1895,7 +2875,7 @@ fn analyze_run(
                     .filter(|g| mass(g) > 0.0)
                     .map(|g| {
                         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-                        for &n in &g.joints {
+                        for n in g.mass_joints() {
                             let p = [model.nodes[n].x, model.nodes[n].y];
                             for a in 0..2 {
                                 lo[a] = lo[a].min(p[a]);
@@ -1907,10 +2887,9 @@ fn analyze_run(
                             extent: [hi[0] - lo[0], hi[1] - lo[1]],
                             share: own / total,
                             joints: g
-                                .joints
-                                .iter()
-                                .filter(|&&n| masses[n][0] > 0.0)
-                                .map(|&n| (n, masses[n][0] / own))
+                                .mass_joints()
+                                .filter(|&n| masses[n][0] > 0.0)
+                                .map(|n| (n, masses[n][0] / own))
                                 .collect(),
                         }
                     })
@@ -1920,6 +2899,41 @@ fn analyze_run(
         }
         clock.lap("spectrum: modes' results");
         for sc in &model.spectrum_cases {
+            // Modes with a negative eigenvalue (they buckle under the P-Delta load): say which, how much of the
+            // mass they hold in the case's directions, and how they enter, so the engineer can judge.
+            let buckled: Vec<&Mode> = modal.modes.iter().filter(|md| md.period < 0.0).collect();
+            if !buckled.is_empty() {
+                let dirs: Vec<usize> = (0..3)
+                    .filter(|&a| sc.loads.iter().any(|l| l.direction()[a] != 0.0))
+                    .collect();
+                let share = |a: usize| buckled.iter().map(|md| md.mass_ratio[a]).sum::<f64>();
+                let shares: Vec<String> = dirs
+                    .iter()
+                    .map(|&a| {
+                        format!(
+                            "{:.0}% of the mass in {}",
+                            100.0 * share(a),
+                            ["X", "Y", "Z"][a]
+                        )
+                    })
+                    .collect();
+                let names: Vec<String> = buckled.iter().map(|md| md.mode.to_string()).collect();
+                let large = dirs.iter().any(|&a| share(a) >= 0.1);
+                notes.push(format!(
+                    "Warning: spectrum case {}: mode(s) {} have a negative eigenvalue: the structure buckles in \
+                     them under the P-Delta load and does not vibrate. They enter the case at the function's \
+                     value at period 0, uncorrelated with the other modes, and hold {}. {}",
+                    sc.id,
+                    names.join(", "),
+                    shares.join(", "),
+                    if large {
+                        "That is a large part of the structure: the case's results are not a design result; \
+                         reduce the P-Delta load or stiffen the parts that buckle"
+                    } else {
+                        "Their part of the case's results is small"
+                    }
+                ));
+            }
             let rule = spectrum::Rule::new(sc, &model.spectrum_functions, &data);
             let mut scratch = Vec::with_capacity(m);
             let mut v: Vec<f64> = by_value
@@ -1957,15 +2971,33 @@ fn analyze_run(
                         }
                     }
                 }
-                k.solve(&mut rhs);
-                let mut u = vec![0.0f64; n_nodes * NDF];
-                for (kk, e) in map.eq.iter().enumerate() {
-                    if let Some(e) = e {
-                        u[kk] = rhs[*e];
+                let u = match (&k, &replay) {
+                    (Some(k), _) => {
+                        k.solve(&mut rhs);
+                        let mut u = vec![0.0f64; n_nodes * NDF];
+                        for (kk, e) in map.eq.iter().enumerate() {
+                            if let Some(e) = e {
+                                u[kk] = rhs[*e];
+                            }
+                        }
+                        ties.place(&mut u);
+                        followers.place(&mut u);
+                        torques.push((sc.id.clone(), u.clone()));
+                        u
                     }
-                }
-                ties.place(&mut u);
-                followers.place(&mut u);
+                    (None, Some(r)) => r
+                        .torques
+                        .iter()
+                        .find(|(id, _)| *id == sc.id)
+                        .map(|(_, u)| u.clone())
+                        .ok_or_else(|| {
+                            Error::Invalid(format!(
+                                "{}: the displacements under its eccentricity torques are needed",
+                                sc.id
+                            ))
+                        })?,
+                    (None, None) => unreachable!("solved unless replayed"),
+                };
                 let torque = recover(
                     sc.id.clone(),
                     None,
@@ -1974,8 +3006,9 @@ fn analyze_run(
                     vec![[0.0; 12]; elems.len()],
                     vec![Vec::new(); elems.len()],
                     vec![Vec::new(); shells.len()],
-                    [0.0; 6],
+                    Vec::new(),
                     Some(&layouts),
+                    eccentric,
                 );
                 for (x, t) in v.iter_mut().zip(combine::values(&torque)) {
                     *x += t.abs();
@@ -1984,11 +3017,79 @@ fn analyze_run(
             let mut r = combine::with_values(&template, &v);
             r.id = sc.id.clone();
             r.spectrum = true;
+            if make(crate::later::Kind::Stories) {
+                // Each joint's acceleration: the modes' ω² φ combined by the case's rules.
+                r.diaphragm_accelerations = cm_plan.accelerations(&mut |j, d| {
+                    let unit: Vec<f64> = modal
+                        .modes
+                        .iter()
+                        .map(|md| md.eigenvalue * md.shape[j].values.as_array()[d])
+                        .collect();
+                    rule.combine(&unit, &mut scratch)
+                });
+            } else {
+                r.joint_drifts.clear();
+                r.story_drifts.clear();
+                r.story_forces.clear();
+                r.diaphragm_cm.clear();
+            }
             clock.lap("spectrum: cases");
             order.push(r, out)?;
             clock.lap("spectrum: combinations and output");
         }
     }
+    let periods: Vec<(f64, [f64; 6])> = modal
+        .iter()
+        .flat_map(|m| &m.modes)
+        .filter(|md| !md.static_mode)
+        .map(|md| (md.period, md.participation))
+        .collect();
+    // Results worked out later make the wind loads again: they need the same modes.
+    if crate::wind::needs_modes(model) {
+        run_state.modes = modal
+            .iter()
+            .flat_map(|m| &m.modes)
+            .map(|md| {
+                let mut shape = vec![0.0; model.nodes.len() * NDF];
+                for v in &md.shape {
+                    if let Some(&j) = node_index.get(&v.node) {
+                        shape[j * NDF..j * NDF + NDF].copy_from_slice(&v.values.as_array());
+                    }
+                }
+                crate::later::ModeState {
+                    period: md.period,
+                    eigenvalue: md.eigenvalue,
+                    participation: md.participation,
+                    static_mode: md.static_mode,
+                    shape,
+                }
+            })
+            .collect();
+    }
+    // A flexible building's wind needs the modes' shapes at the analysis joints (only then made).
+    let dyn_modes: Vec<crate::wind::DynMode> = if crate::wind::needs_modes(model) {
+        modal
+            .iter()
+            .flat_map(|m| &m.modes)
+            .filter(|md| !md.static_mode && md.period > 0.0)
+            .map(|md| {
+                let mut shape = vec![[0.0; 2]; model.nodes.len()];
+                for v in &md.shape {
+                    if let Some(x) = node_index.get(&v.node).and_then(|&j| shape.get_mut(j)) {
+                        *x = [v.values.ux, v.values.uy];
+                    }
+                }
+                crate::wind::DynMode {
+                    // The period (the frequency is filled in later in the run).
+                    frequency: 1.0 / md.period,
+                    participation: md.participation,
+                    shape,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let cx = LoadContext {
         model,
         elems: &elems,
@@ -2004,6 +3105,9 @@ fn analyze_run(
         masses: &masses,
         attached: &attached,
         floor: &floor,
+        periods: &periods,
+        // Given whenever a wind load needs them, also when there are none (its note then says so).
+        modes: crate::wind::needs_modes(model).then_some(&dyn_modes[..]),
     };
     // The order to solve in: every case at its turn in the results' order; a one-valued combination
     // that is part of a combination with a maximum and a minimum listed before it also ahead of that
@@ -2013,8 +3117,8 @@ fn analyze_run(
         .enumerate()
         .map(|(i, (c, _))| (&c.id, i))
         .collect();
-    let plan = order.plan();
-    for batch in plan.chunks(SOLVE_BATCH) {
+    let solve_order = order.plan();
+    for batch in solve_order.chunks(plan.batch) {
         let mut loaded: Vec<Loaded> = Vec::with_capacity(batch.len());
         let mut rhs_all = vec![0.0f64; map.n_eq * batch.len()];
         for (id, ahead) in batch {
@@ -2030,7 +3134,9 @@ fn analyze_run(
             loaded.push(l);
             clock.lap("cases: loads");
         }
-        k.solve_many(&mut rhs_all, batch.len());
+        if let Some(k) = &k {
+            k.solve_many(&mut rhs_all, batch.len());
+        }
         clock.lap("cases: solve");
 
         for (r, (l, (_, ahead))) in loaded.into_iter().zip(batch).enumerate() {
@@ -2042,17 +3148,35 @@ fn analyze_run(
                 applied_member,
                 fixed,
                 shell_loads,
+                lateral,
+                wind_response,
             } = l;
-            let mut u = vec![0.0f64; n_nodes * NDF];
-            for (kk, e) in map.eq.iter().enumerate() {
-                if let Some(e) = e {
-                    u[kk] = rhs_all[e * batch.len() + r];
+            let u = match &replay {
+                Some(rp) => {
+                    let u = (rp.displacements)(&id)?;
+                    if u.len() != n_nodes * NDF {
+                        return Err(Error::Invalid(format!(
+                            "{id}: {} displacements given, the model has {}",
+                            u.len(),
+                            n_nodes * NDF
+                        )));
+                    }
+                    u
                 }
-            }
-            ties.place(&mut u);
-            followers.place(&mut u);
+                None => {
+                    let mut u = vec![0.0f64; n_nodes * NDF];
+                    for (kk, e) in map.eq.iter().enumerate() {
+                        if let Some(e) = e {
+                            u[kk] = rhs_all[e * batch.len() + r];
+                        }
+                    }
+                    ties.place(&mut u);
+                    followers.place(&mut u);
+                    u
+                }
+            };
 
-            let case = recover(
+            let mut case = recover(
                 id,
                 combination,
                 u,
@@ -2062,10 +3186,13 @@ fn analyze_run(
                 shell_loads,
                 applied_member,
                 None,
+                false,
             );
+            case.lateral_loads = lateral;
+            case.wind_response = wind_response;
             clock.lap("cases: forces, reactions, checks");
             if *ahead {
-                order.ahead(&case);
+                order.ahead(&case)?;
             } else {
                 order.push(case, out)?;
             }
@@ -2088,6 +3215,13 @@ fn analyze_run(
         diaphragm_centers,
         pier_sections,
         spandrel_sections,
+        slab_design: Vec::new(),
+        beam_design: Vec::new(),
+        run_state: (!run_state.u.is_empty()
+            || !run_state.plated.is_empty()
+            || !run_state.modes.is_empty())
+        .then_some(run_state),
+        torques,
     })
 }
 
@@ -2107,6 +3241,11 @@ struct LoadContext<'a> {
     masses: &'a [[f64; NDF]],
     attached: &'a [bool],
     floor: crate::diaphragm::FloorAt<'a>,
+    /// Each mode's period and participation factors (for seismic loads with the period from the modes;
+    /// empty before the modal case).
+    periods: &'a [(f64, [f64; 6])],
+    /// The modal case's modes (a flexible building's wind).
+    modes: Option<&'a [crate::wind::DynMode]>,
 }
 
 /// A load case's loads (joint loads, member loads and their fixed-end forces, area loads) and its
@@ -2132,6 +3271,8 @@ fn case_loads(
         masses,
         attached,
         floor,
+        periods,
+        modes,
     } = *cx;
     let n_nodes = model.nodes.len();
     // Self-weight (the load case's multiplier) becomes ordinary loads.
@@ -2143,6 +3284,40 @@ fn case_loads(
         let loads = crate::diaphragm::wind_joint_loads(
             model, groups, masses, attached, floor, &case.id, w, notes,
         )?;
+        for (n, f) in loads {
+            for (d, v) in f.iter().enumerate() {
+                nodal[n * NDF + d] += v;
+            }
+        }
+    }
+    // Automatic seismic loads, as joint loads.
+    let mut lateral = Vec::new();
+    let mut wind_response = Vec::new();
+    for sl in &case.seismic_loads {
+        let (loads, line, rows) =
+            crate::seismic::joint_loads_and_rows(model, groups, masses, periods, sl)?;
+        lateral.extend(rows);
+        if !notes.contains(&line) {
+            notes.push(line);
+        }
+        for (n, f) in loads {
+            for (d, v) in f.iter().enumerate() {
+                nodal[n * NDF + d] += v;
+            }
+        }
+    }
+    // Automatic wind loads, as joint loads.
+    for aw in &case.auto_wind {
+        let dynamics = modes.map(|modes| crate::wind::Dynamics { modes, masses });
+        let (loads, line, warning, rows) =
+            crate::wind::joint_loads_and_rows(model, groups, aw, dynamics.as_ref())?;
+        lateral.extend(rows);
+        wind_response.extend(crate::wind::response(model, groups, aw, dynamics.as_ref())?);
+        for l in std::iter::once(line).chain(warning) {
+            if !notes.contains(&l) {
+                notes.push(l);
+            }
+        }
         for (n, f) in loads {
             for (d, v) in f.iter().enumerate() {
                 nodal[n * NDF + d] += v;
@@ -2210,12 +3385,12 @@ fn case_loads(
     }
     // Member loads resolved into local directions, and their fixed-end forces.
     let mut elem_loads: Vec<Vec<LocalLoad>> = vec![Vec::new(); elems.len()];
-    let mut applied_member = [0.0f64; 6];
+    let mut applied_member = Vec::new();
     for ml in &case.frame_loads {
         let ei = element_index[ml.frame()];
         let el = &elems[ei];
         let xi = el.start;
-        let (g, local) = resolve(ml, &el.geo, &el.axes, el.props.l);
+        let (g, local) = resolve(ml, &el.geo, &el.axes, el.props.l, el.load_scale());
         if let Some(d) = inactive
             .iter()
             .find(|&&d| d < 3 && g[d].abs() > 1e-12 * axes::dot(g, g).sqrt())
@@ -2229,28 +3404,30 @@ fn case_loads(
             )));
         }
         elem_loads[ei].extend(local);
-        // Resultant and moment about the origin, for the equilibrium check: with the load's
-        // integrals i0 = sum of w and i1 = sum of s w along the member (s from end i),
-        // F = g i0 and M = xi x g i0 + e1 x g i1.
+        // Resultant, for the equilibrium check: with the load's integrals i0 = sum of w and
+        // i1 = sum of s w along the member (s from end i), F = g i0 through end i with the couple
+        // e1 x g i1 (about the origin M = xi x g i0 + e1 x g i1).
         let l = el.props.l;
-        let (i0, i1) = match *ml {
-            FrameLoad::Uniform { w, from, to, .. } => {
-                elements::distributed_part(w, w, from.unwrap_or(0.0), to.unwrap_or(l), 0.0, l)
+        let s = el.load_scale();
+        let (a, b) = match *ml {
+            FrameLoad::Uniform { from, to, .. } | FrameLoad::Trapezoidal { from, to, .. } => {
+                (from.map_or(0.0, |d| d * s), to.map_or(l, |d| d * s))
             }
-            FrameLoad::Trapezoidal {
-                w1, w2, from, to, ..
-            } => elements::distributed_part(w1, w2, from.unwrap_or(0.0), to.unwrap_or(l), 0.0, l),
-            FrameLoad::Point { p, at, .. } => (p, p * at),
+            FrameLoad::Point { .. } => (0.0, 0.0),
+        };
+        let (i0, i1) = match *ml {
+            FrameLoad::Uniform { w, .. } => elements::distributed_part(w, w, a, b, 0.0, l),
+            FrameLoad::Trapezoidal { w1, w2, .. } => {
+                elements::distributed_part(w1, w2, a, b, 0.0, l)
+            }
+            FrameLoad::Point { p, at, .. } => (p, p * at * s),
         };
         let f = axes::scale(g, i0);
-        let m = axes::add(
-            axes::cross(xi, f),
-            axes::scale(axes::cross(el.axes[0], g), i1),
-        );
-        for d in 0..3 {
-            applied_member[d] += f[d];
-            applied_member[d + 3] += m[d];
-        }
+        applied_member.push(Resultant {
+            at: xi,
+            force: f,
+            couple: axes::scale(axes::cross(el.axes[0], g), i1),
+        });
     }
     let fixed: Vec<[f64; 12]> = elems
         .iter()
@@ -2266,30 +3443,84 @@ fn case_loads(
         })
         .collect();
 
+    let loaded = Loaded {
+        id: case.id.clone(),
+        combination,
+        nodal,
+        elem_loads,
+        applied_member,
+        fixed,
+        shell_loads,
+        lateral,
+        wind_response,
+    };
+    let forces = carried_forces(elems, ties, &loaded, n_nodes);
+    let largest = forces.total.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     let mut rhs = vec![0.0f64; map.n_eq];
+    for (kk, &v) in forces.joint.iter().enumerate() {
+        match map.eq[kk] {
+            Some(e) => rhs[e] = forces.total[kk],
+            // A load is kept off automatic restraints before the equations are numbered (the pre-pass in
+            // `analyze_run`); one below `LOADED_FREE` of the case's largest force is ignored there and here.
+            None if auto_restrained[kk] && v.abs() > LOADED_FREE * largest => {
+                return Err(Error::LoadOnUnstiffDof {
+                    case: case.id.clone(),
+                    node: model.nodes[kk / NDF].id.clone(),
+                    dof: DOF_NAMES[kk % NDF],
+                })
+            }
+            None => {}
+        }
+    }
+    Ok((loaded, rhs))
+}
+
+/// Gives the Membrane elements at `joints` their vanishing plate stiffness (`edge::MEMBRANE_BENDING` of a
+/// Shell-Thin element's, the share an edge tie keeps), in the element's own stiffness and its block (rebuilt
+/// in place), so that recovery, P-Delta and results worked out later all see it. Each element once.
+fn plate_at(
+    joints: &std::collections::HashSet<usize>,
+    shells: &mut [ShellEl],
+    blocks: &mut [Block],
+    n_elems: usize,
+    ties: &Ties,
+) {
+    for (i, sh) in shells.iter_mut().enumerate() {
+        if sh.plated || !sh.nodes.iter().any(|n| joints.contains(n)) {
+            continue;
+        }
+        if let Some(k) = sh.shell.membrane_plate_global() {
+            for (a, b) in sh.k_global.iter_mut().zip(k) {
+                *a += crate::elements::edge::MEMBRANE_BENDING * b;
+            }
+            sh.plated = true;
+            blocks[n_elems + i] = Block::carried(&sh.nodes, sh.k_global.clone(), ties);
+        }
+    }
+}
+
+/// A case's forces on each carrier DOF: the joint loads (`joint`) and with the members' fixed-end forces
+/// taken off (`total`, the right-hand side).
+struct CarriedForces {
+    joint: Vec<f64>,
+    total: Vec<f64>,
+}
+
+fn carried_forces(elems: &[Elem], ties: &Ties, loaded: &Loaded, n_nodes: usize) -> CarriedForces {
+    let mut total = vec![0.0f64; n_nodes * NDF];
     for n in 0..n_nodes {
-        let f = &nodal[n * NDF..n * NDF + NDF];
+        let f = &loaded.nodal[n * NDF..n * NDF + NDF];
         if f.iter().all(|v| *v == 0.0) {
             continue;
         }
         for (c, fc) in ties.carried(n, f) {
             for (d, v) in fc.iter().enumerate() {
-                let kk = c * NDF + d;
-                match map.eq[kk] {
-                    Some(e) => rhs[e] += v,
-                    None if auto_restrained[kk] && *v != 0.0 => {
-                        return Err(Error::LoadOnUnstiffDof {
-                            case: case.id.clone(),
-                            node: model.nodes[c].id.clone(),
-                            dof: DOF_NAMES[d],
-                        })
-                    }
-                    None => {}
-                }
+                total[c * NDF + d] += v;
             }
         }
     }
-    for (el, fef) in elems.iter().zip(&fixed) {
+    let joint = total.clone();
+    for (el, fef) in elems.iter().zip(&loaded.fixed) {
         // Released end forces are zero: the element passes the condensed fixed-end forces on.
         let fef = if el.rel.contains(&true) && !frame::hinged_inside(&el.props, &el.rel) {
             frame::condense(&el.k_full, fef, &el.rel).1
@@ -2303,26 +3534,18 @@ fn case_loads(
         for (s, &n) in el.nodes.iter().enumerate() {
             for (c, fc) in ties.carried(n, &g[s * NDF..s * NDF + NDF]) {
                 for (d, v) in fc.iter().enumerate() {
-                    if let Some(e) = map.eq[c * NDF + d] {
-                        rhs[e] -= v;
-                    }
+                    total[c * NDF + d] -= v;
                 }
             }
         }
     }
-    Ok((
-        Loaded {
-            id: case.id.clone(),
-            combination,
-            nodal,
-            elem_loads,
-            applied_member,
-            fixed,
-            shell_loads,
-        },
-        rhs,
-    ))
+    CarriedForces { joint, total }
 }
+
+/// A P-Delta iterate: its relative unbalance, the frames' axial forces and the displacements.
+type Iterate = (f64, Vec<f64>, Vec<f64>);
+/// The P-Delta load solved: the frames' axial forces and the displacements.
+type PDeltaSolved = (Vec<f64>, Vec<f64>);
 
 /// The P-Delta load's iterations (method `loads`): constant-stiffness iterations on `k0` (the stiffness
 /// without P-Delta), each solving the unbalance F - K(P) u where every frame's stiffness has the
@@ -2344,7 +3567,7 @@ fn p_delta_axial(
     load: &Loaded,
     mend: bool,
     notes: &mut Vec<String>,
-) -> Result<(Vec<f64>, Vec<f64>), Error> {
+) -> Result<Option<PDeltaSolved>, Error> {
     use crate::pdelta::{leave_constant_stiffness, relative_unbalance, NEWTON, TOLERANCE};
     let n_dofs = load.nodal.len();
     // The P-Delta load at the carriers' DOFs: its joint loads alone, and less the members' fixed-end
@@ -2403,7 +3626,21 @@ fn p_delta_axial(
     let mut steps: Option<usize> = None;
     // The relative unbalance after each Newton step.
     let mut newton_unbalance: Vec<f64> = Vec::new();
+    // The iterate with the lowest unbalance so far (finite), kept for a P-Delta load that does not converge.
+    let mut best: Option<Iterate> = None;
     let mut it = 0;
+    // Not converged: the best iterate's axial forces with a warning, or (none finite) no P-Delta at all.
+    let give_up = |it: usize, last: f64, best: Option<Iterate>, notes: &mut Vec<String>| match best
+    {
+        Some((b, axial, u)) if b <= crate::pdelta::USABLE => {
+            notes.push(format!("Warning: P-Delta from loads did not converge after {it} iteration(s) (relative unbalance {last:.2e}); the structure may buckle under the P-Delta load, or a part is held by almost nothing. Results use the P-Delta forces of the iteration with the lowest unbalance ({b:.2e}): check them"));
+            Some((axial, u))
+        }
+        _ => {
+            notes.push(format!("Warning: P-Delta from loads failed after {it} iteration(s): no iteration came within {:.0}% of balance (the displacements grew without bound: a part held by almost nothing, or buckling). Results are without P-Delta", 100.0 * crate::pdelta::USABLE));
+            None
+        }
+    };
     loop {
         it += 1;
         let mut du = r.clone();
@@ -2429,7 +3666,10 @@ fn p_delta_axial(
             .iter()
             .zip(&axial)
             .map(|(el, &p)| {
-                let k = el.global_stiffness(&Props { pd: p, ..el.props });
+                let k = el.global_stiffness(&Props {
+                    pd: p,
+                    ..el.props.clone()
+                });
                 Block::carried(&el.nodes, k.iter().flatten().copied().collect(), ties)
             })
             .collect();
@@ -2467,7 +3707,13 @@ fn p_delta_axial(
             notes.push(format!(
                 "P-Delta from loads: {it} iteration(s), relative unbalance {last:.2e}"
             ));
-            return Ok((axial, u));
+            return Ok(Some((axial, u)));
+        }
+        if !last.is_finite() {
+            return Ok(give_up(it, last, best, notes));
+        }
+        if best.as_ref().is_none_or(|b| last < b.0) {
+            best = Some((last, axial.clone(), u.clone()));
         }
         match &mut steps {
             None => {
@@ -2483,7 +3729,7 @@ fn p_delta_axial(
                 newton_unbalance.push(last);
                 // Out of steps, or the unbalance has stopped falling: no use factorizing again.
                 if *taken >= NEWTON || crate::pdelta::newton_stalled(&newton_unbalance) {
-                    return Err(p_delta_failed(it, last));
+                    return Ok(give_up(it, last, best, notes));
                 }
                 let mut s = SymMatrix::new(map.pattern.clone());
                 assemble(&frames, map, &mut s);
@@ -2493,20 +3739,14 @@ fn p_delta_axial(
                 newton = Some(if mend {
                     s.factorize_indefinite_mended().0 .0
                 } else {
-                    s.factorize_indefinite()
-                        .map_err(|_| p_delta_failed(it, last))?
-                        .0
+                    match s.factorize_indefinite() {
+                        Ok(f) => f.0,
+                        Err(_) => return Ok(give_up(it, last, best, notes)),
+                    }
                 });
             }
         }
     }
-}
-
-fn p_delta_failed(iterations: usize, unbalance: f64) -> Error {
-    Error::Invalid(format!(
-        "P-Delta from loads: no convergence after {iterations} iterations (relative unbalance \
-         {unbalance:.2e}); the structure may buckle under the P-Delta load"
-    ))
 }
 
 /// Adds the blocks' stiffness to a matrix numbered by `map`.
@@ -2571,6 +3811,21 @@ fn accel_load(
 ) -> Vec<f64> {
     let mut rhs = vec![0.0f64; map.n_eq];
     for (n, mn) in masses.iter().enumerate() {
+        let special = ties.lumped.iter().any(|k| k / NDF == n) || ties.mass_parts.contains_key(&n);
+        if special && mn.iter().any(|v| *v != 0.0) {
+            // M r with the masses carried as in the modal case (r at the carriers).
+            let (carriers, mm) = ties.carry_mass(n, mn);
+            let size = NDF * carriers.len();
+            let r: Vec<f64> = (0..size)
+                .map(|a| rigid_motion(coords(&model.nodes[carriers[a / NDF]]), about, d)[a % NDF])
+                .collect();
+            for a in 0..size {
+                if let Some(e) = map.eq[carriers[a / NDF] * NDF + a % NDF] {
+                    rhs[e] += (0..size).map(|b| mm[a * size + b] * r[b]).sum::<f64>();
+                }
+            }
+            continue;
+        }
         let r = rigid_motion(coords(&model.nodes[n]), about, d);
         let f: [f64; NDF] = std::array::from_fn(|c| mn[c] * r[c]);
         if f.iter().all(|v| *v == 0.0) {
@@ -2759,11 +4014,7 @@ fn modal_case(
         if mn.iter().all(|v| *v == 0.0) {
             continue;
         }
-        let mut d = vec![0.0; NDF * NDF];
-        for a in 0..NDF {
-            d[a * NDF + a] = mn[a];
-        }
-        let (carriers, mm) = ties.carry(&[n], d);
+        let (carriers, mm) = ties.carry_mass(n, mn);
         let size = NDF * carriers.len();
         for a in 0..size {
             let Some(ea) = map.eq[carriers[a / NDF] * NDF + a % NDF] else {
@@ -2806,8 +4057,7 @@ fn modal_case(
     }
     clock.lap("modal: mass matrix");
     // K - σM on the stiffness's pattern (same order and factor structure).
-    let mut sturm = |sigma: f64| -> Result<usize, String> {
-        clock.lap("modal: subspace iteration");
+    let shifted = |sigma: f64| -> SymMatrix {
         let mut s = stiffness.clone();
         for &(a, b, v) in &m.entries {
             if a <= b {
@@ -2817,9 +4067,68 @@ fn modal_case(
         if !held.is_empty() {
             s.isolate(&is_held);
         }
+        s
+    };
+    // Under a P-Delta load the stiffness can have negative eigenvalues. Directions without mass (M's null
+    // space) that have one are no mode, yet every count below a shift includes them: they are counted once,
+    // far below every finite eigenvalue (the count falls to them from above as the shift goes down, so it can
+    // only err upward: a negative mode with mass below the last shift would be taken for one without), and
+    // left out of the count of modes missing. The rest of the negative eigenvalues are modes with mass.
+    let negative = k.negative_pivots();
+    let mut without_mass = (0usize, None::<usize>);
+    if negative > 0 && mc.kind != ModalType::Ritz {
+        let md = m.diagonal();
+        let kd = k.original_diagonal();
+        let c = (0..md.len())
+            .filter(|&i| md[i] > 0.0)
+            .map(|i| kd[i].abs() / md[i])
+            .fold(0.0f64, f64::max)
+            .max(1.0);
+        let mut sigma = -1e3 * c;
+        let mut last: Option<(usize, Option<usize>)> = None;
+        let mut agreed = false;
+        for _ in 0..8 {
+            match shifted(sigma).inertia() {
+                Ok((count, first)) => {
+                    if last.is_some_and(|(n, _)| n == count) {
+                        agreed = true;
+                        break;
+                    }
+                    last = Some((count, first));
+                    sigma *= 10.0;
+                }
+                // On an eigenvalue: a little further down.
+                Err(_) => sigma *= 4.0,
+            }
+        }
+        without_mass = last.unwrap_or((0, None));
+        clock.lap("modal: directions without mass counted");
+        if without_mass.0 > 0 {
+            let at = without_mass
+                .1
+                .map(|eq| model.nodes[map.locate(eq).0].id.to_string())
+                .unwrap_or_default();
+            notes.push(format!(
+                "Warning: modal case {}: under the P-Delta load the structure buckles where it has no mass \
+                 ({} direction(s), the first near joint {at}{}): no mode shows that; the modes are those of \
+                 the parts with mass",
+                mc.id,
+                without_mass.0,
+                if agreed {
+                    ""
+                } else {
+                    "; not proven: the counts far below did not settle"
+                }
+            ));
+        }
+    }
+    let mut sturm = |sigma: f64| -> Result<usize, String> {
+        clock.lap("modal: subspace iteration");
+        let s = shifted(sigma);
         clock.lap("modal: Sturm check, assembly");
         let r = s
             .negative_pivots()
+            .map(|n| n.saturating_sub(without_mass.0))
             .map_err(|eq| format!("the Sturm check hit an eigenvalue at equation {eq}"));
         clock.lap("modal: Sturm check, factorization");
         r
@@ -2848,6 +4157,16 @@ fn modal_case(
         (e, 0)
     };
     let first_static = e.values.len() - statics;
+    let with_mass = negative.saturating_sub(without_mass.0);
+    if with_mass > 0 && mc.kind != ModalType::Ritz {
+        let among = e.values.iter().filter(|v| **v < 0.0).count();
+        notes.push(format!(
+            "Modal case {}: {with_mass} shape(s) buckle with mass under the P-Delta load (a negative \
+             eigenvalue: the structure does not vibrate in them, it moves away); {among} of them among the \
+             modes found, with negative periods",
+            mc.id
+        ));
+    }
     if let Some(level) = e.accuracy {
         notes.push(format!(
             "Warning: modal case {}: its eigenvalues could not be made more exact than about {level:.0e} \
@@ -2970,6 +4289,7 @@ fn modal_case(
         modes.push(Mode {
             mode: j + 1,
             static_mode,
+            diaphragm_cm: Vec::new(),
             period,
             frequency: omega / (2.0 * std::f64::consts::PI),
             circular_frequency: omega,
@@ -3045,13 +4365,23 @@ fn modal_case(
 /// Forces in the rigid links, as member results (P, V2, V3, T, M2, M3 at stations; no loads along a
 /// link). Links form trees, so the force in a link is what the part of the body beyond it needs:
 /// `need` (member and spring forces minus applied loads) summed over that part and moved to the link.
-fn link_results(model: &Model, bodies: &Bodies, need: &[f64], u: &[f64]) -> Vec<ElementResults> {
+fn link_results(
+    model: &Model,
+    bodies: &Bodies,
+    linear: &[crate::links::LinearLink],
+    fixed: &[[f64; 6]],
+    need: &[f64],
+    u: &[f64],
+) -> Vec<ElementResults> {
     let x = |n: usize| coords(&model.nodes[n]);
     let mut acc: Vec<[f64; 6]> = need
         .chunks(NDF)
         .map(|c| c.try_into().expect("6 values"))
         .collect();
     let mut out: Vec<Option<ElementResults>> = vec![None; model.links.len()];
+    for (l, f) in linear.iter().zip(fixed) {
+        out[l.index] = Some(l.results(model, u, f, STATIONS));
+    }
     // Children before parents, so `acc[n]` holds the whole part beyond node n.
     for &(n, li, p) in bodies.tree.iter().rev() {
         let f = [acc[n][0], acc[n][1], acc[n][2]];
@@ -3102,7 +4432,7 @@ fn link_results(model: &Model, bodies: &Bodies, need: &[f64], u: &[f64]) -> Vec<
         out[li] = Some(er);
     }
     out.into_iter()
-        .map(|e| e.expect("every link is in a rigid-body tree"))
+        .map(|e| e.expect("every link is linear or in a rigid-body tree"))
         .collect()
 }
 
@@ -3120,7 +4450,9 @@ fn add_about_origin(out: &mut [f64; 6], p: [f64; 3], v: &[f64]) {
 /// it, an opening's corner): Membrane elements have only a vanishing plate stiffness, so such a joint
 /// follows the floor with no load on it; OSAB holds these DOFs (automatic restraints) and then places
 /// them where that plate stiffness puts them: P_ff u_f = -P_fs u_s, P assembled from the Membrane
-/// elements' plate stiffness.
+/// elements' plate stiffness. DOFs at the joints of a plated element (one given its vanishing plate
+/// stiffness in its own stiffness, `plate_at`) are not placed: the solve held them at zero with that
+/// element's stiffness in it, so its forces are recovered with them at zero too, and they balance.
 struct Followers {
     /// Free (placed) DOFs and the other DOFs the Membrane elements reach.
     f: Vec<usize>,
@@ -3150,10 +4482,15 @@ impl Followers {
                 }
             }
         }
+        let plated: std::collections::HashSet<usize> = shells
+            .iter()
+            .filter(|sh| sh.plated)
+            .flat_map(|sh| sh.nodes.iter().copied())
+            .collect();
         let mut f: Vec<usize> = p
             .keys()
             .map(|k| k.0)
-            .filter(|&d| auto_restrained[d])
+            .filter(|&d| auto_restrained[d] && !plated.contains(&(d / NDF)))
             .collect();
         f.sort_unstable();
         f.dedup();
@@ -3343,9 +4680,10 @@ fn to_frame_axes(er: &mut ElementResults, geo: &Axes, turn: f64) {
 }
 
 /// Splits a member load into local-direction loads of the axes the element is analysed in (`axes`;
-/// a load along local 2 or 3 follows the frame's own axes `geo`). Also returns the load's direction as a
+/// a load along local 2 or 3 follows the frame's own axes `geo`), its distances times `s` (the element's
+/// length `l` over the drawn frame's, see [`Elem::load_scale`]). Also returns the load's direction as a
 /// global unit vector (the load is that vector times its value).
-fn resolve(ml: &FrameLoad, geo: &Axes, axes: &Axes, l: f64) -> ([f64; 3], Vec<LocalLoad>) {
+fn resolve(ml: &FrameLoad, geo: &Axes, axes: &Axes, l: f64, s: f64) -> ([f64; 3], Vec<LocalLoad>) {
     let dir = match ml {
         FrameLoad::Uniform { dir, .. }
         | FrameLoad::Trapezoidal { dir, .. }
@@ -3366,22 +4704,25 @@ fn resolve(ml: &FrameLoad, geo: &Axes, axes: &Axes, l: f64) -> ([f64; 3], Vec<Lo
             continue;
         }
         out.push(match ml {
-            FrameLoad::Uniform { w, from, to, .. } => {
-                LocalLoad::uniform(d, v * w, from.unwrap_or(0.0), to.unwrap_or(l))
-            }
+            FrameLoad::Uniform { w, from, to, .. } => LocalLoad::uniform(
+                d,
+                v * w,
+                from.map_or(0.0, |x| x * s),
+                to.map_or(l, |x| x * s),
+            ),
             FrameLoad::Trapezoidal {
                 w1, w2, from, to, ..
             } => LocalLoad::Distributed {
                 dir: d,
                 w1: v * w1,
                 w2: v * w2,
-                from: from.unwrap_or(0.0),
-                to: to.unwrap_or(l),
+                from: from.map_or(0.0, |x| x * s),
+                to: to.map_or(l, |x| x * s),
             },
             FrameLoad::Point { p, at, .. } => LocalLoad::Point {
                 dir: d,
                 p: v * p,
-                at: *at,
+                at: at * s,
             },
         });
     }
@@ -3465,14 +4806,32 @@ mod tests {
     }
 
     #[test]
-    fn moment_on_truss_only_node_is_rejected() {
-        let r = run(r#""nodes": [{"id": "1", "x": 0}, {"id": "2", "x": 4}],
+    fn moment_on_truss_only_node_is_a_mechanism() {
+        // A loaded direction keeps its equation even with no stiffness at all: by default the run goes on
+        // with the unstable-structure warning naming it; with "stop" it is an error.
+        let body = r#""nodes": [{"id": "1", "x": 0}, {"id": "2", "x": 4}],
             "frames": [{"id": "1", "type": "truss", "nodes": ["1", "2"], "material": "m", "section": "s"}],
             "supports": [{"node": "1", "fix": "pinned"}, {"node": "2", "fix": ["uy", "uz"]}],
-            "load_cases": [{"id": "LC", "node_loads": [{"node": "2", "fx": 1, "my": 2}]}]"#);
-        match r {
-            Err(Error::LoadOnUnstiffDof { dof, .. }) => assert_eq!(dof, "ry"),
-            other => panic!("expected LoadOnUnstiffDof, got {other:?}"),
+            "load_cases": [{"id": "LC", "node_loads": [{"node": "2", "fx": 1, "my": 2}]}]"#;
+        let r = run(body).expect("runs");
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("carry load but are held by almost nothing")
+                    && n.contains("2 RY (LC: 2.0000)")),
+            "{:?}",
+            r.notes
+        );
+        assert!(
+            r.instabilities
+                .iter()
+                .any(|i| i.node.0 == "2" && i.dof == "ry"),
+            "{:?}",
+            r.instabilities
+        );
+        match run(&format!(r#"{body}, "on_instability": "stop""#)) {
+            Err(Error::Unstable { dof, .. }) => assert_eq!(dof, "ry"),
+            other => panic!("expected Unstable, got {other:?}"),
         }
     }
 
@@ -3534,6 +4893,67 @@ mod tests {
         assert!(msg.contains("out-of-plane (X)"), "{msg}");
         let msg = invalid(&body("grid").replace(r#""y": 3, "z": 3"#, r#""y": 3, "z": 4"#));
         assert!(msg.contains("one X-Y plane"), "{msg}");
+    }
+
+    #[test]
+    fn gravity_only_3d_holds_ux_uy_rz_on_every_level() {
+        // Two stories of one bay (columns and beams), an unsymmetric vertical load that would sway the frame:
+        // "gravity" gives the 3D run with UX, UY and RZ restrained at every joint, on any number of levels.
+        let body = |dim: &str, held: &str| {
+            let mut nodes = vec![];
+            let mut frames = vec![];
+            let mut supports = vec![];
+            let mut f = 0;
+            for (k, z) in [0.0, 3.0, 6.0].iter().enumerate() {
+                for (i, (x, y)) in [(0.0, 0.0), (5.0, 0.0), (5.0, 4.0), (0.0, 4.0)]
+                    .iter()
+                    .enumerate()
+                {
+                    let id = format!("{k}{i}");
+                    nodes.push(format!(r#"{{"id": "{id}", "x": {x}, "y": {y}, "z": {z}}}"#));
+                    if k == 0 {
+                        supports.push(format!(r#"{{"node": "{id}", "fix": "fixed"}}"#));
+                        continue;
+                    }
+                    if !held.is_empty() {
+                        supports.push(format!(r#"{{"node": "{id}", "fix": {held}}}"#));
+                    }
+                    f += 1;
+                    frames.push(format!(r#"{{"id": "C{f}", "type": "frame", "nodes": ["{}{i}", "{id}"], "material": "m", "section": "s"}}"#, k - 1));
+                    let j = (i + 1) % 4;
+                    frames.push(format!(r#"{{"id": "B{f}", "type": "frame", "nodes": ["{id}", "{k}{j}"], "material": "m", "section": "s"}}"#));
+                }
+            }
+            format!(
+                r#""dimension": "{dim}", "nodes": [{}], "frames": [{}], "supports": [{}],
+                "load_cases": [{{"id": "LC", "node_loads": [{{"node": "21", "fz": -10, "mx": 2}}],
+                                 "frame_loads": [{{"type": "uniform", "frame": "B1", "dir": "Z", "w": -3}}]}}]"#,
+                nodes.join(", "),
+                frames.join(", "),
+                supports.join(", ")
+            )
+        };
+        let g = run(&body("gravity", "")).unwrap();
+        let held = run(&body("3D", r#"["ux", "uy", "rz"]"#)).unwrap();
+        let free = run(&body("3D", "")).unwrap();
+        let n = |r: &Results, id: &str| r.cases[0].displacement(&id.into()).unwrap().as_array();
+        for k in ["11", "21", "22", "13"] {
+            let (a, b) = (n(&g, k), n(&held, k));
+            for d in 0..6 {
+                assert!(
+                    (a[d] - b[d]).abs() <= 1e-12 * (1.0 + b[2].abs()),
+                    "{k} dof {d}: {} vs {}",
+                    a[d],
+                    b[d]
+                );
+            }
+            assert_eq!([a[0], a[1], a[5]], [0.0, 0.0, 0.0]);
+        }
+        // Without the holds the frame sways: the gravity-only run is another model.
+        assert!(n(&free, "21")[0].abs() > 1e-9);
+        // Lateral loads are refused.
+        let msg = invalid(&body("gravity", "").replace(r#""fz": -10"#, r#""fx": 1"#));
+        assert!(msg.contains("gravity-only"), "{msg}");
     }
 
     #[test]
@@ -3624,7 +5044,7 @@ mod tests {
     }
 
     #[test]
-    fn stiff_member_on_soft_support_solves_with_a_warning() {
+    fn stiff_member_on_soft_support_solves_with_a_note() {
         let r = analyze(
             &Model::from_json(
                 r#"{"materials": [{"id": "m", "E": 200e6, "nu": 0.3}],
@@ -3638,6 +5058,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        // About 11 of 16 digits are lost (stiffness ratio 1e-11): from the note's 10, so it is noted, and the
+        // result is still right.
         assert!(r.notes.iter().any(|n| n.contains("Ill-conditioned")));
         // Soft bar EA/L = 200 carries the load.
         let ux = r.cases[0].displacement(&"3".into()).unwrap().ux;
@@ -3831,6 +5253,31 @@ mod tests {
                 "supports": [{"node": "1", "fix": "fixed"}, {"node": "4", "fix": ["uz"]}]"#,
                 "restraints at one joint only",
             ),
+            (
+                r#""links": [{"id": "L1", "type": "linear", "nodes": ["2", "3"]}]"#,
+                "needs a property",
+            ),
+            (
+                r#""links": [{"id": "L1", "type": "linear", "nodes": ["2", "3"], "property": "P"}]"#,
+                "unknown link property",
+            ),
+            (
+                r#""link_properties": [{"id": "P", "fixed": ["U4"]}]"#,
+                "unknown direction U4",
+            ),
+            (
+                r#""link_properties": [{"id": "P", "fixed": ["U2"], "stiffness": {"U2": 5}}]"#,
+                "fixed and has a stiffness",
+            ),
+            (
+                r#""link_properties": [{"id": "P", "stiffness": {"U1": -5}}]"#,
+                "zero or more",
+            ),
+            (
+                r#""link_properties": [{"id": "P"}],
+                "links": [{"id": "L1", "type": "rigid", "nodes": ["2", "3"], "property": "P"}]"#,
+                "rigid link has no property",
+            ),
         ];
         for (extra, expect) in cases {
             let msg = invalid(&format!("{col}, {extra}"));
@@ -3895,6 +5342,28 @@ mod tests {
             );
             let msg = invalid(&bad);
             assert!(msg.contains(expect), "expected '{expect}' in: {msg}");
+        }
+    }
+
+    #[test]
+    fn a_joint_just_off_its_edge_is_in_equilibrium() {
+        // The slab and beam above with the beam's end 0.05 mm off the edge 3-4, in the slab's plane and out
+        // of it: the tie carries the beam's forces to the edge without leaving force times offset over.
+        for at in [r#""x": 1, "y": 1.99995"#, r#""x": 1, "y": 2, "z": 0.00005"#] {
+            let model = format!(
+                r#""area_sections": [{{"id": "S", "type": "shell-thin", "material": "m", "thickness": 0.2}}],
+            "nodes": [{{"id": "1"}}, {{"id": "2", "x": 2}}, {{"id": "3", "x": 2, "y": 2}}, {{"id": "4", "y": 2}},
+                      {{"id": "5", {at}}}, {{"id": "6", "x": 1, "y": 4}}],
+            "areas": [{{"id": "F1", "nodes": ["1", "2", "3", "4"], "section": "S"}}],
+            "frames": [{{"id": "B1", "type": "frame", "nodes": ["5", "6"], "material": "m", "section": "s"}}],
+            "supports": [{{"node": "1", "fix": "fixed"}}, {{"node": "2", "fix": "fixed"}}],
+            "edge_constraints": [{{"area": "F1", "edge": ["3", "4"], "node": "5"}}],
+            "load_cases": [{{"id": "P", "node_loads": [{{"node": "6", "fx": 3, "fy": 2, "fz": -10}}]}}]"#
+            );
+            let r = run(&model).unwrap();
+            let eq = r.cases[0].equilibrium.as_ref().unwrap();
+            assert!(r.cases[0].equilibrium_ok(), "{at}: {eq:?}");
+            assert!(eq.relative_error < 1e-10, "{at}: {eq:?}");
         }
     }
 

@@ -1,8 +1,11 @@
 // App preferences, kept on this computer (browser storage of the app window), not in model files.
 
+import type { MaterialRegion } from "../model/ops";
+import { unitSystemOf, type UnitSystem } from "../units/units";
 import { create } from "zustand";
 
 import { setLang, type Lang } from "../i18n";
+import { DEFAULT_DRAW_SIZES, type DrawSizes } from "../viewport/Viewport";
 
 export type ThemeChoice = "system" | "light" | "dark";
 export type Theme = "light" | "dark";
@@ -16,21 +19,80 @@ export interface Prefs {
   theme: ThemeChoice;
   /** Width of the left panel (Model / Properties), px. */
   panelWidth: number;
-  /** The left panel: the model explorer above the properties ("stacked", the default) or one of them at a time ("tabs"). */
-  panelLayout: PanelLayout;
-  /** Stacked: the explorer's share of the panel's height (the rest is the properties'). */
-  explorerShare: number;
+  /** The left panel's panes ("model", "properties", "results") shown as tabs, one at a time; the others are
+   * stacked one above the other (all stacked by default). */
+  paneTabs: string[];
+  /** The panes' shares of the panel's height when stacked, by pane ("tabs": the tabs' place). */
+  paneShares: Record<string, number>;
+  /** Sizes of texts, joint dots, lines and symbols in the views (px). */
+  sizes: DrawSizes;
+  /** Keep the results worked out after a run (member and shell forces, story results) with the results (on), or in memory only. */
+  storeDerived: boolean;
+  /** Toolbar buttons show their texts next to their icons (off: icons only). */
+  toolbarTexts: boolean;
+  /** Toolbar groups not shown, and groups shrunk to their first (or active) button. */
+  toolbarHidden: string[];
+  toolbarShrunk: string[];
+  /** The left panel is hidden (a narrow strip with a button brings it back). */
+  panelHidden: boolean;
+  /** Stacked panes folded to their header ("model", "properties", "results"). */
+  panesFolded: string[];
+  /** What drawing snaps to: grid crossings, joints, members' midpoints; `only`: no free points (snaps only). */
+  snaps: { grid: boolean; joints: boolean; midpoints: boolean; only: boolean };
+  /** Panes out of the side panel, each in a window of its own, and where those windows are (px). */
+  paneFloat: string[];
+  paneBoxes: Record<string, { x: number; y: number; w: number; h: number }>;
+  /** File > New Model's saved user defaults (Use Saved User Default Settings); missing: none saved yet. */
+  modelDefaults?: { units: UnitSystem; region: MaterialRegion };
 }
 
-export type PanelLayout = "stacked" | "tabs";
+/** The left panel's panes, top to bottom when stacked. */
+export const PANES = ["model", "properties", "results"] as const;
+export type PaneName = (typeof PANES)[number];
 
-export const DEFAULT_PREFS: Prefs = { snapMm: 0.1, lang: "en", theme: "light", panelWidth: 250, panelLayout: "stacked", explorerShare: 0.45 };
+/** The panes' default shares of the panel's height when stacked. */
+export const DEFAULT_SHARES: Record<string, number> = { model: 0.4, properties: 0.3, results: 0.3, tabs: 0.6 };
+export const DEFAULT_PREFS: Prefs = { snapMm: 0.1, lang: "en", theme: "light", panelWidth: 250, paneTabs: [], paneShares: DEFAULT_SHARES, sizes: DEFAULT_DRAW_SIZES, storeDerived: true, toolbarTexts: true, toolbarHidden: [], toolbarShrunk: [], panelHidden: false, panesFolded: [], paneFloat: [], paneBoxes: {}, snaps: { grid: true, joints: true, midpoints: false, only: false } };
+
+/** Allowed sizes, px: texts, joint dots, lines, symbols. */
+export const SIZE_LIMITS = { text: [6, 40], joint: [1, 30], line: [1, 10], symbol: [6, 80] } as const;
+
+/** Sizes read from storage or a dialog: each a number within its limits, the smallest text not above the largest; else null. */
+export function checkSizes(s: { text: number[]; joint: number; line: number; symbol: number }): DrawSizes | null {
+  const within = (v: number, [lo, hi]: readonly [number, number]) => Number.isFinite(v) && v >= lo && v <= hi;
+  const pair = (p: number[], lim: readonly [number, number]) => p.length === 2 && within(p[0], lim) && within(p[1], lim) && p[0] <= p[1];
+  if (!pair(s.text, SIZE_LIMITS.text) || !within(s.joint, SIZE_LIMITS.joint) || !within(s.line, SIZE_LIMITS.line) || !within(s.symbol, SIZE_LIMITS.symbol)) return null;
+  return { text: [s.text[0], s.text[1]], joint: s.joint, line: s.line, symbol: s.symbol };
+}
+
+function readSizes(raw: unknown): DrawSizes {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const nums = (v: unknown) => (Array.isArray(v) ? v.map(Number) : []);
+  return checkSizes({ text: nums(r.text), joint: Number(r.joint), line: Number(r.line), symbol: Number(r.symbol) }) ?? DEFAULT_DRAW_SIZES;
+}
 /** Limits of the left panel's width, px. */
 export const PANEL_WIDTH = { min: 180, max: 600 };
 export const clampPanelWidth = (w: number) => Math.round(Math.min(PANEL_WIDTH.max, Math.max(PANEL_WIDTH.min, w)));
-/** Limits of the explorer's share of the stacked panel. */
-export const EXPLORER_SHARE = { min: 0.1, max: 0.9 };
-export const clampExplorerShare = (f: number) => Math.round(Math.min(EXPLORER_SHARE.max, Math.max(EXPLORER_SHARE.min, f)) * 1000) / 1000;
+/** Limits of one pane's part of two neighbours' height when the line between them is dragged. */
+export const SPLIT = { min: 0.1, max: 0.9 };
+export const clampSplit = (f: number) => Math.round(Math.min(SPLIT.max, Math.max(SPLIT.min, f)) * 1000) / 1000;
+
+/** The panes shown as tabs, from a file of preferences (an older one's "tabs" layout: every pane). */
+function readTabs(raw: { paneTabs?: unknown; panelLayout?: unknown }): string[] {
+  if (Array.isArray(raw.paneTabs)) return raw.paneTabs.map(String).filter((p) => (PANES as readonly string[]).includes(p));
+  return raw.panelLayout === "tabs" ? [...PANES] : [];
+}
+
+/** The panes' shares, from a file of preferences (an older one's explorer share: the model's and the properties'). */
+function readShares(raw: { paneShares?: unknown; explorerShare?: unknown }): Record<string, number> {
+  const out = { ...DEFAULT_SHARES };
+  const old = Number(raw.explorerShare);
+  if (old > 0 && old < 1) Object.assign(out, { model: old, properties: 1 - old });
+  if (raw.paneShares && typeof raw.paneShares === "object") {
+    for (const [k, v] of Object.entries(raw.paneShares as Record<string, unknown>)) if (Number(v) > 0) out[k] = Number(v);
+  }
+  return out;
+}
 const KEY = "osab.prefs";
 
 function load(): Prefs {
@@ -38,14 +100,26 @@ function load(): Prefs {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     const snapMm = Number(raw.snapMm);
     const panelWidth = Number(raw.panelWidth);
-    const explorerShare = Number(raw.explorerShare);
     return {
       snapMm: snapMm > 0 ? snapMm : DEFAULT_PREFS.snapMm,
       lang: raw.lang === "id" ? "id" : "en",
       theme: raw.theme === "system" || raw.theme === "dark" ? raw.theme : DEFAULT_PREFS.theme,
       panelWidth: panelWidth > 0 ? clampPanelWidth(panelWidth) : DEFAULT_PREFS.panelWidth,
-      panelLayout: raw.panelLayout === "tabs" ? "tabs" : "stacked",
-      explorerShare: explorerShare > 0 ? clampExplorerShare(explorerShare) : DEFAULT_PREFS.explorerShare,
+      paneTabs: readTabs(raw),
+      paneShares: readShares(raw),
+      sizes: readSizes(raw.sizes),
+      storeDerived: raw.storeDerived !== false,
+      toolbarTexts: raw.toolbarTexts !== false,
+      toolbarHidden: Array.isArray(raw.toolbarHidden) ? raw.toolbarHidden.map(String) : [],
+      toolbarShrunk: Array.isArray(raw.toolbarShrunk) ? raw.toolbarShrunk.map(String) : [],
+      panelHidden: raw.panelHidden === true,
+      panesFolded: Array.isArray(raw.panesFolded) ? raw.panesFolded.map(String) : DEFAULT_PREFS.panesFolded,
+      paneFloat: Array.isArray(raw.paneFloat) ? raw.paneFloat.map(String).filter((p: string) => (PANES as readonly string[]).includes(p)) : [],
+      paneBoxes: raw.paneBoxes && typeof raw.paneBoxes === "object" ? raw.paneBoxes : {},
+      snaps: { ...DEFAULT_PREFS.snaps, ...(raw.snaps && typeof raw.snaps === "object" ? raw.snaps : {}) },
+      ...(raw.modelDefaults && typeof raw.modelDefaults === "object"
+        ? { modelDefaults: { units: unitSystemOf(raw.modelDefaults.units), region: raw.modelDefaults.region === "metric" ? "metric" : "us" } }
+        : {}),
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -78,8 +152,8 @@ export const usePrefs = create<PrefsState>()((set, get) => ({
     set(p);
     applyTheme(themeOf(get()));
     try {
-      const { snapMm, lang, theme, panelWidth, panelLayout, explorerShare } = get();
-      localStorage.setItem(KEY, JSON.stringify({ snapMm, lang, theme, panelWidth, panelLayout, explorerShare }));
+      const { snapMm, lang, theme, panelWidth, paneTabs, paneShares, panesFolded, paneFloat, paneBoxes, snaps, sizes, storeDerived, modelDefaults } = get();
+      localStorage.setItem(KEY, JSON.stringify({ snapMm, lang, theme, panelWidth, paneTabs, paneShares, panesFolded, paneFloat, paneBoxes, snaps, sizes, storeDerived, modelDefaults }));
     } catch {
       // Storage may be unavailable (private window); the setting then lasts for this session only.
     }
@@ -97,3 +171,9 @@ export const useTheme = () => usePrefs((p) => themeOf(p));
 
 /** Snap step in model length units (the app works in metres). */
 export const snapStep = (p: Prefs) => p.snapMm / 1000;
+
+/** Opens a pane: its tab when it is a tab (the store's `leftTab`, set by the caller), unfolded when stacked. */
+export function unfoldPane(pane: string) {
+  const { panesFolded } = usePrefs.getState();
+  if (panesFolded.includes(pane)) usePrefs.getState().set({ panesFolded: panesFolded.filter((p) => p !== pane) });
+}

@@ -1,11 +1,11 @@
 # Verification
 
-OSAB is checked on 76 benchmark models (`tests/benchmarks/`) against:
+OSAB is checked on 79 benchmark models (`tests/benchmarks/`) against:
 
 - **Hand calculations** and closed-form results (textbooks, statics, patch tests);
 - **OpenSees**, an open-source finite element program, run as a black box.
 
-`osab bench` compares every stored value: 3,224 hand and 26,072 OpenSees values. A value
+`osab bench` compares every stored value: 12,299 hand and 26,162 OpenSees values. A value
 passes when it is within 0.1 % of the reference, plus a small absolute floor for values near zero. Most
 agree far closer than that, often to round-off. Every model is also checked against a commercial building
 analysis program; those results are not published.
@@ -53,7 +53,7 @@ extrapolated from a mesh-convergence study.
 | B33 | L-shaped floor with an opening (Rectangular mesh) | 1 | 97 |
 | B34 | Two-story wall core with a door, floors meeting the walls (auto-mesh) | 3 | - |
 | B35 | Edge constraints (floors) | 3 | - |
-| B36 | Irregular floor with grading (General mesh) | 2 | 1,004 |
+| B36 | Irregular floor with grading (General mesh) | 2 | 1,094 |
 | B37 | Plane grid (slab, X-Y): B32's floor on point supports | 3 | 972 |
 | B38 | Overlapping floors: a drop panel and a slab band (Rectangular mesh) | 2 | - |
 | B39 | Membrane floor: load transfer to beams, columns and a wall | 4 | - |
@@ -94,19 +94,22 @@ extrapolated from a mesh-convergence study.
 | B74 | Deck in-plane stiffness: filled, unfilled and solid slab decks, local axis 1 along X and Y | - | - |
 | B75 | Deck meshing: decks and Membrane slabs cut at the beams crossing them (two spans, skewed axes, secondary beams, an L) | - | - |
 | B76 | L-shaped floor example: B42 with the sections' depth and width and automatic end offsets, as drawn in the app (the example model; the click test draws it) | 2 | - |
-| | **Total** | **3,224** | **26,072** |
+| B77 | Links fixed in some directions only (expansion joints): 13 pairs of L-shaped cantilevers joined by one link each (U2 only, with dj2, long, U1, U3, U2 and U3, R1, R3, skew with turned axes, vertical, all six, drawn against the end order), unit loads at both ends; a fixed direction's force is reported (the hand values' forces of the compatibility solve; the commercial program reports none, so its file leaves them out) | 7,488 | - |
+| B78 | Nonprismatic frame sections: tapered cantilevers (cubic 2 : 1 and 5 : 1, parabolic), a jump with an absolute and a variable length, variable lengths 1 : 2, end offsets, end-section modifiers, a haunched fixed beam; tip forces and moments in every direction, uniform, point and self-weight loads; the modal case (half of each frame's mass at its tip) | 675 | - |
+| B79 | Orthotropic materials (e1 / e2 = 4, g12 neither isotropic value): a cantilever (e1, g12); Membrane and Shell-Thin patches with their material axes at 0, 30, 45 and 90 degrees under uniform in-plane forces, shear and moments (one element reproduces the constant state exactly), two with modifiers; Shell-Thick strips at 0, 30, 90 degrees (g13, g23), one with v13 and v23 modifiers; the drilling stiffness at 0 and 45 degrees; a wall joined by a beam at 0 and 90 degrees (the frame-to-wall spring) | 912 | - |
+| | **Total** | **12,299** | **26,162** |
 
 Each benchmark folder has a README with the model, the load cases and how its references were made.
 
 ## Not included
 - Partial fixity springs at frame ends (full releases are included).
-- Ritz vectors (Eigen vectors are included). Response spectrum analysis is included (since 2026-10-30):
-  user and ASCE 7-16 functions, CQC / SRSS / absolute, SRSS / absolute / CQC3, constant damping with its
-  correction, eccentricity, story drifts and forces (B63, B64). So is P-Delta (since 2026-10-30): none,
-  from the mass, iterative from loads, frames and shells, for every case (B68-B70); nonlinear static
-  cases (P-Delta or large displacements per case) are not.
-- Compression-only and tension-only line and area springs, area springs from a soil profile; spring links
-  between two joints, partly rigid links.
+- Nonlinear static cases (P-Delta or large displacements per case). Eigen and Ritz vectors are included (B71,
+  B72), and so is response spectrum analysis (since 2026-10-30): user and ASCE 7-16 functions, CQC / SRSS /
+  absolute, SRSS / absolute / CQC3, constant damping with its correction, eccentricity, story drifts and forces
+  (B63, B64). So is P-Delta (since 2026-10-30): none, from the mass, iterative from loads, frames and shells, for
+  every case (B68-B70).
+- Compression-only and tension-only line and area springs, area springs from a soil profile; nonlinear links
+  (gaps, hooks, dampers, isolators). Linear links are included (each direction fixed, a spring or free; B77).
 - Load combination types Absolute Add and Range Add (Linear Add, Envelope and SRSS are included).
 
 OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking its

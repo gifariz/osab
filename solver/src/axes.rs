@@ -1,7 +1,7 @@
 //! Element local axes, following the common default rule of building analysis programs:
 //! - local 1 runs from end i to end j;
 //! - non-vertical members: local 2 lies in the vertical plane with an upward (+Z) sense;
-//! - vertical members: local 2 is global +X;
+//! - vertical members (horizontal part under 1e-3 of the length): local 2 is global +X made square to 1;
 //! - local 3 = 1 x 2 (always horizontal before any rotation);
 //! - `angle` (degrees) rotates 2 and 3 about 1, counterclockwise when +1 points at the viewer.
 
@@ -15,9 +15,17 @@ const VERTICAL_TOL: f64 = 1e-3;
 
 pub fn local_axes(xi: Vec3, xj: Vec3, angle_deg: f64) -> Axes {
     let e1 = normalize(sub(xj, xi));
-    let (e2, e3) = if (e1[0] * e1[0] + e1[1] * e1[1]).sqrt() < VERTICAL_TOL {
+    let horizontal = (e1[0] * e1[0] + e1[1] * e1[1]).sqrt();
+    let (e2, e3) = if horizontal == 0.0 {
+        // Plumb: local 2 is +X itself, square to local 1 exactly (made from it, it would turn by the
+        // round-off of local 1's length, 1 - 1e-16 for some lengths).
         let e2 = [1.0, 0.0, 0.0];
         (e2, normalize(cross(e1, e2)))
+    } else if horizontal < VERTICAL_TOL {
+        // Leaning by less than the limit: local 2 is +X made square to local 1 (+X itself is not, by up to
+        // the limit, and the member's end forces would then not balance).
+        let e3 = normalize(cross(e1, [1.0, 0.0, 0.0]));
+        (cross(e3, e1), e3)
     } else {
         let e3 = normalize(cross(e1, [0.0, 0.0, 1.0]));
         (cross(e3, e1), e3)
@@ -174,6 +182,39 @@ mod tests {
         let down = local_axes([0.0, 0.0, 3.0], [0.0; 3], 0.0);
         assert!(close(down[1], [1.0, 0.0, 0.0]));
         assert!(close(down[2], [0.0, -1.0, 0.0]));
+    }
+
+    /// A column leaning by less than the vertical limit, in X, in Y and both: local 2 near +X, and the three
+    /// axes square to each other; a vertical one keeps exactly +X and +Y (or -Y).
+    #[test]
+    fn a_column_leaning_less_than_the_limit_keeps_square_axes() {
+        for top in [
+            [2.997e-3, 0.0, 3.0],
+            [0.0, 2.9e-3, 3.0],
+            [-2e-3, 2e-3, 3.0],
+            [1e-10, 0.0, 3.0],
+        ] {
+            let ax = local_axes([0.0; 3], top, 0.0);
+            for a in 0..3 {
+                for b in 0..3 {
+                    let want = if a == b { 1.0 } else { 0.0 };
+                    assert!((dot(ax[a], ax[b]) - want).abs() < 1e-15, "{top:?}: {a} {b}");
+                }
+            }
+            assert!(ax[1][0] > 0.999999, "{top:?}: {:?}", ax[1]);
+        }
+        let up = local_axes([5.0, 2.0, 0.0], [5.0, 2.0, 3.0], 0.0);
+        assert_eq!(up[1], [1.0, 0.0, 0.0]);
+        assert_eq!(up[2], [0.0, 1.0, 0.0]);
+        // A plumb length whose unit vector rounds below 1 (3.632 x (1 / 3.632)): local 2 still exactly +X and
+        // local 3 as the rule for plumb members has always made it, bit for bit.
+        let short = local_axes([5.0, 2.0, 0.0], [5.0, 2.0, 3.632], 0.0);
+        assert!(short[0][2] < 1.0, "{:?}", short[0]);
+        assert_eq!(short[1], [1.0, 0.0, 0.0]);
+        assert_eq!(short[2], normalize(cross(short[0], [1.0, 0.0, 0.0])));
+        let down = local_axes([5.0, 2.0, 3.0], [5.0, 2.0, 0.0], 0.0);
+        assert_eq!(down[1], [1.0, 0.0, 0.0]);
+        assert_eq!(down[2], [0.0, -1.0, 0.0]);
     }
 
     #[test]

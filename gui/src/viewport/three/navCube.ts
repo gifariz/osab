@@ -213,6 +213,7 @@ export class NavCube {
   dispose() {
     for (const f of this.cleanup) f();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.element.remove();
   }
 }

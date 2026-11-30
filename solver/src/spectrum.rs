@@ -21,8 +21,9 @@ fn is_zero(v: &f64) -> bool {
 }
 
 /// A spectrum function: a value (no units: the case's scale factor carries them) against the period
-/// (s), for damping ratio `damping`; a table of points or the ASCE 7-16 design spectrum.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// (s), for damping ratio `damping`; a table of points or a code's design spectrum (ASCE 7-16, ASCE 7-22,
+/// KDS 41 17 00).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpectrumFunction {
     pub id: Id,
     #[serde(default = "five_percent")]
@@ -33,15 +34,35 @@ pub struct SpectrumFunction {
     /// The ASCE 7-16 design spectrum (section 11.4) instead of a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asce7_16: Option<Asce716>,
+    /// The ASCE 7-22 two-period spectrum (design or MCER) instead of a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asce7_22: Option<Asce722>,
+    /// The KDS 41 17 00 design spectrum instead of a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kds41_17_00: Option<Kds41>,
 }
 
 impl SpectrumFunction {
     /// The function's points: the table, or the design spectrum's points.
     pub fn table(&self) -> Vec<[f64; 2]> {
-        match &self.asce7_16 {
-            Some(a) => a.points(),
-            None => self.points.clone(),
+        if let Some(a) = &self.asce7_16 {
+            return a.points();
         }
+        if let Some(a) = &self.asce7_22 {
+            let (sa, s1) = a.short_and_one();
+            return code_points(sa, s1, a.tl);
+        }
+        if let Some(k) = &self.kds41_17_00 {
+            if let Some((sds, sd1)) = k.sds_sd1() {
+                return code_points(sds, sd1, k.tl);
+            }
+        }
+        self.points.clone()
+    }
+
+    /// Whether a code gives the function (not a table).
+    pub fn is_code(&self) -> bool {
+        self.asce7_16.is_some() || self.asce7_22.is_some() || self.kds41_17_00.is_some()
     }
 
     /// The value at period `t` (see [`value_at`]).
@@ -144,26 +165,147 @@ impl Asce716 {
         )
     }
 
-    /// The spectrum of section 11.4.6 as points: 0.4 SDS at T = 0, SDS from T0 = 0.2 SD1 / SDS to
-    /// TS = SD1 / SDS, then SD1 / T up to TL and SD1 TL / T^2 beyond it, at 0.4 to 2 s every 0.2 s and
-    /// 2.5 to 10 s every 0.5 s from the first such period more than 0.1 s above TS; values between
-    /// points are linear in the period.
+    /// The spectrum of section 11.4.6 as points ([`code_points`]).
     pub fn points(&self) -> Vec<[f64; 2]> {
         let (sds, sd1) = self.sds_sd1();
-        let (t0, ts) = (0.2 * sd1 / sds, sd1 / sds);
-        let mut p = vec![[0.0, 0.4 * sds], [t0, sds], [ts, sds]];
-        let grid = (2..=10)
-            .map(|k| k as f64 / 5.0)
-            .chain((5..=20).map(|k| k as f64 / 2.0));
-        for t in grid.filter(|t| *t > ts + 0.1) {
-            let v = if t <= self.tl {
-                sd1 / t
-            } else {
-                sd1 * self.tl / (t * t)
-            };
-            p.push([t, v]);
+        code_points(sds, sd1, self.tl)
+    }
+}
+
+/// A code's two-period spectrum as points (ASCE 7-16 section 11.4.6, ASCE 7-22 section 11.4.5.2, KDS
+/// 41 17 00 the same shape): 0.4 SDS at T = 0, SDS from T0 = 0.2 SD1 / SDS to TS = SD1 / SDS, then SD1 / T
+/// up to TL and SD1 TL / T^2 beyond it, at periods from the first multiple of 0.2 s more than 0.1 s above TS
+/// (T - TS > 0.1 as computed), every 0.2 s below 2 s and every 0.5 s from there, up to 10 s; values between
+/// points are linear in the period (the reference program's points, docs/SOURCES.md).
+pub fn code_points(sds: f64, sd1: f64, tl: f64) -> Vec<[f64; 2]> {
+    let (t0, ts) = (0.2 * sd1 / sds, sd1 / sds);
+    let mut p = vec![[0.0, 0.4 * sds], [t0, sds], [ts, sds]];
+    // Periods in tenths of a second.
+    let mut k: u32 = 2;
+    while k <= 100 && k as f64 / 10.0 - ts <= 0.1 {
+        k += 2;
+    }
+    while k <= 100 {
+        let t = k as f64 / 10.0;
+        let v = if t <= tl { sd1 / t } else { sd1 * tl / (t * t) };
+        p.push([t, v]);
+        k += if k < 20 { 2 } else { 5 };
+    }
+    p
+}
+
+/// The ASCE 7-22 two-period spectrum (section 11.4.5.2): the design spectrum from `sds` and `sd1`, or the
+/// MCER spectrum from `sms` and `sm1` (section 11.4.4), in g, with the long-period transition `tl` (s). A
+/// multi-period spectrum is a table of points. `site_class` (A, B, BC, C, CD, D, DE, E) is kept with the
+/// function and changes nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Asce722 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd1: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sm1: Option<f64>,
+    pub tl: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_class: Option<String>,
+}
+
+impl Asce722 {
+    /// Whether this is the MCER spectrum (SMS and SM1 given).
+    pub fn is_mce(&self) -> bool {
+        self.sds.is_none() && self.sd1.is_none()
+    }
+
+    /// The short-period and 1 s values the curve is drawn from: SDS and SD1, or SMS and SM1.
+    pub fn short_and_one(&self) -> (f64, f64) {
+        if self.is_mce() {
+            (self.sms.unwrap_or(0.0), self.sm1.unwrap_or(0.0))
+        } else {
+            (self.sds.unwrap_or(0.0), self.sd1.unwrap_or(0.0))
         }
-        p
+    }
+}
+
+const ASCE722_SITES: [&str; 8] = ["A", "B", "BC", "C", "CD", "D", "DE", "E"];
+
+fn five() -> f64 {
+    5.0
+}
+
+fn is_five(v: &f64) -> bool {
+    *v == 5.0
+}
+
+/// A number above 0 (not NaN).
+fn positive(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// The KDS 41 17 00:2022 design spectrum: SDS = 2/3 × 2.5 Fa S and SD1 = 2/3 Fv S from the effective ground
+/// acceleration S (`s`, or the seismic `zone` "I" 0.22, "II" 0.14) and the site class `site` ("S1" to "S5"),
+/// Fa and Fv from the site table as for the seismic loads (`crate::seismic::kds_site`), Fv times 0.8 on a
+/// deep stiff site; or `sds` and `sd1` given. `tl` the long-period transition (missing: 5 s, the value the
+/// reference program takes for these functions from a text, docs/SOURCES.md).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Kds41 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deep_stiff_site: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd1: Option<f64>,
+    #[serde(default = "five", skip_serializing_if = "is_five")]
+    pub tl: f64,
+}
+
+impl Default for Kds41 {
+    fn default() -> Kds41 {
+        Kds41 {
+            zone: None,
+            s: None,
+            site: None,
+            deep_stiff_site: false,
+            sds: None,
+            sd1: None,
+            tl: 5.0,
+        }
+    }
+}
+
+impl Kds41 {
+    /// S: given, or the zone's.
+    pub fn ground(&self) -> Option<f64> {
+        self.s
+            .or_else(|| crate::seismic::kds_zone_s(self.zone.as_deref()?))
+    }
+
+    /// Fa and Fv (Fv times 0.8 on a deep stiff site), with S and a site class.
+    pub fn coefficients(&self) -> Option<(f64, f64)> {
+        let (fa, fv) = crate::seismic::kds_site(self.site.as_deref()?, self.ground()?)?;
+        Some((fa, if self.deep_stiff_site { 0.8 * fv } else { fv }))
+    }
+
+    /// SDS and SD1: given, or 2/3 × 2.5 Fa S and 2/3 Fv S.
+    pub fn sds_sd1(&self) -> Option<(f64, f64)> {
+        if let (Some(a), Some(b)) = (self.sds, self.sd1) {
+            return Some((a, b));
+        }
+        let s = self.ground()?;
+        let (fa, fv) = self.coefficients()?;
+        Some((2.0 / 3.0 * 2.5 * fa * s, 2.0 / 3.0 * fv * s))
     }
 }
 
@@ -291,13 +433,19 @@ pub fn validate(
                 f.id
             ));
         }
+        let kinds = [
+            !f.points.is_empty(),
+            f.asce7_16.is_some(),
+            f.asce7_22.is_some(),
+            f.kds41_17_00.is_some(),
+        ];
+        if kinds.iter().filter(|k| **k).count() > 1 {
+            return bad(format!(
+                "spectrum function {}: give one of points, asce7_16, asce7_22 and kds41_17_00",
+                f.id
+            ));
+        }
         if let Some(a) = &f.asce7_16 {
-            if !f.points.is_empty() {
-                return bad(format!(
-                    "spectrum function {}: either points or asce7_16, not both",
-                    f.id
-                ));
-            }
             if !(a.ss > 0.0 && a.s1 > 0.0 && a.tl > 0.0) {
                 return bad(format!(
                     "spectrum function {}: ss, s1 and tl must be numbers above 0",
@@ -318,6 +466,82 @@ pub fn validate(
                         f.id, a.site_class
                     ))
                 }
+            }
+            continue;
+        }
+        if let Some(a) = &f.asce7_22 {
+            let pos = |v: Option<f64>| v.is_some_and(positive);
+            let design = pos(a.sds) && pos(a.sd1) && a.sms.is_none() && a.sm1.is_none();
+            let mce = pos(a.sms) && pos(a.sm1) && a.sds.is_none() && a.sd1.is_none();
+            if !(design || mce) {
+                return bad(format!(
+                    "spectrum function {}: give sds and sd1 (the design spectrum) or sms and sm1 (the MCER spectrum), numbers above 0",
+                    f.id
+                ));
+            }
+            if !positive(a.tl) {
+                return bad(format!("spectrum function {}: tl must be above 0", f.id));
+            }
+            if let Some(s) = &a.site_class {
+                if !ASCE722_SITES.contains(&s.as_str()) {
+                    return bad(format!(
+                        "spectrum function {}: site class {s}: give A, B, BC, C, CD, D, DE or E",
+                        f.id
+                    ));
+                }
+            }
+            continue;
+        }
+        if let Some(k) = &f.kds41_17_00 {
+            let given = k.sds.is_some() || k.sd1.is_some();
+            let site = k.zone.is_some() || k.s.is_some() || k.site.is_some() || k.deep_stiff_site;
+            if given && site {
+                return bad(format!(
+                    "spectrum function {}: give sds and sd1, or the zone (or s) and site class, not both",
+                    f.id
+                ));
+            }
+            if given {
+                if !(k.sds.is_some_and(positive) && k.sd1.is_some_and(positive)) {
+                    return bad(format!(
+                        "spectrum function {}: sds and sd1 must both be numbers above 0",
+                        f.id
+                    ));
+                }
+            } else {
+                if k.zone.is_some() && k.s.is_some() {
+                    return bad(format!(
+                        "spectrum function {}: give the zone or s, not both",
+                        f.id
+                    ));
+                }
+                if k.zone
+                    .as_deref()
+                    .is_some_and(|z| crate::seismic::kds_zone_s(z).is_none())
+                {
+                    return bad(format!(
+                        "spectrum function {}: the zone must be I or II",
+                        f.id
+                    ));
+                }
+                if k.s.is_some_and(|s| !positive(s)) {
+                    return bad(format!("spectrum function {}: s must be above 0", f.id));
+                }
+                if k.ground().is_none() {
+                    return bad(format!(
+                        "spectrum function {}: give the zone (I or II) or s, and a site class",
+                        f.id
+                    ));
+                }
+                if k.coefficients().is_none() {
+                    return bad(format!(
+                        "spectrum function {}: the site class must be S1 to S5",
+                        f.id
+                    ));
+                }
+            }
+            if !positive(k.tl) {
+                return bad(format!("spectrum function {}: tl must be above 0", f.id));
             }
             continue;
         }
@@ -424,9 +648,18 @@ impl Rule {
             .iter()
             .map(|md| 2.0 * std::f64::consts::PI / md.period)
             .collect();
+        // A mode with a negative eigenvalue (a negative period: it buckles under the P-Delta load) is
+        // correlated with no other mode, and takes the function's value at period 0 (measured).
         let modal = match case.modal_combination {
             ModalCombination::Cqc => (0..m * m)
-                .map(|k| correlation(w[k / m], w[k % m], case.damping))
+                .map(|k| {
+                    let (i, j) = (k / m, k % m);
+                    if i != j && (modes[i].period < 0.0 || modes[j].period < 0.0) {
+                        0.0
+                    } else {
+                        correlation(w[i], w[j], case.damping)
+                    }
+                })
                 .collect(),
             ModalCombination::Srss | ModalCombination::Absolute => Vec::new(),
         };
@@ -443,7 +676,8 @@ impl Rule {
                 .zip(&w)
                 .map(|(md, wi)| {
                     let gamma: f64 = (0..3).map(|a| md.participation[a] * d[a]).sum();
-                    gamma * value_at(&table, md.period) * factor * scale / (wi * wi)
+                    let t = md.period.max(0.0);
+                    gamma * value_at(&table, t) * factor * scale / (wi * wi)
                 })
                 .collect()
         };
@@ -556,7 +790,7 @@ mod tests {
             id: "F".into(),
             damping: 0.05,
             points: vec![[0.1, 0.4], [0.3, 1.0], [0.8, 1.0], [1.6, 0.5], [3.2, 0.25]],
-            asce7_16: None,
+            ..Default::default()
         }
     }
 

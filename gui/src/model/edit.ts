@@ -303,6 +303,7 @@ export function replicateObjects(m: Model, sel: ObjectSet, spec: ReplicateSpec, 
       }
       const copy: Frame = { ...clone(f), id: FRAME_NAME + nextNumber(model.frames.map((x) => x.id), FRAME_NAME), nodes: [nodes[0], nodes[1]] };
       delete copy.label;
+      delete copy.object;
       const [a, b] = nodes.map((n) => pos(nodeById(model, n)!));
       if (c.turn && lineType(a, b, lim) === "column") copy.angle = round(((copy.angle ?? 0) + c.turn) % 360) || undefined;
       if (copy.angle === undefined) delete copy.angle;
@@ -327,7 +328,7 @@ export function replicateObjects(m: Model, sel: ObjectSet, spec: ReplicateSpec, 
         continue;
       }
       const [a, b] = nodes.map((n) => pos(nodeById(model, n)!));
-      const copy: Link = { ...clone(l), id: LINK_NAME + nextNumber([...model.links.map((x) => x.id), ...model.frames.map((x) => x.id)], LINK_NAME), nodes: drawOrderReversed(a, b) ? [nodes[1], nodes[0]] : [nodes[0], nodes[1]] };
+      const copy: Link = { ...clone(l), id: LINK_NAME + nextNumber([...model.links.map((x) => x.id), ...model.frames.map((x) => x.id)], LINK_NAME), nodes: l.type === "rigid" && drawOrderReversed(a, b) ? [nodes[1], nodes[0]] : [nodes[0], nodes[1]] };
       delete copy.label;
       model.links.push(copy);
       created.links.push(copy.id);

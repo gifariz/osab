@@ -1,7 +1,8 @@
 // Pure edit operations: each takes a model and returns a new one (the input is never changed).
 
+import { FileUnitsError, noteConversion, toKnM } from "./fileUnits";
 import { t, type Key } from "../i18n";
-import { isFloor, shapeProblem } from "./area";
+import { convexCorners, isFloor, shapeProblem } from "./area";
 import { deckDepth, newDeck, readDeck } from "./deck";
 import { MATERIAL_TYPES, STRENGTHS, guessMaterialType } from "./materials";
 import { drawOrderReversed, dist, pos } from "./geometry";
@@ -17,11 +18,13 @@ import { readWallLabel } from "./wallLabels";
 import { readSpectrumCase, readSpectrumFunction } from "./spectrum";
 import {
   AREA_MODIFIERS,
+  AUTO_LATERAL,
   DOFS,
   FORCES,
   FRAME_MODIFIERS,
   RELEASES,
   type AngleLimits,
+  type BeamBars,
   type Results,
   type Area,
   type AreaLoad,
@@ -32,6 +35,7 @@ import {
   type LoadCombination,
   type Diaphragm,
   type Frame,
+  type OutputStations,
   type FrameKind,
   type FrameModifier,
   type Release,
@@ -45,6 +49,10 @@ import {
   type Id,
   type Link,
   type LoadCase,
+  type ShellLoadSet,
+  type CrackedCase,
+  type Cracking,
+  type CrackingBars,
   type LoadDir,
   type LoadPattern,
   type NodeLoad,
@@ -60,6 +68,7 @@ import {
   type MeshSettings,
   type Model,
   type ModelNode,
+  type Nonprismatic,
   type Section,
   type SectionShape,
   type Spring,
@@ -70,6 +79,12 @@ import {
   type RitzStart,
   type PDelta,
   type Vec3,
+  type Asce716Seismic,
+  type Asce716Wind,
+  type SeismicSpectrum,
+  LINK_DIRS,
+  type LinkDir,
+  type LinkProperty,
 } from "./types";
 
 /** Names of new objects: joints plain numbers, frames M (member), links K, areas A, each plus a number. */
@@ -129,6 +144,15 @@ export const MODEL_FORMAT = 1;
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function normalizeModel(raw: any): Model {
+  // A file in other units (lb and in, kip and ft …) is read into kN and m, the app's units.
+  try {
+    const c = toKnM(raw);
+    raw = c.model;
+    noteConversion(c.from);
+  } catch (e) {
+    if (e instanceof FileUnitsError) throw new EditError(t(e.kind === "units" ? "err.fileUnitsUnknown" : "err.fileUnitsFields", { units: e.units, detail: e.detail }));
+    throw e;
+  }
   const id = (v: unknown) => String(v ?? "");
   const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
   const version = raw?.version;
@@ -136,14 +160,23 @@ export function normalizeModel(raw: any): Model {
   const m: Model = {
     version: MODEL_FORMAT,
     title: raw?.title ?? "",
-    dimension: raw?.dimension === "2D" ? "2D" : raw?.dimension === "grid" ? "grid" : "3D",
+    dimension: raw?.dimension === "2D" || raw?.dimension === "grid" || raw?.dimension === "gravity" ? raw.dimension : "3D",
     units: { force: raw?.units?.force ?? "kN", length: raw?.units?.length ?? "m" },
     materials: (raw?.materials ?? []).map((x: Material) => {
-      const mat: Material = { id: id(x.id), type: MATERIAL_TYPES.some(([k]) => k === x.type) ? x.type : guessMaterialType(num(x.E)), E: num(x.E) };
+      // An orthotropic material may leave out E, G and nu: they are its e1, g12 and u12.
+      const o = x.orthotropic && typeof x.orthotropic === "object" ? x.orthotropic : undefined;
+      const three = (v: unknown) => (Array.isArray(v) ? v.map(num) : [NaN, NaN, NaN]) as [number, number, number];
+      const ortho = o ? { E: three(o.E), nu: three(o.nu), G: three(o.G) } : undefined;
+      const E = x.E ?? ortho?.E[0];
+      const mat: Material = { id: id(x.id), type: MATERIAL_TYPES.some(([k]) => k === x.type) ? x.type : guessMaterialType(num(E)), E: num(E) };
       if (x.G !== undefined && x.G !== null) mat.G = num(x.G);
+      else if (ortho) mat.G = ortho.G[0];
       if (x.nu !== undefined && x.nu !== null) mat.nu = num(x.nu);
+      else if (ortho) mat.nu = ortho.nu[0];
       if (x.weight) mat.weight = num(x.weight);
       for (const k of STRENGTHS[mat.type!]) if (Number(x[k]) > 0) mat[k] = num(x[k]);
+      if (mat.type === "concrete" && Number(x.fr) > 0) mat.fr = num(x.fr);
+      if (ortho) mat.orthotropic = ortho;
       return mat;
     }),
     sections: (raw?.sections ?? []).map((s: Section) => {
@@ -158,6 +191,10 @@ export function normalizeModel(raw: any): Model {
       if (Array.isArray(s.centroid_offset)) sec.centroid_offset = [num(s.centroid_offset[0]), num(s.centroid_offset[1])];
       if (num(s.self_weight) > 0) sec.self_weight = num(s.self_weight);
       if (s.shape && typeof s.shape === "object" && typeof (s.shape as ShapeSpec).type === "string") sec.shape = clone(s.shape);
+      if (s.stiff_zone === true) sec.stiff_zone = true;
+      const bb = readBeamBars(s.beam_bars);
+      if (bb) sec.beam_bars = bb;
+      if (s.nonprismatic && Array.isArray(s.nonprismatic.segments)) sec.nonprismatic = clone(s.nonprismatic);
       return sec;
     }),
     nodes: (raw?.nodes ?? []).map((n: ModelNode) => {
@@ -190,6 +227,11 @@ export function normalizeModel(raw: any): Model {
       if (e.line_spring) el.line_spring = id(e.line_spring);
       if (e.pier) el.pier = id(e.pier);
       if (e.spandrel) el.spandrel = id(e.spandrel);
+      if (e.cracking === false) el.cracking = false;
+      if (e.nonprismatic_part && typeof e.nonprismatic_part === "object") el.nonprismatic_part = clone(e.nonprismatic_part);
+      const os = readOutputStations(e.output_stations);
+      if (os) el.output_stations = os;
+      if (e.object) el.object = id(e.object);
       if (e.label) el.label = id(e.label);
       return el;
     }),
@@ -218,7 +260,15 @@ export function normalizeModel(raw: any): Model {
       : {}),
     ...(raw?.mass_source && typeof raw.mass_source === "object" ? { mass_source: cleanMassSource(readMassSource(raw.mass_source)) } : {}),
     ...(raw?.modal && typeof raw.modal === "object" ? { modal: readModal(raw.modal) } : {}),
-    links: (raw?.links ?? []).map((l: Link) => ({ id: id(l.id), type: "rigid" as const, nodes: [id(l.nodes?.[0]), id(l.nodes?.[1])] as [Id, Id], ...(l.label ? { label: id(l.label) } : {}) })),
+    links: (raw?.links ?? []).map((l: Link) => ({
+      id: id(l.id),
+      type: l.type === "linear" ? ("linear" as const) : ("rigid" as const),
+      nodes: [id(l.nodes?.[0]), id(l.nodes?.[1])] as [Id, Id],
+      ...(l.type === "linear" && l.property !== undefined ? { property: id(l.property) } : {}),
+      ...(l.type === "linear" && l.angle ? { angle: Number(l.angle) } : {}),
+      ...(l.label ? { label: id(l.label) } : {}),
+    })),
+    ...(Array.isArray(raw?.link_properties) && raw.link_properties.length ? { link_properties: raw.link_properties.map(readLinkProperty) } : {}),
     area_sections: (raw?.area_sections ?? []).map((s: AreaSection) => {
       const mods = readModifiers(AREA_MODIFIERS, s.modifiers);
       const deck = s.property_type === "deck" ? readDeck(s.deck) : null;
@@ -230,6 +280,7 @@ export function normalizeModel(raw: any): Model {
         ...(s.property_type === "wall" || s.property_type === "slab" ? { property_type: s.property_type } : {}),
         ...((s.slab_type === "drop" || s.slab_type === "stiff") && s.property_type !== "wall" && !deck ? { slab_type: s.slab_type } : {}),
         ...(s.one_way === true && s.type === "membrane" ? { one_way: true } : {}),
+        ...(s.stiff_zone === true && !deck ? { stiff_zone: true } : {}),
         ...(mods ? { modifiers: mods } : {}),
         // A deck (with its data) is always a one-way Membrane.
         ...(deck ? { type: "membrane" as const, property_type: "deck" as const, one_way: true, deck } : {}),
@@ -251,6 +302,8 @@ export function normalizeModel(raw: any): Model {
       if (a.area_spring && !a.opening) out.area_spring = id(a.area_spring);
       if (a.pier && !a.opening) out.pier = id(a.pier);
       if (a.spandrel && !a.opening) out.spandrel = id(a.spandrel);
+      if (a.cracking === false && !a.opening) out.cracking = false;
+      if (a.load_set && !a.opening) out.load_set = id(a.load_set);
       if (a.user_mesh && Array.isArray(a.user_mesh.joints) && Array.isArray(a.user_mesh.elements)) {
         out.user_mesh = {
           joints: a.user_mesh.joints.map((p) => [num(p[0]), num(p[1]), num(p[2])] as Vec3),
@@ -274,10 +327,17 @@ export function normalizeModel(raw: any): Model {
   const asp = springProps<AreaSpringProp>(raw?.area_spring_props, ["u1", "u2", "u3"]);
   if (asp) m.area_spring_props = asp;
   if (Array.isArray(raw?.spectrum_functions) && raw.spectrum_functions.length) m.spectrum_functions = raw.spectrum_functions.map(readSpectrumFunction);
+  if (Array.isArray(raw?.shell_load_sets) && raw.shell_load_sets.length) {
+    m.shell_load_sets = raw.shell_load_sets.map((s: ShellLoadSet) => ({
+      id: id(s.id),
+      loads: (s.loads ?? []).map((l) => ({ pattern: id(l.pattern), q: num(l.q) })),
+    }));
+  }
   if (Array.isArray(raw?.spectrum_cases) && raw.spectrum_cases.length) m.spectrum_cases = raw.spectrum_cases.map(readSpectrumCase);
   if (Array.isArray(raw?.not_run) && raw.not_run.length) m.not_run = raw.not_run.map(id);
   const pDelta = raw?.p_delta && typeof raw.p_delta === "object" ? cleanPDelta(readPDelta(raw.p_delta)) : undefined;
   if (pDelta) m.p_delta = pDelta;
+  if (raw?.cracking && typeof raw.cracking === "object") m.cracking = readCracking(raw.cracking);
   if (Array.isArray(raw?.groups) && raw.groups.length) m.groups = raw.groups.map(readGroup);
   if (Array.isArray(raw?.pier_labels) && raw.pier_labels.length) m.pier_labels = raw.pier_labels.map((l: Record<string, unknown>) => readWallLabel(l, "pier"));
   if (Array.isArray(raw?.spandrel_labels) && raw.spandrel_labels.length) m.spandrel_labels = raw.spandrel_labels.map((l: Record<string, unknown>) => readWallLabel(l, "spandrel"));
@@ -301,6 +361,8 @@ export function normalizeModel(raw: any): Model {
       beam_floor: num(raw.angle_limits.beam_floor ?? DEFAULT_ANGLE_LIMITS.beam_floor),
     };
   }
+  if (raw?.beam_torsion_factor !== undefined && raw.beam_torsion_factor !== null && num(raw.beam_torsion_factor) > 0) m.beam_torsion_factor = num(raw.beam_torsion_factor);
+  if (raw?.merge_tolerance !== undefined && raw.merge_tolerance !== null && num(raw.merge_tolerance) > 0) m.merge_tolerance = num(raw.merge_tolerance);
   if (raw?.gui && typeof raw.gui === "object") m.gui = clone(raw.gui);
   setMissingPropertyTypes(m);
   return m;
@@ -329,7 +391,11 @@ function setMissingPropertyTypes(m: Model) {
 function readLoads(c: any): Pick<LoadPattern, "node_loads" | "frame_loads" | "area_loads"> {
   const id = (v: unknown) => String(v ?? "");
   return {
-    node_loads: (c.node_loads ?? []).map((l: NodeLoad) => ({ ...l, node: id(l.node) })),
+    // A joint load's `step` (one step of a multi-step pattern) is kept when it is a whole number from 1.
+    node_loads: (c.node_loads ?? []).map((l: NodeLoad) => {
+      const { step, ...rest } = l;
+      return { ...rest, node: id(l.node), ...(Number.isInteger(step) && step! >= 1 ? { step } : {}) };
+    }),
     // Older files: `member_loads` with `element`.
     frame_loads: (c.frame_loads ?? c.member_loads ?? []).map((l: FrameLoad & { element?: Id }) => {
       const { element, ...rest } = l;
@@ -349,8 +415,8 @@ export function guessPatternType(name: string, selfWeight: number): PatternType 
 
 /**
  * Load patterns and cases. A file written before load patterns keeps its loads on the load cases: each
- * case becomes a pattern of the same name (type from its name) and a case applying it once; the results
- * are the same.
+ * case becomes a pattern of the same name (the type the case gives, else from its name) and a case applying it
+ * once, with the case's cracked settings; the results are the same.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function readPatternsAndCases(raw: any): Pick<Model, "load_patterns" | "load_cases"> {
@@ -359,27 +425,36 @@ function readPatternsAndCases(raw: any): Pick<Model, "load_patterns" | "load_cas
   const cases = raw?.load_cases ?? [];
   if (!Array.isArray(raw?.load_patterns)) {
     return {
-      load_patterns: cases.map((c: { id: unknown; self_weight?: unknown }) => {
+      load_patterns: cases.map((c: { id: unknown; self_weight?: unknown; type?: unknown }) => {
         const sw = num(c.self_weight ?? 0);
-        return { id: id(c.id), type: guessPatternType(id(c.id), sw), ...(sw ? { self_weight: sw } : {}), ...readLoads(c) };
+        const type = PATTERN_TYPES.includes(c.type as PatternType) ? (c.type as PatternType) : guessPatternType(id(c.id), sw);
+        return { id: id(c.id), type, ...(sw ? { self_weight: sw } : {}), ...readLoads(c) };
       }),
-      load_cases: cases.map((c: { id: unknown }) => ({ id: id(c.id), loads: [{ pattern: id(c.id), scale: 1 }] })),
+      load_cases: cases.map((c: { id: unknown; cracked?: unknown }) => {
+        const cracked = c.cracked && typeof c.cracked === "object" ? readCrackedCase(c.cracked) : undefined;
+        return { id: id(c.id), loads: [{ pattern: id(c.id), scale: 1 }], ...(cracked ? { cracked } : {}) };
+      }),
     };
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const load_patterns: LoadPattern[] = raw.load_patterns.map((p: any) => {
     const out: LoadPattern = { id: id(p.id), type: PATTERN_TYPES.includes(p.type) ? p.type : "other", ...readLoads(p) };
     if (p.self_weight) out.self_weight = num(p.self_weight);
-    if (p.auto === "user-wind") out.auto = "user-wind";
+    if (AUTO_LATERAL.includes(p.auto)) out.auto = p.auto;
     if (Array.isArray(p.wind_loads) && p.wind_loads.length) {
       out.wind_loads = p.wind_loads.map((w: WindLoad) => {
         const r: WindLoad = { story: id(w.story), diaphragm: id(w.diaphragm), x: num(w.x), y: num(w.y) };
-        for (const k of ["fx", "fy", "mz"] as const) if (w[k]) r[k] = num(w[k]);
+        for (const k of ["fx", "fy", "mz", "ecc_ratio"] as const) if (w[k]) r[k] = num(w[k]);
+        if (w.set !== undefined && num(w.set) !== 1) r.set = num(w.set);
         return r;
       });
     }
+    // Code settings are kept as the file has them (the solver checks them).
+    if (p.seismic && typeof p.seismic === "object") out.seismic = structuredClone(p.seismic);
+    if (p.seismic_spectrum && typeof p.seismic_spectrum === "object") out.seismic_spectrum = structuredClone(p.seismic_spectrum);
+    if (p.wind && typeof p.wind === "object") out.wind = structuredClone(p.wind);
     if (p.wind_point === "coordinates") out.wind_point = "coordinates";
-    if (p.wind_semi_rigid === "mass" || p.wind_semi_rigid === "nearest-joint") out.wind_semi_rigid = p.wind_semi_rigid;
+    if (["mass", "nearest-joint", "mass-moments"].includes(p.wind_semi_rigid)) out.wind_semi_rigid = p.wind_semi_rigid;
     if (p.reversible === true) out.reversible = true;
     return out;
   });
@@ -396,9 +471,155 @@ function readPatternsAndCases(raw: any): Pick<Model, "load_patterns" | "load_cas
       load_patterns.push({ id: name, type: "other", ...(c.self_weight ? { self_weight: num(c.self_weight) } : {}), ...own });
       loads.push({ pattern: name, scale: 1 });
     }
-    return { id: id(c.id), loads };
+    const cracked = c.cracked && typeof c.cracked === "object" ? readCrackedCase(c.cracked) : undefined;
+    return { id: id(c.id), loads, ...(cracked ? { cracked } : {}) };
   });
   return { load_patterns, load_cases };
+}
+
+/** A cracked case's settings as read from a file (only the numbers it has). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function readCrackedCase(raw: any): CrackedCase {
+  const out: CrackedCase = {};
+  if (Number(raw.tolerance) > 0) out.tolerance = Number(raw.tolerance);
+  if (Number(raw.max_iterations) >= 1) out.max_iterations = Math.round(Number(raw.max_iterations));
+  if (raw.by_story === true) out.by_story = true;
+  // Files saved before the two checks became one (`by_element`, `by_joint`) read as strict.
+  if (raw.strict === true || raw.by_element === true || raw.by_joint === true) out.strict = true;
+  if (raw.stay_cracked === true) out.stay_cracked = true;
+  return out;
+}
+
+/** How cracked load cases converge, from the cracking settings: on the whole model, by story, or strict. */
+export type ConvergeBy = "global" | "story" | "strict";
+export function convergeBy(c: Cracking | undefined): ConvergeBy {
+  return c?.strict ? "strict" : c?.by_story ? "story" : "global";
+}
+
+/** Cracking settings as read from a file. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function readCracking(raw: any): Cracking {
+  const n = (v: unknown) => Number(v ?? 0);
+  const bars = (b: any): CrackingBars | undefined => (b && typeof b === "object" && n(b.bar_area) > 0 && n(b.spacing) > 0 ? { bar_area: n(b.bar_area), spacing: n(b.spacing) } : undefined);
+  const out: Cracking = { cover_top: n(raw.cover_top), cover_bottom: n(raw.cover_bottom), bar_diameter: n(raw.bar_diameter) };
+  if (raw.min_tension_ratio !== undefined && raw.min_tension_ratio !== null) out.min_tension_ratio = n(raw.min_tension_ratio);
+  if (raw.inner === "1") out.inner = "1";
+  if (n(raw.rebar_E) > 0) out.rebar_E = n(raw.rebar_E);
+  const top = bars(raw.top);
+  const bottom = bars(raw.bottom);
+  if (top) out.top = top;
+  if (bottom) out.bottom = bottom;
+  if (raw.by_story === true) out.by_story = true;
+  // Files saved before the two checks became one (`by_element`, `by_joint`) read as strict.
+  if (raw.strict === true || raw.by_element === true || raw.by_joint === true) out.strict = true;
+  if (raw.stay_cracked === true) out.stay_cracked = true;
+  if (raw.triangles_as_quads === true) out.triangles_as_quads = true;
+  if (raw.crack_beams === true) out.crack_beams = true;
+  if (raw.rigid_vertical === true) out.rigid_vertical = true;
+  for (const k of ["beam_cover_top", "beam_cover_bottom"] as const) if (raw[k] !== undefined && raw[k] !== null && n(raw[k]) >= 0) out[k] = n(raw[k]);
+  const d = raw.designed;
+  if (d && typeof d === "object" && Array.isArray(d.combos) && n(d.fy) > 0) {
+    out.designed = { combos: d.combos.map((x: unknown) => String(x)), fy: n(d.fy) };
+    if (n(d.phi) > 0) out.designed.phi = n(d.phi);
+    if (d.ignore_beneficial_axial === true) out.designed.ignore_beneficial_axial = true;
+    if (d.pattern_live_factor !== undefined && d.pattern_live_factor !== null && n(d.pattern_live_factor) >= 0) out.designed.pattern_live_factor = n(d.pattern_live_factor);
+  }
+  return out;
+}
+
+/** A section's beam bars as read from a file or a form: covers at least 0, areas above 0 kept (absent = none). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function readBeamBars(raw: any): BeamBars | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const n = (v: unknown) => Number(v ?? 0);
+  const out: BeamBars = { cover_top: Math.max(0, n(raw.cover_top)), cover_bottom: Math.max(0, n(raw.cover_bottom)) };
+  if (n(raw.top) > 0) out.top = n(raw.top);
+  if (n(raw.bottom) > 0) out.bottom = n(raw.bottom);
+  return out;
+}
+
+/**
+ * Sets the model's cracking settings (null removes them; refused while a load case is cracked). Covers at
+ * least 0, a bar diameter above 0, bars with an area and a spacing above 0, a ratio and modulus not negative.
+ */
+export function setCracking(m: Model, c: Cracking | null): Model {
+  if (!c) {
+    const used = m.load_cases.find((x) => x.cracked);
+    if (used) throw new EditError(t("err.crackingUsed", { id: used.id }));
+    const model = clone(m);
+    delete model.cracking;
+    return model;
+  }
+  if (!(c.cover_top >= 0) || !(c.cover_bottom >= 0) || !(c.bar_diameter > 0)) throw new EditError(t("err.crackingCover"));
+  if (c.min_tension_ratio !== undefined && !(c.min_tension_ratio >= 0)) throw new EditError(t("err.crackingRatio"));
+  if (c.rebar_E !== undefined && !(c.rebar_E > 0)) throw new EditError(t("err.crackingModulus"));
+  for (const b of [c.top, c.bottom]) if (b && !(b.bar_area > 0 && b.spacing > 0)) throw new EditError(t("err.crackingBars"));
+  for (const v of [c.beam_cover_top, c.beam_cover_bottom]) if (v !== undefined && !(v >= 0)) throw new EditError(t("err.crackingBeamCover"));
+  if (c.designed) {
+    const d = c.designed;
+    if (!d.combos.length) throw new EditError(t("err.designNoCombos"));
+    for (const id of d.combos) if (!m.load_combinations.some((x) => x.id === id) && !m.load_cases.some((x) => x.id === id)) throw new EditError(t("err.designCombo", { id }));
+    if (!(d.fy > 0) || (d.phi !== undefined && !(d.phi > 0 && d.phi <= 1))) throw new EditError(t("err.designFy"));
+  }
+  const model = clone(m);
+  model.cracking = readCracking(c);
+  return model;
+}
+
+/** A frame's output stations as read from a file: a spacing or a number, kept as given (the analysis checks them). */
+function readOutputStations(v: unknown): OutputStations | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  if (o.max_spacing !== undefined) return { max_spacing: Number(o.max_spacing) };
+  if (o.min_number !== undefined) return { min_number: Number(o.min_number) };
+  return undefined;
+}
+
+/**
+ * Assign > Frame > Output Stations: the frames' output stations, a largest spacing (> 0) or a least number (a whole
+ * number, 1 or more); null clears them (the middle of the clear length, the default).
+ */
+export function setFrameOutputStations(m: Model, frames: Id[], stations: OutputStations | null): Model {
+  if (stations && "max_spacing" in stations && !(Number.isFinite(stations.max_spacing) && stations.max_spacing > 0)) throw new EditError(t("err.outputSpacing"));
+  if (stations && "min_number" in stations && !(Number.isInteger(stations.min_number) && stations.min_number >= 1)) throw new EditError(t("err.outputNumber"));
+  const set = new Set(frames);
+  const model = clone(m);
+  for (const f of model.frames) {
+    if (!set.has(f.id)) continue;
+    if (stations) f.output_stations = { ...stations };
+    else delete f.output_stations;
+  }
+  return model;
+}
+
+/**
+ * Assign > Frame > Beam Cracking: whether the frames are considered in cracked load cases when the cracking settings
+ * let beams crack (`false` keeps them at their full stiffness there; considered is the default and is not written).
+ */
+export function setFrameCracking(m: Model, frames: Id[], consider: boolean): Model {
+  const set = new Set(frames);
+  const model = clone(m);
+  for (const f of model.frames) {
+    if (!set.has(f.id)) continue;
+    if (consider) delete f.cracking;
+    else f.cracking = false;
+  }
+  return model;
+}
+
+/**
+ * Assign > Shell > Floor Cracking: whether the areas are considered in cracked load cases (`false` keeps them at
+ * their full stiffness there; considered is the default and is not written). Openings are skipped.
+ */
+export function setAreaCracking(m: Model, areas: Id[], consider: boolean): Model {
+  const set = new Set(areas);
+  const model = clone(m);
+  for (const a of model.areas) {
+    if (!set.has(a.id) || a.opening) continue;
+    if (consider) delete a.cracking;
+    else a.cracking = false;
+  }
+  return model;
 }
 
 /** A mass source as read from a file: files without patterns name load cases (pattern of the same name). */
@@ -424,7 +645,12 @@ export interface NewModelOptions {
   title?: string;
   /** Display units of the new model (missing = SI); the model itself is always in kN, m. */
   units?: UnitSystem;
+  /** The default materials' region (missing = United States). */
+  region?: MaterialRegion;
 }
+
+/** Default materials: United States (Fy 345 MPa steel, 4000 psi concrete) or metric (S355 steel, C30/37 concrete). */
+export type MaterialRegion = "us" | "metric";
 
 /**
  * An empty 3D model with a grid, steel and concrete, a frame section, a slab and a wall section and the
@@ -437,12 +663,19 @@ export function newModel(o: NewModelOptions): Model {
     title: o.title ?? "",
     dimension: "3D",
     units: { force: "kN", length: "m" },
-    materials: [
-      // Default unit weights (490 and 150 lb/ft^3) in kN/m^3.
-      // Strengths: Fy 345 MPa, Fu 450 MPa (a common structural steel); f'c 28 MPa (4000 psi).
-      { id: "Steel", type: "steel", E: 200e6, nu: 0.3, weight: 76.9729, fy: 345e3, fu: 450e3 },
-      { id: "Concrete", type: "concrete", E: 25e6, nu: 0.2, weight: 23.5631, fc: 28e3 },
-    ],
+    materials:
+      o.region === "metric"
+        ? [
+            // S355 steel (E 210 GPa, Fy 355 MPa, Fu 490 MPa) and C30/37 concrete (Ecm 33 GPa, fck 30 MPa), 78.5 and 25 kN/m^3.
+            { id: "Steel", type: "steel", E: 210e6, nu: 0.3, weight: 78.5, fy: 355e3, fu: 490e3 },
+            { id: "Concrete", type: "concrete", E: 33e6, nu: 0.2, weight: 25, fc: 30e3 },
+          ]
+        : [
+            // Default unit weights (490 and 150 lb/ft^3) in kN/m^3.
+            // Strengths: Fy 345 MPa, Fu 450 MPa (a common structural steel); f'c 28 MPa (4000 psi).
+            { id: "Steel", type: "steel", E: 200e6, nu: 0.3, weight: 76.9729, fy: 345e3, fu: 450e3 },
+            { id: "Concrete", type: "concrete", E: 25e6, nu: 0.2, weight: 23.5631, fc: 28e3 },
+          ],
     // A 300 x 300 mm square, so members can be drawn straight away.
     sections: [{ id: "FSEC1", ...rectangle(0.3, 0.3), depth: 0.3, width: 0.3 }],
     // Slab1 and Wall1, so areas can be drawn straight away.
@@ -626,6 +859,7 @@ export function addFrame(m: Model, a: Id, b: Id, props: FrameProps): { model: Mo
   const isNull = props.section === "";
   if (!isNull && !m.sections.some((s) => s.id === props.section)) throw new EditError(t("err.defineSection"));
   if (!isNull && !m.materials.some((s) => s.id === props.material)) throw new EditError(t("err.defineMaterial"));
+  if (props.type === "truss" && m.sections.find((s) => s.id === props.section)?.nonprismatic) throw new EditError(t("err.npTrussDraw", { section: props.section }));
   const nodes: [Id, Id] = drawOrderReversed(pos(na), pos(nb)) ? [b, a] : [a, b];
   const id = FRAME_NAME + nextNumber(m.frames.map((e) => e.id), FRAME_NAME);
   const model = clone(m);
@@ -642,6 +876,18 @@ export function addFrame(m: Model, a: Id, b: Id, props: FrameProps): { model: Mo
         },
   );
   return { model, id };
+}
+
+/** The beam torsion factor (null = none: torsion modifiers as given); above 0. */
+export function setBeamTorsionFactor(m: Model, factor: number | null): Model {
+  const model = clone(m);
+  if (factor === null) {
+    delete model.beam_torsion_factor;
+    return model;
+  }
+  if (!(factor > 0)) throw new EditError(t("err.beamTorsion"));
+  model.beam_torsion_factor = factor;
+  return model;
 }
 
 /**
@@ -728,7 +974,8 @@ export function leftAlone(m: Model, frames: Set<Id>, links: Set<Id>, areas: Set<
 
 /**
  * Deletes joints, members, links and areas. A deleted joint takes its members, links, areas, support,
- * springs and loads with it; joints left with nothing attached go too unless special.
+ * springs and loads with it, a deleted area its wind pressure coefficient; joints left with nothing attached go
+ * too unless special.
  */
 export function deleteObjects(m: Model, nodes: Id[], frames: Id[], links: Id[] = [], areas: Id[] = []): Model {
   const nodeSet = new Set(nodes);
@@ -751,6 +998,7 @@ export function deleteObjects(m: Model, nodes: Id[], frames: Id[], links: Id[] =
     c.node_loads = c.node_loads.filter((l) => !nodeSet.has(l.node));
     c.frame_loads = c.frame_loads.filter((l) => !elemSet.has(l.frame));
     c.area_loads = c.area_loads.filter((l) => !areaSet.has(l.area));
+    if (c.wind?.area_cp) c.wind.area_cp = c.wind.area_cp.filter((x) => !areaSet.has(x.area));
   }
   pruneGroups(model);
   return model;
@@ -927,6 +1175,19 @@ export function setMassSource(m: Model, source: MassSource, modal: ModalCase | n
 }
 
 /** Joints joined by rigid links, one group per rigid body (only joints that have links). */
+/** A link property as read from a file (unknown directions dropped). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function readLinkProperty(p: any): LinkProperty {
+  const dirs = (v: unknown) => (Array.isArray(v) ? v.filter((d): d is LinkDir => (LINK_DIRS as readonly string[]).includes(d)) : []);
+  const out: LinkProperty = { id: String(p?.id ?? "") };
+  const fixed = dirs(p?.fixed);
+  if (fixed.length) out.fixed = fixed;
+  const k = Object.entries(p?.stiffness ?? {}).filter(([d]) => (LINK_DIRS as readonly string[]).includes(d));
+  if (k.length) out.stiffness = Object.fromEntries(k.map(([d, v]) => [d, Number(v)]));
+  for (const key of ["dj2", "dj3"] as const) if (p?.[key]) out[key] = Number(p[key]);
+  return out;
+}
+
 export function rigidBodies(m: Model): Id[][] {
   const root = new Map<Id, Id>();
   const find = (x: Id): Id => {
@@ -935,6 +1196,7 @@ export function rigidBodies(m: Model): Id[][] {
     return r;
   };
   for (const l of m.links) {
+    if (l.type !== "rigid") continue;
     for (const n of l.nodes) if (!root.has(n)) root.set(n, n);
     root.set(find(l.nodes[0]), find(l.nodes[1]));
   }
@@ -967,20 +1229,31 @@ function checkBodyRestraints(m: Model) {
  * Adds a rigid link between two joints (end order, names K1, K2…). The joints then move as one
  * rigid body.
  */
-export function addLink(m: Model, a: Id, b: Id): { model: Model; id: Id } {
+export function addLink(m: Model, a: Id, b: Id, property: Id | null = null): { model: Model; id: Id } {
   const na = nodeById(m, a);
   const nb = nodeById(m, b);
   if (!na || !nb) throw new EditError(t("err.unknownJoint"));
   if (a === b || dist(pos(na), pos(nb)) <= SAME_POINT) throw new EditError(t("err.linkSamePoint"));
-  if (rigidBodies(m).some((g) => g.includes(a) && g.includes(b))) {
+  if (property !== null && !(m.link_properties ?? []).some((p) => p.id === property)) throw new EditError(t("err.linkPropertyUnknown", { id: property }));
+  if (property === null && rigidBodies(m).some((g) => g.includes(a) && g.includes(b))) {
     throw new EditError(t("err.linkLoop", { a, b }));
   }
-  const nodes: [Id, Id] = drawOrderReversed(pos(na), pos(nb)) ? [b, a] : [a, b];
+  // A linear link keeps its ends as drawn (its local axis 1 runs from the first joint to the second).
+  const nodes: [Id, Id] = property === null && drawOrderReversed(pos(na), pos(nb)) ? [b, a] : [a, b];
   const id = LINK_NAME + nextNumber([...m.links.map((l) => l.id), ...m.frames.map((e) => e.id)], LINK_NAME);
   const model = clone(m);
-  model.links.push({ id, type: "rigid", nodes });
+  model.links.push(property === null ? { id, type: "rigid", nodes } : { id, type: "linear", nodes, property });
   checkBodyRestraints(model);
   return { model, id };
+}
+
+/**
+ * A frame's part of a nonprismatic variation (`nonprismatic_part`) belongs to a nonprismatic section: on any other
+ * section the analysis refuses it, so it goes.
+ */
+function dropStaleParts(model: Model) {
+  const varying = new Set(model.sections.filter((s) => s.nonprismatic).map((s) => s.id));
+  for (const e of model.frames) if (e.nonprismatic_part && !varying.has(e.section)) delete e.nonprismatic_part;
 }
 
 export function assignFrame(
@@ -1006,6 +1279,9 @@ export function assignFrame(
       if (patch.angle) e.angle = patch.angle;
       else delete e.angle;
     }
+    const varying = model.sections.find((s) => s.id === e.section)?.nonprismatic;
+    if (varying && e.type === "truss") throw new EditError(t("err.npTrussFrame", { id: e.id, section: e.section }));
+    if (patch.section !== undefined && !varying) delete e.nonprismatic_part;
   }
   return model;
 }
@@ -1043,7 +1319,11 @@ export function cleanReleases(raw: Releases | undefined): Releases | undefined {
   return out.i || out.j ? out : undefined;
 }
 
-/** Why a set of end releases is refused (the frame would be a mechanism), or null. Same rule as the solver. */
+/**
+ * Why Assign > Frame Releases refuses a set of end releases (the member would be a mechanism of its own), or null.
+ * Only assigning refuses them: a file's such releases are kept, Check Model says nothing and the solver takes them
+ * (the member carries nothing in that component; docs/SOURCES.md).
+ */
 export function releaseProblem(rel: Releases | undefined): string | null {
   const at = (end: "i" | "j", r: Release) => !!rel?.[end]?.includes(r);
   const both = (r: Release) => at("i", r) && at("j", r);
@@ -1118,7 +1398,8 @@ export function setNodeLoads(
   if (mode !== "add") c.node_loads = c.node_loads.filter((l) => !set.has(l.node));
   if (mode === "delete") return model;
   for (const n of nodes) {
-    let load = c.node_loads.find((l) => l.node === n);
+    // Added to the joint's load of every step; a file's loads of one step (`step`) stay as they are.
+    let load = c.node_loads.find((l) => l.node === n && !l.step);
     if (!load) {
       load = { node: n };
       c.node_loads.push(load);
@@ -1200,6 +1481,19 @@ export function upsertMaterial(m: Model, oldId: Id | null, mat: Material): Model
   // Only the strengths of its type are kept.
   const clean: Material = { id: mat.id, type, E: mat.E, ...(mat.G !== undefined ? { G: mat.G } : {}), ...(mat.nu !== undefined ? { nu: mat.nu } : {}), ...(mat.weight ? { weight: mat.weight } : {}) };
   for (const k of STRENGTHS[type]) if (mat[k] !== undefined) clean[k] = mat[k];
+  if (type === "concrete" && mat.fr !== undefined) {
+    if (!(Number.isFinite(mat.fr) && mat.fr > 0)) throw new EditError(t("err.strengthPositive"));
+    clean.fr = mat.fr;
+  }
+  // An orthotropic material keeps its moduli; the edited E, G and nu are its e1, g12 and u12.
+  const ortho = mat.orthotropic ?? (oldId === null ? undefined : m.materials.find((x) => x.id === oldId)?.orthotropic);
+  if (ortho) {
+    clean.orthotropic = {
+      E: [mat.E, ortho.E[1], ortho.E[2]],
+      nu: [mat.nu ?? ortho.nu[0], ortho.nu[1], ortho.nu[2]],
+      G: [mat.G ?? ortho.G[0], ortho.G[1], ortho.G[2]],
+    };
+  }
   const i = oldId === null ? -1 : model.materials.findIndex((x) => x.id === oldId);
   if (i >= 0) model.materials[i] = clean;
   else model.materials.push(clean);
@@ -1236,6 +1530,80 @@ export function compositeMaterial(m: Model, sectionId: Id): Id | undefined {
  */
 export function upsertSection(m: Model, oldId: Id | null, sec: Section, shape?: SectionShape | ShapeSpec | null): Model {
   checkNewId(m.sections.map((x) => x.id), oldId, sec.id, "section");
+  if (sec.nonprismatic) return upsertNonprismatic(m, oldId, sec.id, sec.nonprismatic);
+  const model = upsertOrdinarySection(m, oldId, sec, shape);
+  renameInSegments(model, oldId, sec.id);
+  const referrers = sectionReferrers(model, sec.id);
+  if (referrers.length && model.sections.find((x) => x.id === sec.id)?.I23) throw new EditError(t("err.referredI23", { id: sec.id, list: referrers.join(", ") }));
+  return model;
+}
+
+/** The nonprismatic sections whose segments start or end at section `id`. */
+export function sectionReferrers(m: Model, id: Id): Id[] {
+  return m.sections.filter((s) => s.nonprismatic?.segments.some((g) => g.start === id || g.end === id)).map((s) => s.id);
+}
+
+/** A section's new name carried into the nonprismatic sections' segments. */
+function renameInSegments(model: Model, oldId: Id | null, id: Id) {
+  if (oldId === null || oldId === id) return;
+  for (const s of model.sections)
+    for (const g of s.nonprismatic?.segments ?? []) {
+      if (g.start === oldId) g.start = id;
+      if (g.end === oldId) g.end = id;
+    }
+}
+
+/**
+ * Adds or edits a nonprismatic section (docs/MODEL_FORMAT.md, `sections[].nonprismatic`): its segments each
+ * from a start to an end section, both ordinary sections other than itself without I23, with an absolute
+ * `length` or a share `var_length` (>= 0). It has no properties, shape or modifiers of its own. A section
+ * another nonprismatic one refers to cannot become one, nor one that trusses use.
+ */
+function upsertNonprismatic(m: Model, oldId: Id | null, id: Id, np: Nonprismatic): Model {
+  if (!np.segments.length) throw new EditError(t("err.npNoSegments"));
+  const segments = np.segments.map((g, k) => {
+    const n = k + 1;
+    for (const ref of [g.start, g.end]) {
+      if (ref === id || ref === oldId) throw new EditError(t("err.npSelf", { n }));
+      const s = m.sections.find((x) => x.id === ref);
+      if (!s) throw new EditError(t("err.npUnknown", { n, id: ref }));
+      if (s.nonprismatic) throw new EditError(t("err.npNested", { n, id: ref }));
+      if (s.I23) throw new EditError(t("err.npI23", { n, id: ref }));
+    }
+    const both = g.length !== undefined && g.var_length !== undefined;
+    const v = g.length ?? g.var_length ?? 1;
+    if (both || !(Number.isFinite(v) && v >= 0)) throw new EditError(t("err.npLength", { n }));
+    const seg: Nonprismatic["segments"][number] = { start: g.start, end: g.end };
+    if (g.length !== undefined) seg.length = v;
+    else seg.var_length = v;
+    seg.ei33 = g.ei33 ?? "linear";
+    seg.ei22 = g.ei22 ?? "linear";
+    return seg;
+  });
+  // All lengths 0 would leave the segments no extent along the frame.
+  if (!segments.some((g) => (g.length ?? g.var_length ?? 0) > 0)) throw new EditError(t("err.npAllZero"));
+  if (oldId !== null) {
+    const referrers = sectionReferrers(m, oldId).filter((x) => x !== oldId);
+    if (referrers.length) throw new EditError(t("err.referredNonprismatic", { id: oldId, list: referrers.join(", ") }));
+    const trusses = m.frames.filter((e) => e.section === oldId && e.type === "truss").length;
+    if (trusses) throw new EditError(t("err.npTruss", { id: oldId, n: trusses }));
+  }
+  const model = clone(m);
+  const clean: Section = { id, A: 0, I22: 0, I33: 0, J: 0, nonprismatic: { segments } };
+  const i = oldId === null ? -1 : model.sections.findIndex((x) => x.id === oldId);
+  if (i >= 0) model.sections[i] = clean;
+  else model.sections.push(clean);
+  if (oldId !== null && oldId !== id) for (const e of model.frames) if (e.section === oldId) e.section = id;
+  if (model.gui?.sectionShapes) {
+    const shapes = { ...model.gui.sectionShapes };
+    if (oldId !== null) delete shapes[oldId];
+    delete shapes[id];
+    model.gui = { ...model.gui, sectionShapes: shapes };
+  }
+  return model;
+}
+
+function upsertOrdinarySection(m: Model, oldId: Id | null, sec: Section, shape?: SectionShape | ShapeSpec | null): Model {
   for (const k of ["A", "I22", "I33", "J"] as const) {
     if (!(sec[k] > 0)) throw new EditError(t("err.propPositive", { prop: k }));
   }
@@ -1247,6 +1615,12 @@ export function upsertSection(m: Model, oldId: Id | null, sec: Section, shape?: 
   const mods = readModifiers(FRAME_MODIFIERS, sec.modifiers);
   checkModifiers("frame", mods);
   if (mods) clean.modifiers = mods;
+  if (sec.stiff_zone) clean.stiff_zone = true;
+  if (sec.beam_bars) {
+    const b = sec.beam_bars;
+    if (!(b.cover_top >= 0 && b.cover_bottom >= 0) || (b.top ?? 0) < 0 || (b.bottom ?? 0) < 0) throw new EditError(t("err.beamBars"));
+    clean.beam_bars = readBeamBars(b);
+  }
   const spec: ShapeSpec | undefined =
     shape && "type" in shape ? shape : shape === undefined && oldId !== null ? m.sections.find((x) => x.id === oldId)?.shape : undefined;
   if (spec) {
@@ -1273,6 +1647,7 @@ export function upsertSection(m: Model, oldId: Id | null, sec: Section, shape?: 
       delete shapes[sec.id];
       model.gui = { ...model.gui, sectionShapes: shapes };
     }
+    dropStaleParts(model);
     return model;
   }
   // Depth and width (automatic end offsets): from the shape, else as given.
@@ -1292,12 +1667,15 @@ export function upsertSection(m: Model, oldId: Id | null, sec: Section, shape?: 
   if (oldId !== null) delete shapes[oldId];
   if (kept) shapes[sec.id] = clone(kept);
   model.gui = { ...(model.gui ?? {}), sectionShapes: shapes };
+  dropStaleParts(model);
   return model;
 }
 
 export function deleteSection(m: Model, id: Id): Model {
   const users = m.frames.filter((e) => e.section === id).length;
   if (users) throw new EditError(t("err.sectionUsed", { id, n: users }));
+  const referrers = sectionReferrers(m, id).filter((x) => x !== id);
+  if (referrers.length) throw new EditError(t("err.sectionInNonprismatic", { id, list: referrers.join(", ") }));
   const model = clone(m);
   model.sections = model.sections.filter((x) => x.id !== id);
   if (model.gui?.sectionShapes) delete model.gui.sectionShapes[id];
@@ -1338,6 +1716,7 @@ export function upsertLoadPattern(m: Model, oldId: Id | null, spec: PatternSpec)
       for (const c of model.load_cases) for (const l of c.loads) if (l.pattern === oldId) l.pattern = id;
       for (const l of model.mass_source?.loads ?? []) if (l.pattern === oldId) l.pattern = id;
       for (const l of model.p_delta?.loads ?? []) if (l.pattern === oldId) l.pattern = id;
+      for (const s of model.shell_load_sets ?? []) for (const l of s.loads) if (l.pattern === oldId) l.pattern = id;
       for (const s of model.modal?.starts ?? []) if (s.pattern === oldId) s.pattern = id;
       if (own && free(id)) {
         own.id = id;
@@ -1355,13 +1734,12 @@ export function upsertLoadPattern(m: Model, oldId: Id | null, spec: PatternSpec)
     if (spec.self_weight) p.self_weight = spec.self_weight;
     else delete p.self_weight;
   }
-  if (p.type !== "wind") {
-    delete p.auto;
-    delete p.wind_loads;
-    delete p.wind_point;
-    delete p.wind_semi_rigid;
-    delete p.reversible;
-  }
+  // Automatic lateral loads belong to Wind and Seismic patterns only, each kind to its own type.
+  if (!keepsAuto(p)) clearAuto(p);
+  if (p.type !== "wind") delete p.reversible;
+  if (p.type !== "wind") delete p.wind;
+  if (p.type !== "seismic") delete p.seismic;
+  if (p.type !== "seismic") delete p.seismic_spectrum;
   return model;
 }
 
@@ -1375,6 +1753,8 @@ export function deleteLoadPattern(m: Model, id: Id): Model {
   if (users.length) throw new EditError(t("err.patternInCase", { id, list: users.join(", ") }));
   if (m.mass_source?.loads?.some((l) => l.pattern === id)) throw new EditError(t("err.patternInMass", { id }));
   if (m.p_delta?.loads?.some((l) => l.pattern === id)) throw new EditError(t("err.patternInPDelta", { id }));
+  const sets = (m.shell_load_sets ?? []).filter((s) => s.loads.some((l) => l.pattern === id)).map((s) => s.id);
+  if (sets.length) throw new EditError(t("err.patternInLoadSet", { id, list: sets.join(", ") }));
   if (m.modal?.starts?.some((s) => s.pattern === id)) throw new EditError(t("err.patternInRitz", { id }));
   const combos = own ? combosUsing(m, "case", own.id) : [];
   if (combos.length) throw new EditError(t("err.caseInCombo", { id, list: combos.join(", ") }));
@@ -1393,8 +1773,14 @@ export function setLoadCase(m: Model, oldId: Id | null, c: LoadCase): Model {
     if (!m.load_patterns.some((p) => p.id === l.pattern)) throw new EditError(t("err.unknownPattern", { id: l.pattern }));
     if (!Number.isFinite(l.scale)) throw new EditError(t("err.caseScale"));
   }
+  if (c.cracked) {
+    if (!m.cracking) throw new EditError(t("err.crackedNoSettings"));
+    const { tolerance, max_iterations } = c.cracked;
+    if (tolerance !== undefined && !(tolerance > 0)) throw new EditError(t("err.crackedTolerance"));
+    if (max_iterations !== undefined && !(Number.isInteger(max_iterations) && max_iterations >= 1)) throw new EditError(t("err.crackedIterations"));
+  }
   const model = clone(m);
-  const clean: LoadCase = { id, loads: c.loads.map((l) => ({ pattern: l.pattern, scale: l.scale })) };
+  const clean: LoadCase = { id, loads: c.loads.map((l) => ({ pattern: l.pattern, scale: l.scale })), ...(c.cracked ? { cracked: readCrackedCase(c.cracked) } : {}) };
   const i = oldId === null ? -1 : model.load_cases.findIndex((x) => x.id === oldId);
   if (i >= 0) model.load_cases[i] = clean;
   else model.load_cases.push(clean);
@@ -1406,7 +1792,7 @@ export function setLoadCase(m: Model, oldId: Id | null, c: LoadCase): Model {
 /** Where user wind loads act and how they reach a semi-rigid diaphragm (absent = the defaults). */
 export interface WindSettings {
   wind_point?: "coordinates";
-  wind_semi_rigid?: "mass" | "nearest-joint";
+  wind_semi_rigid?: LoadPattern["wind_semi_rigid"];
 }
 
 /**
@@ -1416,7 +1802,8 @@ export interface WindSettings {
 export function setWindLoads(m: Model, patternId: Id, rows: WindLoad[], settings: WindSettings = {}): Model {
   const model = clone(m);
   const p = patternOf(model, patternId);
-  if (p.type !== "wind") throw new EditError(t("err.windNotWind", { id: patternId }));
+  if (p.type !== "wind" && p.type !== "seismic") throw new EditError(t("err.windNotWind", { id: patternId }));
+  const seismic = p.type === "seismic";
   const stories = new Set((withStories(m).stories ?? []).map((s) => s.id));
   const dias = new Set((m.diaphragms ?? []).map((d) => d.id));
   const clean: WindLoad[] = [];
@@ -1427,20 +1814,141 @@ export function setWindLoads(m: Model, patternId: Id, rows: WindLoad[], settings
     if (!vals.every(Number.isFinite)) throw new EditError(t("err.windNumbers"));
     const w: WindLoad = { story: r.story, diaphragm: r.diaphragm, x: r.x, y: r.y };
     for (const k of ["fx", "fy", "mz"] as const) if (r[k]) w[k] = r[k];
+    if (r.set !== undefined && r.set !== 1) {
+      if (!(Number.isInteger(r.set) && r.set >= 1)) throw new EditError(t("err.windSet"));
+      w.set = r.set;
+    }
+    if (seismic && r.ecc_ratio) {
+      if (!Number.isFinite(r.ecc_ratio)) throw new EditError(t("err.windNumbers"));
+      w.ecc_ratio = r.ecc_ratio;
+    }
     clean.push(w);
   }
-  delete p.wind_point;
-  delete p.wind_semi_rigid;
+  clearAuto(p);
   if (clean.length) {
-    p.auto = "user-wind";
+    p.auto = seismic ? "user-seismic" : "user-wind";
     p.wind_loads = clean;
     if (settings.wind_point) p.wind_point = settings.wind_point;
     if (settings.wind_semi_rigid) p.wind_semi_rigid = settings.wind_semi_rigid;
-  } else {
-    delete p.auto;
-    delete p.wind_loads;
   }
   return model;
+}
+
+/**
+ * Whether a pattern's automatic lateral loads fit its type: each kind belongs to Wind or Seismic patterns
+ * with its own settings (user loads: `wind_loads` rows; ASCE 7-16: `wind` or `seismic`; ASCE 7-22: `wind`
+ * or `seismic_spectrum`; KDS 41 17 00: `seismic_spectrum`, seismic only; KDS 41 12 00: `wind`, wind only).
+ */
+function keepsAuto(p: LoadPattern): boolean {
+  if (p.type === "wind") return p.auto === "user-wind" || ((p.auto === "asce7-16" || p.auto === "asce7-22" || p.auto === "kds41-12-00") && !!p.wind);
+  if (p.type === "seismic") return p.auto === "user-seismic" || (p.auto === "asce7-16" && !!p.seismic) || ((p.auto === "asce7-22" || p.auto === "kds41-17-00") && !!p.seismic_spectrum);
+  return false;
+}
+
+/** Removes a pattern's automatic lateral loads (user loads and every code's settings). */
+function clearAuto(p: LoadPattern) {
+  delete p.auto;
+  delete p.wind_loads;
+  delete p.wind_point;
+  delete p.wind_semi_rigid;
+  delete p.seismic;
+  delete p.seismic_spectrum;
+  delete p.wind;
+}
+
+/** The codes of automatic lateral loads (not user loads). */
+export type CodeLoads = "asce7-16" | "asce7-22" | "kds41-17-00" | "kds41-12-00";
+
+/**
+ * A Wind or Seismic pattern's code loads: `wind` on a Wind pattern; on a Seismic one `seismic` (ASCE 7-16) or
+ * `seismic_spectrum` (ASCE 7-22, KDS 41 17 00); null removes them (no automatic loads). KDS 41 17 00 goes on
+ * Seismic patterns only, KDS 41 12 00 on Wind ones. Story, diaphragm and area names must be the model's; the
+ * values are checked as the solver checks them (solver/src/seismic.rs and wind.rs, `check`).
+ */
+export function setCodeLoads(m: Model, patternId: Id, kind: CodeLoads, spec: Asce716Seismic | SeismicSpectrum | Asce716Wind | null): Model {
+  const model = clone(m);
+  const p = patternOf(model, patternId);
+  if (p.type !== "wind" && p.type !== "seismic") throw new EditError(t("err.autoType", { id: patternId }));
+  clearAuto(p);
+  if (!spec) return model;
+  if ((kind === "kds41-17-00" && p.type !== "seismic") || (kind === "kds41-12-00" && p.type !== "wind")) throw new EditError(t("err.autoCode", { id: patternId }));
+  const stories = new Set((withStories(m).stories ?? []).map((s) => s.id));
+  for (const st of [spec.top_story, spec.bottom_story]) if (st !== undefined && !stories.has(st)) throw new EditError(t("err.windStory", { id: st }));
+  const nums = Object.values(spec).filter((v) => typeof v === "number") as number[];
+  if (!nums.every(Number.isFinite)) throw new EditError(t("err.windNumbers"));
+  p.auto = kind;
+  if (p.type === "wind") {
+    const w = spec as Asce716Wind;
+    checkCodeWind(m, kind, w, stories);
+    p.wind = structuredClone(w);
+  } else {
+    const q = spec as Asce716Seismic & SeismicSpectrum;
+    // Ie has no default in ASCE 7-22 and KDS settings.
+    if (!(q.r > 0) || ((kind !== "asce7-16" || q.ie !== undefined) && !(q.ie > 0))) throw new EditError(t("err.seismicR"));
+    const period = q.period ?? "user";
+    if (period === "user" && !(q.t !== undefined && q.t > 0)) throw new EditError(t("err.seismicPeriod"));
+    // The period from the modes is at most Cu Ta: it needs Ct and x as the approximate one does.
+    if (period !== "user" && !((q.ct ?? 0) > 0 && (q.x ?? 0) > 0)) throw new EditError(t("err.seismicCt"));
+    if (!q.dir && !q.directions?.length) throw new EditError(t("err.seismicDirections"));
+    if (q.ecc_ratio !== undefined && !(q.ecc_ratio >= 0)) throw new EditError(t("err.seismicEcc"));
+    const seen = new Set<string>();
+    // A diaphragm is known by the list or by the joints and areas naming it (as the solver takes it).
+    const dias = new Set([...(m.diaphragms ?? []).map((d) => d.id), ...m.nodes.map((n) => n.diaphragm), ...(m.areas ?? []).map((a) => a.diaphragm)]);
+    for (const o of q.ecc_overrides ?? []) {
+      if (!stories.has(o.story)) throw new EditError(t("err.windStory", { id: o.story }));
+      if (!dias.has(o.diaphragm)) throw new EditError(t("err.windDiaphragm", { id: o.diaphragm }));
+      if (!(Number.isFinite(o.distance) && o.distance >= 0)) throw new EditError(t("err.seismicEcc"));
+      const key = JSON.stringify([o.story, o.diaphragm]);
+      if (seen.has(key)) throw new EditError(t("err.eccTwice", { story: o.story, diaphragm: o.diaphragm }));
+      seen.add(key);
+    }
+    if (kind === "asce7-16") {
+      if (!(q.ss >= 0) || !(q.s1 >= 0) || !(q.tl > 0)) throw new EditError(t("err.seismicValues"));
+      p.seismic = structuredClone(q);
+    } else {
+      if (q.s1 !== undefined && !(q.s1 >= 0)) throw new EditError(t("err.seismicS1"));
+      if (kind === "asce7-22" && q.method === 1) {
+        const pts = q.spectrum ?? [];
+        if (!((q.sds ?? 0) > 0)) throw new EditError(t("err.seismicSds"));
+        if (pts.length < 2 || pts.some(([x, v]) => !(x >= 0 && v >= 0)) || pts.some((pt, i) => i > 0 && !(pt[0] > pts[i - 1][0]))) throw new EditError(t("err.seismicSpectrum"));
+      } else if (kind === "asce7-22" || q.zone === undefined) {
+        if (!((q.sds ?? 0) > 0 && (q.sd1 ?? 0) > 0)) throw new EditError(t("err.seismicSdsSd1"));
+      } else if (q.zone === "User" && !((q.s ?? 0) > 0)) throw new EditError(t("err.seismicZoneS"));
+      if (q.deep_stiff_site && q.zone === undefined) throw new EditError(t("err.deepSite"));
+      if ((kind === "kds41-17-00" || q.method !== 1) && !((q.tl ?? 0) > 0)) throw new EditError(t("err.seismicTl"));
+      p.seismic_spectrum = structuredClone(q);
+    }
+  }
+  return model;
+}
+
+/** The checks of a pattern's wind settings beyond its numbers being numbers. */
+function checkCodeWind(m: Model, kind: CodeLoads, w: Asce716Wind, stories: Set<Id>) {
+  if (!(w.speed > 0)) throw new EditError(t("err.windSpeed"));
+  const positive: (keyof Asce716Wind)[] = ["kzt", "ke", "gust", "kd", "importance", "damping", "damping_across", "damping_torsion", "damping_accel", "damping_accel_across", "damping_accel_torsion", "ce", "gd", "beta", "height", "width", "depth", "frequency_x", "frequency_y"];
+  for (const k of positive) if (w[k] !== undefined && !((w[k] as number) > 0)) throw new EditError(t("err.windPositive"));
+  for (const k of ["scale_along", "scale_across", "scale_torsion"] as const) if (w[k] !== undefined && !(w[k]! >= 0)) throw new EditError(t("err.windPositive"));
+  if (w.parapet !== undefined && !(w.parapet >= 0)) throw new EditError(t("err.windPositive"));
+  const frames = w.exposure_from === "frames" || w.exposure_from === "areas-and-frames";
+  if (frames && !(w.solidity !== undefined && w.solidity > 0 && w.solidity <= 0.7)) throw new EditError(t("err.windSolidity"));
+  if (kind === "kds41-12-00" && w.exposure_from && w.flexible && w.gd === undefined) throw new EditError(t("err.windFlexibleGd"));
+  const areas = new Map((m.areas ?? []).map((a) => [a.id, a]));
+  for (const c of w.area_cp ?? []) {
+    const a = areas.get(c.area);
+    if (!a) throw new EditError(t("err.windArea", { id: c.area }));
+    if (a.opening) throw new EditError(t("err.windOpening", { id: c.area }));
+    if (!Number.isFinite(c.cp)) throw new EditError(t("err.windNumbers"));
+  }
+  const dias = new Set((m.diaphragms ?? []).map((d) => d.id));
+  for (const r of w.widths ?? []) {
+    if (!stories.has(r.story)) throw new EditError(t("err.windStory", { id: r.story }));
+    if (!dias.has(r.diaphragm)) throw new EditError(t("err.windDiaphragm", { id: r.diaphragm }));
+  }
+}
+
+/** A pattern's ASCE 7-16 loads (`setCodeLoads` with that code). */
+export function setAsce716(m: Model, patternId: Id, spec: Asce716Seismic | Asce716Wind | null): Model {
+  return setCodeLoads(m, patternId, "asce7-16", spec);
 }
 
 /** Combinations that use a load case or combination directly. */
@@ -1575,7 +2083,7 @@ export function checkNewId(
   existing: Id[],
   oldId: Id | null,
   id: Id,
-  what: "material" | "section" | "areaSection" | "pattern" | "case" | "combo" | "diaphragm" | "lineSpring" | "areaSpring" | "spectrumFunction" | "group" | "pierLabel" | "spandrelLabel",
+  what: "material" | "section" | "areaSection" | "pattern" | "case" | "combo" | "diaphragm" | "lineSpring" | "areaSpring" | "spectrumFunction" | "group" | "pierLabel" | "spandrelLabel" | "linkProperty" | "loadSet",
 ) {
   const w = t(`err.what.${what}` as Key);
   if (!id.trim()) throw new EditError(t("err.giveName", { what: w }));
@@ -1608,28 +2116,51 @@ export function defaultMeshSize(length: string): number {
   return { mm: 1250, cm: 125, ft: 4, in: 48 }[length.toLowerCase()] ?? 1.25;
 }
 
+// Joints by id, per joint list (models are not changed in place).
+const jointMaps = new WeakMap<ModelNode[], Map<Id, ModelNode>>();
+const jointOf = (m: Model, id: Id) => {
+  let map = jointMaps.get(m.nodes);
+  if (!map) jointMaps.set(m.nodes, (map = new Map(m.nodes.map((n) => [n.id, n]))));
+  return map.get(id);
+};
+
 /**
- * An area set to no auto mesh that has more than 4 corners: one element needs 3 or 4, so the mesh step meshes it
- * with the model's settings (and says so in its notes).
+ * An area set to no auto mesh that cannot be one element: more than 4 corners, or 4 corners with one of 180 degrees
+ * or more (a joint on a straight edge, a dart). The mesh step meshes it with the model's settings and says so in
+ * its notes.
  */
-export const noMeshPolygon = (a: Pick<Area, "mesh"> & { nodes?: Id[] }): boolean => a.mesh === "none" && (a.nodes?.length ?? 0) > 4;
+export function noMeshPolygon(m: Model, a: Pick<Area, "mesh"> & { nodes?: Id[] }): boolean {
+  const n = a.nodes?.length ?? 0;
+  if (a.mesh !== "none" || n < 4) return false;
+  if (n > 4) return true;
+  const p = a.nodes!.map((id) => jointOf(m, id));
+  return p.every((q) => q !== undefined) && !convexCorners(p.map((q) => pos(q!)));
+}
 
 /** Whether an area is set to no auto mesh and is analysed so (one element). */
-export const unmeshedArea = (a: Pick<Area, "mesh" | "nodes">): boolean => a.mesh === "none" && a.nodes.length <= 4;
+export const unmeshedArea = (m: Model, a: Pick<Area, "mesh" | "nodes">): boolean => a.mesh === "none" && !noMeshPolygon(m, a);
 
 /**
  * Whether an area becomes exactly one shell element (3 or 4 corners, convex). Openings and null areas
  * never become elements, and an area with a stored mesh gets its stored elements, so they may be any flat
  * polygon.
  */
-export const oneElement = (_m: Model, a: Pick<Area, "section" | "opening" | "mesh" | "user_mesh"> & { nodes?: Id[] }): boolean =>
-  !!a.section && !a.opening && !a.user_mesh && a.mesh === "none" && !noMeshPolygon(a);
+export const oneElement = (m: Model, a: Pick<Area, "section" | "opening" | "mesh" | "user_mesh"> & { nodes?: Id[] }): boolean =>
+  !!a.section && !a.opening && !a.user_mesh && a.mesh === "none" && !noMeshPolygon(m, a);
 
 /**
  * Active degrees of freedom: a space frame (all six), a plane frame in the X-Z plane (UX, UZ,
  * RY only; the solver's `"dimension": "2D"`) or a plane grid in the X-Y plane (UZ, RX, RY only, a floor with
  * its beams; `"grid"`). Models are always drawn in 3D.
  */
+/** What a run does when the structure has no stiffness in some direction: go on with a warning, or stop. */
+export function setOnInstability(m: Model, v: "continue" | "stop"): Model {
+  const model = clone(m);
+  if (v === "stop") model.on_instability = "stop";
+  else delete model.on_instability;
+  return model;
+}
+
 export function setDimension(m: Model, dimension: Dimension): Model {
   const model = clone(m);
   model.dimension = dimension;
@@ -1640,7 +2171,6 @@ export function setDimension(m: Model, dimension: Dimension): Model {
 export const setPlaneFrame = (m: Model, plane: boolean): Model => setDimension(m, plane ? "2D" : "3D");
 
 /** Language-file key naming a model's active degrees of freedom. */
-export const dimensionKey = (m: Model): Key => (m.dimension === "2D" ? "status.planeFrame" : m.dimension === "grid" ? "status.planeGrid" : "status.spaceFrame");
 
 export function setGrid(m: Model, grid: Grid): Model {
   const model = clone(m);
@@ -1659,8 +2189,12 @@ export function withStories(m: Model): Model {
 }
 
 /** Adds a diaphragm, rigid or semi-rigid (Define > Diaphragms). */
+/** A joint's diaphragm value that keeps it out of its floors' diaphragm. */
+export const DISCONNECT = "disconnect";
+
 export function addDiaphragm(m: Model, name: Id, semiRigid = false): Model {
   const id = name.trim();
+  if (id.toLowerCase() === DISCONNECT) throw new EditError(t("err.diaphragmDisconnect"));
   checkNewId((m.diaphragms ?? []).map((d) => d.id), null, id, "diaphragm");
   const model = clone(m);
   model.diaphragms = [...(model.diaphragms ?? []), { id, ...(semiRigid ? { semi_rigid: true } : {}) }];
@@ -1684,14 +2218,23 @@ export function deleteDiaphragm(m: Model, id: Id): Model {
   const model = clone(m);
   model.diaphragms = (model.diaphragms ?? []).filter((d) => d.id !== id);
   for (const o of [...model.nodes, ...model.areas]) if (o.diaphragm === id) delete o.diaphragm;
+  // Seismic eccentricity overwrites of the diaphragm go with it.
+  for (const p of model.load_patterns)
+    for (const spec of [p.seismic, p.seismic_spectrum] as ({ ecc_overrides?: { diaphragm: Id }[] } | undefined)[]) {
+      if (!spec?.ecc_overrides) continue;
+      spec.ecc_overrides = spec.ecc_overrides.filter((o) => o.diaphragm !== id);
+      if (!spec.ecc_overrides.length) delete spec.ecc_overrides;
+    }
   return model;
 }
 
 /** Assigns a diaphragm (or none) to joints and areas (Assign > Diaphragm). */
 export function setDiaphragm(m: Model, nodes: Id[], areas: Id[], diaphragm: Id | null): Model {
-  if (diaphragm && !(m.diaphragms ?? []).some((d) => d.id === diaphragm)) throw new EditError(t("err.diaphragmUnknown", { id: diaphragm }));
-  const [ns, as] = [new Set(nodes), new Set(areas)];
+  const disconnect = diaphragm === DISCONNECT;
+  if (diaphragm && !disconnect && !(m.diaphragms ?? []).some((d) => d.id === diaphragm)) throw new EditError(t("err.diaphragmUnknown", { id: diaphragm }));
+  const [ns, as] = [new Set(nodes), new Set(disconnect ? [] : areas)];
   const model = clone(m);
+  // Disconnect is a joint's choice only; areas keep theirs.
   for (const o of [...model.nodes.filter((n) => ns.has(n.id)), ...model.areas.filter((a) => as.has(a.id))]) {
     if (diaphragm) o.diaphragm = diaphragm;
     else delete o.diaphragm;
@@ -1699,17 +2242,51 @@ export function setDiaphragm(m: Model, nodes: Id[], areas: Id[], diaphragm: Id |
   return model;
 }
 
-/** The model's grid, or one made from the joints when the file has none. */
+/** Most grid lines one direction gets from the joints when the file has no grid. */
+export const MAX_DERIVED_LINES = 50;
+
+/**
+ * The model's grid, or one made from the model when the file has none: its story levels (else every height of
+ * its joints), and per direction a line at every joint coordinate when there are at most MAX_DERIVED_LINES,
+ * else at the joints of columns and walls when those are few enough, else none.
+ */
 export function gridOf(m: Model): Grid {
   if (m.gui?.grid) return m.gui.grid;
   const uniq = (v: number[]) => [...new Set(v.map((x) => Math.round(x * 1e6) / 1e6))].sort((a, b) => a - b);
-  const xs = uniq(m.nodes.map((n) => n.x));
-  const ys = uniq(m.nodes.map((n) => n.y));
   const zs = uniq(m.nodes.map((n) => n.z));
+  // Joints of columns and walls (objects standing within the column angle limit of vertical).
+  const lim = (m.angle_limits ?? DEFAULT_ANGLE_LIMITS).column;
+  const byId = new Map(m.nodes.map((n) => [n.id, n]));
+  let standing: ModelNode[] | null = null;
+  const upright = () => {
+    if (standing) return standing;
+    const out: ModelNode[] = [];
+    for (const o of [...m.frames, ...m.areas]) {
+      const ns = o.nodes.map((id) => byId.get(id)).filter((n): n is ModelNode => !!n);
+      if (ns.length < 2) continue;
+      const dz = Math.max(...ns.map((n) => n.z)) - Math.min(...ns.map((n) => n.z));
+      // The two corners farthest apart in plan.
+      let [a, b, dxy] = [ns[0], ns[0], 0];
+      for (const p of ns) for (const q of ns) if (Math.hypot(p.x - q.x, p.y - q.y) > dxy) [a, b, dxy] = [p, q, Math.hypot(p.x - q.x, p.y - q.y)];
+      // A column: nearly vertical; a wall: its corners on one line in plan.
+      const column = ns.length === 2 && Math.atan2(dxy, dz) * (180 / Math.PI) < lim;
+      const wall = ns.length > 2 && dxy > 0 && ns.every((n) => Math.abs((n.x - a.x) * (b.y - a.y) - (n.y - a.y) * (b.x - a.x)) <= 1e-6 * dxy * Math.max(1, dxy));
+      if (dz > 1e-9 && (column || wall)) out.push(...ns);
+    }
+    return (standing = out);
+  };
+  const lines = (k: "x" | "y") => {
+    const all = uniq(m.nodes.map((n) => n[k]));
+    if (all.length <= MAX_DERIVED_LINES) return all.length ? all : [0];
+    const some = uniq(upright().map((n) => n[k]));
+    return some.length <= MAX_DERIVED_LINES ? some : [];
+  };
   const g = makeGrid([], [], []);
-  g.x = (xs.length ? xs : [0]).map((coord, i) => ({ label: letters(i), coord }));
-  g.y = (ys.length ? ys : [0]).map((coord, i) => ({ label: String(i + 1), coord }));
-  g.stories = (zs.length ? zs : [0]).map((z, i) => ({ label: i === 0 ? "Base" : `Story${i}`, z }));
+  g.x = lines("x").map((coord, i) => ({ label: letters(i), coord }));
+  g.y = lines("y").map((coord, i) => ({ label: String(i + 1), coord }));
+  // The model's own story levels when it has them (a converted file); else one per height of joints.
+  const levels = [...(m.stories ?? [])].sort((a, b) => a.z - b.z);
+  g.stories = levels.length ? levels.map((s) => ({ label: s.id, z: s.z })) : (zs.length ? zs : [0]).map((z, i) => ({ label: i === 0 ? "Base" : `Story${i}`, z }));
   return g;
 }
 
@@ -1747,4 +2324,72 @@ export function copyDefinition(m: Model, kind: DefinitionKind, id: Id): { model:
 /** Members that use a material or section. */
 export function membersUsing(m: Model, kind: "material" | "section", id: Id): Id[] {
   return m.frames.filter((e) => (kind === "material" ? e.material : e.section) === id).map((e) => e.id);
+}
+
+/**
+ * Adds or replaces a linear link property (`oldId` null: a new one); renaming carries its links along. Each
+ * direction is fixed, a spring (stiffness 0 or more) or free.
+ */
+export function upsertLinkProperty(m: Model, oldId: Id | null, p: LinkProperty): Model {
+  const id = p.id.trim();
+  checkNewId((m.link_properties ?? []).map((x) => x.id), oldId, id, "linkProperty");
+  const fixed = new Set(p.fixed ?? []);
+  for (const [d, k] of Object.entries(p.stiffness ?? {})) {
+    if (fixed.has(d as LinkDir)) throw new EditError(t("err.linkFixedAndSpring", { dir: d }));
+    if (!(Number.isFinite(k) && (k as number) >= 0)) throw new EditError(t("err.linkStiffness"));
+  }
+  for (const k of ["dj2", "dj3"] as const) if (p[k] !== undefined && !Number.isFinite(p[k])) throw new EditError(t("err.linkStiffness"));
+  const clean: LinkProperty = { id };
+  const f = LINK_DIRS.filter((d) => fixed.has(d));
+  if (f.length) clean.fixed = f;
+  const k = LINK_DIRS.filter((d) => p.stiffness?.[d] !== undefined);
+  if (k.length) clean.stiffness = Object.fromEntries(k.map((d) => [d, p.stiffness![d]!]));
+  for (const key of ["dj2", "dj3"] as const) if (p[key]) clean[key] = p[key];
+  const model = clone(m);
+  const list = model.link_properties ?? [];
+  const i = oldId === null ? -1 : list.findIndex((x) => x.id === oldId);
+  if (i >= 0) list[i] = clean;
+  else list.push(clean);
+  model.link_properties = list;
+  if (oldId !== null && oldId !== id) for (const l of model.links) if (l.property === oldId) l.property = id;
+  return model;
+}
+
+/** Deletes a link property that no link uses. */
+export function deleteLinkProperty(m: Model, id: Id): Model {
+  const users = m.links.filter((l) => l.property === id).map((l) => l.id);
+  if (users.length) throw new EditError(t("err.linkPropertyUsed", { id, list: users.slice(0, 5).join(", ") }));
+  const model = clone(m);
+  model.link_properties = (model.link_properties ?? []).filter((p) => p.id !== id);
+  if (!model.link_properties.length) delete model.link_properties;
+  return model;
+}
+
+/** Makes links rigid (`property` null) or linear with a link property (and optionally a local-axes angle). */
+export function setLinkProperty(m: Model, links: Id[], property: Id | null, angle?: number): Model {
+  if (property !== null && !(m.link_properties ?? []).some((p) => p.id === property)) throw new EditError(t("err.linkPropertyUnknown", { id: property }));
+  const set = new Set(links);
+  const model = clone(m);
+  for (const l of model.links) {
+    if (!set.has(l.id)) continue;
+    if (property === null) {
+      if (l.type === "rigid") continue;
+      // A rigid link must not close a loop of rigid links.
+      const others = { ...model, links: model.links.filter((x) => x.id !== l.id) };
+      if (rigidBodies(others).some((g) => g.includes(l.nodes[0]) && g.includes(l.nodes[1]))) throw new EditError(t("err.linkLoop", { a: l.nodes[0], b: l.nodes[1] }));
+      l.type = "rigid";
+      delete l.property;
+      delete l.angle;
+    } else {
+      l.type = "linear";
+      l.property = property;
+      if (angle !== undefined) {
+        if (!Number.isFinite(angle)) throw new EditError(t("err.linkStiffness"));
+        if (angle) l.angle = angle;
+        else delete l.angle;
+      }
+    }
+  }
+  checkBodyRestraints(model);
+  return model;
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { localAxes } from "../model/geometry";
 import { addAreaAt, setAreaLoads } from "../model/areaOps";
-import { addFrame, addLink, addNode, newModel, setFrameLoads, setRestraints, setSprings } from "../model/ops";
+import { addFrame, addLink, addNode, newModel, setFrameLoads, setLinkProperty, setRestraints, setSprings, upsertLinkProperty } from "../model/ops";
 import type { MeshInfo, Model, Results, Station, Vec3 } from "../model/types";
 import { contourMesh, shellCornerValues, shellValue } from "./areas";
 import { filteredOut, jointPositions, meshEdges } from "./mesh";
@@ -77,7 +77,10 @@ describe("model scene", () => {
     const sel = { nodes: [], frames: [] };
     const opts = { selection: sel, highlight: sel, loadsPattern: null, dimmed: false };
     const plan = buildModelScene(m, { ...opts, view: { kind: "plan", at: 4 } });
-    expect(plan.scene.lines.filter((l) => l.pick).map((l) => l.pick!.id)).toEqual(["M2"]);
+    // The beam in the plane, and the columns of the story below as their section outlines (4 edges each).
+    const ids = plan.scene.lines.filter((l) => l.pick).map((l) => l.pick!.id);
+    expect(ids[0]).toBe("M2");
+    expect(ids.slice(1).sort()).toEqual(["M1", "M1", "M1", "M1", "M3", "M3", "M3", "M3"]);
     const elev = buildModelScene(m, { ...opts, view: { kind: "elev-xz", at: 0 } });
     expect(elev.scene.lines.filter((l) => l.pick)).toHaveLength(3);
     expect(elev.scene.glyphs.map((g) => g.kind)).toEqual(["fixed", "fixed"]);
@@ -106,8 +109,14 @@ describe("model scene", () => {
     for (const a of s.scene.arrows) {
       expect(a.head[2]).toBeCloseTo(4, 9);
       expect(a.tail[2]).toBeGreaterThan(4);
+      // Drawn at a fixed size on screen: anchored at its head, its length in arrow lengths (0.7 for a line load).
+      expect(a.anchor).toEqual(a.head);
+      expect(a.tail[2] - a.head[2]).toBeCloseTo(0.7, 9);
     }
-    expect(s.scene.labels.find((l) => l.className === "lbl-load")!.text).toBe("15");
+    const label = s.scene.labels.find((l) => l.className === "lbl-load")!;
+    expect(label.text).toBe("15");
+    expect(label.anchor).toBeDefined();
+    expect(s.scene.lines.filter((l) => l.anchors).length).toBeGreaterThan(0);
   });
 
   it("draws trapezoidal loads with arrows growing from w1 to w2", () => {
@@ -180,7 +189,9 @@ describe("springs and links", () => {
       [3, 0, 5],
     ]);
     expect(s.scene.labels.some((l) => l.text === "K1")).toBe(true);
-    expect(s.scene.glyphs.map((g) => g.kind).sort()).toEqual(["fixed", "fixed", "spring"]);
+    // The link's symbol on its middle.
+    expect(s.scene.glyphs.map((g) => g.kind).sort()).toEqual(["fixed", "fixed", "link", "spring"]);
+    expect(s.scene.glyphs.find((g) => g.kind === "link")!.position).toEqual([1.5, 0, 4.5]);
     const hidden = buildModelScene(m, { ...opts, hidden: { links: ["K1"], nodes: ["1"] } });
     expect(hidden.scene.lines.some((l) => l.pick?.kind === "link")).toBe(false);
     expect(hidden.scene.glyphs.map((g) => g.kind)).toEqual(["fixed"]);
@@ -201,6 +212,26 @@ describe("springs and links", () => {
     expect(f.scene.labels.some((l) => l.text === "-6")).toBe(true);
     expect(buildResultsScene(m, r, { ...opts, mode: "forces", hidden: { links: ["K1"] } }).scene.lines.some((l) => l.pick?.kind === "link")).toBe(false);
   });
+
+  it("names a linear link by its property and turns its local axes by its angle; a rigid link is Rigid", () => {
+    let m = addNode(portal(), [3, 0, 5]).model;
+    m = addNode(m, [3, 2, 5]).model;
+    m = upsertLinkProperty(m, null, { id: "EJ", fixed: ["U2"] });
+    m = addLink(m, "2", "5", "EJ").model;
+    m = setLinkProperty(m, ["K1"], "EJ", 30);
+    m = addLink(m, "3", "6").model;
+    const options = withItems(defaultViewOptions(), "link", { properties: true, localAxes: true });
+    const s = buildModelScene(m, { view: { kind: "3d" as const, at: 0 }, selection: {}, highlight: {}, options, loadsPattern: null, dimmed: false }).scene;
+    const texts = s.labels.map((l) => l.text);
+    expect(texts).toContain("EJ");
+    expect(texts).toContain("Rigid");
+    const at = (mid: Vec3) => s.arrows.filter((a) => a.tail.every((v, k) => Math.abs(v - mid[k]) < 1e-12));
+    const dirs = (mid: Vec3) => at(mid).map((a) => a.head.map((v, k) => (v - a.tail[k]) / 0.75));
+    const near = (a: number[][], b: number[][]) => a.every((v, i) => v.every((x, k) => Math.abs(x - b[i][k]) < 1e-12));
+    expect(near(dirs([1.5, 0, 4.5]), localAxes([0, 0, 4], [3, 0, 5], 30))).toBe(true);
+    expect(near(dirs([1.5, 0, 4.5]), localAxes([0, 0, 4], [3, 0, 5], 0))).toBe(false);
+    expect(near(dirs([4.5, 1, 4.5]), localAxes([6, 0, 4], [3, 2, 5], 0))).toBe(true);
+  });
 });
 
 describe("results scene", () => {
@@ -220,6 +251,16 @@ describe("results scene", () => {
     expect(end.className).toContain("neg");
     expect(r.scene.meshes.map((x) => x.color)).toHaveLength(2); // both signs filled
     expect(r.maxValue).toBe(10);
+  });
+
+  it("draws a beam's moments in the plan in a plan view (not edge-on)", () => {
+    const r = buildResultsScene(portal(), beamResults(), { ...opts, view: { kind: "plan", at: 4 }, mode: "forces" });
+    const mid = r.scene.labels.find((l) => l.text === "10")!;
+    // In the plan of the beam (z = 4), off its line (y = 0) at right angles; sagging on the -y side (below = right).
+    expect(mid.position[2]).toBeCloseTo(4, 9);
+    expect(mid.position[1]).toBeLessThan(0);
+    const end = r.scene.labels.find((l) => l.text === "-5")!;
+    expect(end.position[1]).toBeGreaterThan(0);
   });
 
   it("labels the ends and an interior peak", () => {
@@ -266,7 +307,8 @@ describe("areas in the drawing", () => {
     expect(s.lines.filter((l) => l.pick?.kind === "area")).toHaveLength(4);
     expect(s.labels.some((l) => l.text === "A1")).toBe(true);
     // The load: its value with unit and direction, no arrows (arrows are point and frame loads).
-    expect(s.labels.some((l) => l.text === "-5 kN/m² Z")).toBe(true);
+    // The value and direction only: the units are in the status bar.
+    expect(s.labels.some((l) => l.text === "-5 Z")).toBe(true);
     expect(s.arrows).toHaveLength(0);
     // A plan at another story and hidden areas leave it out.
     expect(buildModelScene(slab(), { ...base, view: { kind: "plan", at: 0 } }).scene.meshes).toHaveLength(0);
@@ -310,6 +352,25 @@ describe("areas in the drawing", () => {
     const [one, , three] = s.arrows.map((x) => x.head.map((v, k) => v - x.tail[k]));
     expect(one[0]).toBeGreaterThan(0);
     expect(three[2]).toBeGreaterThan(0);
+  });
+
+  it("shell stresses: membrane force over thickness, minus 6 M / t² on top and plus at the bottom", () => {
+    const c = { node: "1", F11: 10, F22: 0, F12: 0, M11: 2, M22: 0, M12: 0, V13: 4, V23: 0 };
+    const t = 0.2;
+    expect(shellValue(c, "S11T", t)).toBeCloseTo(10 / 0.2 - (6 * 2) / 0.04);
+    expect(shellValue(c, "S11B", t)).toBeCloseTo(10 / 0.2 + (6 * 2) / 0.04);
+    expect(shellValue(c, "S11T", t)).toBeCloseTo(-250);
+    expect(shellValue(c, "S11B", t)).toBeCloseTo(350);
+    // Uniaxial: the principal values are S11 and 0, von Mises its size.
+    expect(shellValue(c, "SMAXB", t)).toBeCloseTo(350);
+    expect(shellValue(c, "SMINB", t)).toBeCloseTo(0);
+    expect(shellValue(c, "SVMT", t)).toBeCloseTo(250);
+    // Pure shear 12: von Mises √3 τ.
+    const s = { ...c, F11: 0, M11: 0, F12: 1 };
+    expect(shellValue(s, "SVMB", t)).toBeCloseTo(Math.sqrt(3) * 5);
+    expect(shellValue(c, "S13", t)).toBeCloseTo(20);
+    // No thickness: no stress.
+    expect(shellValue(c, "S11T")).toBeNaN();
   });
 
   it("shell values: principal and resultant, averaged at joints", () => {
@@ -419,5 +480,92 @@ describe("span symbol of one-way floors", () => {
     const spans = (view: { kind: "plan" | "3d"; at: number }) => buildModelScene(m, { ...opts, view }).scene.lines.filter((l) => l.color === COLORS.span);
     expect(spans({ kind: "plan", at: 3 })).toHaveLength(3);
     expect(spans({ kind: "3d", at: 0 })).toHaveLength(0);
+  });
+});
+
+describe("automatic stiff zones", () => {
+  const zone = { of: "1", corners: [[-0.2, -0.3, 4], [0.2, -0.3, 4], [0.2, 0.3, 4], [-0.2, 0.3, 4]] as Vec3[] };
+  const base = { view: { kind: "3d" as const, at: 0 }, selection: {}, highlight: {}, loadsPattern: null, dimmed: false };
+  const dashed = (s: SceneData) => s.lines.filter((l) => l.dashed && l.color === COLORS.offset);
+  it("are drawn dashed over the column they sit on", () => {
+    const s = buildModelScene(portal(), { ...base, stiffZones: [zone] }).scene;
+    expect(dashed(s)).toHaveLength(4);
+    expect(dashed(s)[0].a).toEqual(zone.corners[0]);
+  });
+  it("are not drawn with the column hidden, on results or outside the view", () => {
+    expect(dashed(buildModelScene(portal(), { ...base, stiffZones: [zone], hidden: { frames: ["1"] } }).scene)).toHaveLength(0);
+    expect(dashed(buildModelScene(portal(), { ...base, stiffZones: [zone], dimmed: true }).scene)).toHaveLength(0);
+    expect(dashed(buildModelScene(portal(), { ...base, stiffZones: [zone], view: { kind: "plan", at: 0 } }).scene)).toHaveLength(0);
+    expect(dashed(buildModelScene(portal(), { ...base, stiffZones: [zone], view: { kind: "plan", at: 4 } }).scene)).toHaveLength(4);
+  });
+});
+
+describe("cracked factors", () => {
+  it("colour each floor element by its factor in the chosen direction, 0 to 1", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    m = addAreaAt(m, [[0, 0, 4], [6, 0, 4], [6, 6, 4], [0, 6, 4]], "Slab1").model;
+    const area = m.areas[0];
+    const shell = { area: area.id, element: area.id, nodes: area.nodes, axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], corners: [] };
+    const results = { title: "", units: m.units, notes: [], cases: [{ id: "CR", displacements: [], reactions: [], frames: [], shells: [shell], cracked: [{ element: area.id, m11: 0.4, m22: 0.9 }] }] } as unknown as Results;
+    const o = { view: { kind: "3d" as const, at: 0 }, mode: "cracked" as const, caseId: "CR", component: "M3" as const, scale: 1, size: 7, showValues: true, tensionSide: true };
+    const one = buildResultsScene(m, results, o);
+    expect(one.legend).toEqual({ min: 0, max: 1 });
+    expect(one.scene.meshes).toHaveLength(1);
+    expect(one.scene.labels.map((l) => l.text)).toEqual(["0.4"]);
+    expect(buildResultsScene(m, results, { ...o, crackedDir: "m22" }).scene.labels.map((l) => l.text)).toEqual(["0.9"]);
+    // A case without factors draws nothing.
+    const plain = { ...results, cases: [{ ...results.cases[0], cracked: undefined }] } as Results;
+    expect(buildResultsScene(m, plain, o).scene.meshes).toHaveLength(0);
+  });
+  it("show the designed floor bars instead of the factors, in mm2/m, the largest labelled", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    m = addAreaAt(m, [[0, 0, 4], [6, 0, 4], [6, 6, 4], [0, 6, 4]], "Slab1").model;
+    const area = m.areas[0];
+    const shell = { area: area.id, element: area.id, nodes: area.nodes, axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], corners: [] };
+    const results = {
+      title: "", units: m.units, notes: [], slab_design: [{ element: area.id, bottom: [0.0005, 0.0007], top: [0.001, 0.002] }],
+      cases: [{ id: "CR", displacements: [], reactions: [], frames: [], shells: [shell], cracked: [{ element: area.id, m11: 0.4, m22: 0.9 }] }],
+    } as unknown as Results;
+    const o = { view: { kind: "3d" as const, at: 0 }, mode: "cracked" as const, caseId: "CR", component: "M3" as const, scale: 1, size: 7, showValues: true, tensionSide: true };
+    const top2 = buildResultsScene(m, results, { ...o, crackedShow: "top" as const, crackedDir: "m22" as const });
+    expect(top2.scene.meshes).toHaveLength(1);
+    expect(top2.scene.labels.map((l) => l.text)).toEqual(["2000"]);
+    expect(buildResultsScene(m, results, { ...o, crackedShow: "bottom" as const }).scene.labels.map((l) => l.text)).toEqual(["500"]);
+  });
+  it("colour each beam element by its factor on I33, its lowest shown with the floors'", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    m = { ...m, nodes: [{ id: "A", x: 0, y: 0, z: 4 }, { id: "B", x: 6, y: 0, z: 4 }, { id: "C", x: 6, y: 6, z: 4 }], frames: [{ id: "B1", type: "frame" as const, nodes: ["A", "B"] as [string, string], material: "Concrete", section: "FSEC1" }, { id: "B2", type: "frame" as const, nodes: ["B", "C"] as [string, string], material: "Concrete", section: "FSEC1" }] };
+    const beam = m.frames[0];
+    const results = { title: "", units: m.units, notes: [], cases: [{ id: "CR", displacements: [], reactions: [], frames: [], shells: [], cracked_beams: [{ element: beam.id, i33: 0.25 }] }] } as unknown as Results;
+    const o = { view: { kind: "3d" as const, at: 0 }, mode: "cracked" as const, caseId: "CR", component: "M3" as const, scale: 1, size: 7, showValues: true, tensionSide: true };
+    const one = buildResultsScene(m, results, o);
+    expect(one.legend).toEqual({ min: 0, max: 1 });
+    expect(one.scene.lines.filter((l) => l.pick?.kind === "frame" && l.pick.id === beam.id)).toHaveLength(1);
+    expect(one.scene.labels.map((l) => l.text)).toEqual(["0.25"]);
+    expect(buildResultsScene(m, results, { ...o, hidden: { frames: [beam.id] } }).scene.lines).toHaveLength(0);
+  });
+});
+
+describe("results on automatic stiff zones", () => {
+  it("are drawn with their column, and hidden with it", () => {
+    const m = portal();
+    const corner = (node: string) => ({ node, F11: 0, F22: 0, F12: 0, M11: 2, M22: 0, M12: 0, V13: 0, V23: 0 });
+    const zone = { area: "1~stiff", element: "1~stiff-1", nodes: ["1~stiff:1", "1~stiff:2", "1~stiff:3", "1~stiff:4"], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], corners: ["1~stiff:1", "1~stiff:2", "1~stiff:3", "1~stiff:4"].map(corner) };
+    const joints = [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]].map(([x, y], k) => ({ id: `1~stiff:${k + 1}`, x, y, z: 4 }));
+    const results = { title: "", units: m.units, notes: [], mesh: { joints, shells: [{ id: "1~stiff-1", parent: "1~stiff", nodes: zone.nodes }], frames: [], edge_constraints: [] }, cases: [{ id: "Dead", displacements: [], reactions: [], frames: [], shells: [zone] }] } as unknown as Results;
+    const o = { view: { kind: "plan" as const, at: 4 }, mode: "shells" as const, caseId: "Dead", component: "M3" as const, scale: 1, size: 7, showValues: false, tensionSide: true, shellComponent: "M11" as const };
+    expect(buildResultsScene(m, results, o).scene.meshes).toHaveLength(1);
+    expect(buildResultsScene(m, results, { ...o, hidden: { frames: ["1"] } }).scene.meshes).toHaveLength(0);
+  });
+});
+
+describe("floor cracking texts", () => {
+  it("tag floors that crack and floors left out", () => {
+    let m = addAreaAt(newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] }), [[0, 0, 4], [6, 0, 4], [6, 6, 4], [0, 6, 4]], "Slab1").model;
+    m = addAreaAt(m, [[6, 0, 4], [12, 0, 4], [12, 6, 4], [6, 6, 4]], "Slab1").model;
+    m = { ...m, areas: m.areas.map((a, i) => (i === 1 ? { ...a, cracking: false } : a)) };
+    const options = withItems(defaultViewOptions(), "area", { cracking: true });
+    const texts = buildModelScene(m, { view: { kind: "3d", at: 0 }, selection: {}, highlight: {}, loadsPattern: null, dimmed: false, options }).scene.labels.map((l) => l.text).sort();
+    expect(texts).toEqual(["Cracks", "No cracking"]);
   });
 });

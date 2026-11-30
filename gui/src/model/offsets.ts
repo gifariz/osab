@@ -4,6 +4,7 @@
 
 import { t } from "../i18n";
 import { pos, sub } from "./geometry";
+import { sectionDimsAt } from "./nonprismatic";
 import { angleLimitsOf } from "./objectTypes";
 import type { Frame, Id, Model } from "./types";
 
@@ -66,7 +67,8 @@ export function endOffsets(m: Model): Map<Id, [number, number]> {
         if (me.kind === "beam" && ci.kind === "column" && c.nodes[ci.upper] === joint) {
           // Pointing from this end into the beam.
           const d: [number, number] = end === 0 ? me.dir : [-me.dir[0], -me.dir[1]];
-          const [t3, t2] = dims(c);
+          // A nonprismatic column: its section at its upper end (a beam on it gets no depth from it otherwise).
+          const [t3, t2] = sections.get(c.section)?.nonprismatic ? sectionDimsAt(m, c, ci.upper as 0 | 1) : dims(c);
           const k = cos2(d, c);
           best = Math.max(best, (t3 / 2) * k + (t2 / 2) * (1 - k));
         } else if (me.kind === "column" && end === me.upper && ci.kind === "beam" && c.nodes.includes(joint)) {

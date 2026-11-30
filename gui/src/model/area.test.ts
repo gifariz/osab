@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { areaAxes, areaOf, insidePoints, isFloor, labelPoint, shapeProblem, triangulate } from "./area";
 import { addArea, addAreaAt, areaPoints, areasUsing, assignArea, deleteAreaSection, divideAreas, setAreaLoads, setAreaMesh, setOpening, upsertAreaSection } from "./areaOps";
 import { checkModel } from "./check";
-import { EditError, addNode, copyDefinition, deleteMaterial, deleteObjects, moveNode, newModel, normalizeModel, setMeshSettings, setNodeLoads, setRestraints, upsertMaterial } from "./ops";
+import { EditError, addNode, copyDefinition, upsertSection, setAreaCracking, setCracking, setFrameCracking, setLoadCase, deleteMaterial, deleteObjects, moveNode, newModel, noMeshPolygon, normalizeModel, oneElement, setMeshSettings, setNodeLoads, setRestraints, upsertMaterial } from "./ops";
 import type { Model, Vec3 } from "./types";
 
 
@@ -34,11 +34,20 @@ describe("area operations", () => {
     expect(() => addArea(w.model, ids, "Slab1")).toThrow(EditError);
     expect(() => addArea(w.model, [ids[0], ids[0], ids[1], ids[2]], "Slab1")).toThrow(EditError);
     expect(() => addArea(m, ids, "Nope")).toThrow(EditError);
-    // A non-convex quad is fine when meshed (the default), not as one element.
+    // A non-convex quad is fine when meshed (the default); set to no mesh it cannot be one element, so the mesh
+    // step meshes it (the run says so) and Check Model says nothing.
     const dart: Vec3[] = [[0, 0, 0], [4, 0, 0], [1, 1, 0], [0, 4, 0]];
     expect(addAreaAt(m, dart, "Slab1").id).toBe("A1");
     const one = setAreaMesh(addAreaAt(m, dart, "Slab1").model, ["A1"], "none");
-    expect(checkModel(one).find((i) => i.level === "error" && i.areas?.includes("A1"))?.message).toMatch(/convex/);
+    expect(noMeshPolygon(one, one.areas[0])).toBe(true);
+    expect(oneElement(one, one.areas[0])).toBe(false);
+    expect(checkModel(one).some((i) => i.areas?.includes("A1"))).toBe(false);
+    // So is a quad with a joint on a straight edge (a corner of 180 degrees).
+    const flat = setAreaMesh(addAreaAt(m, [[0, 0, 0], [2, 0, 0], [4, 0, 0], [0, 4, 0]], "Slab1").model, ["A1"], "none");
+    expect(noMeshPolygon(flat, flat.areas[0])).toBe(true);
+    // A convex quad set to no mesh is one element.
+    const square = setAreaMesh(addAreaAt(m, [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]], "Slab1").model, ["A1"], "none");
+    expect(oneElement(square, square.areas[0])).toBe(true);
   });
 
   it("adds triangles and divides them into n x n triangles", () => {
@@ -210,13 +219,12 @@ describe("area checks", () => {
     expect(issues.some((s) => s.includes("not connected"))).toBe(false);
   });
 
-  it("warns about poor shapes and loads out of a plane frame; joints on area edges are tied, so no message", () => {
+  it("element shapes and joints on area edges get no message; loads out of a plane frame do", () => {
     let m = addNode(slab(), [3, 0, 0]).model;
     expect(checkModel(m).some((i) => i.nodes?.includes(m.nodes.at(-1)!.id) && !i.message.includes("not connected to any"))).toBe(false);
     m = addAreaAt(m, [[10, 0, 0], [40, 0, 0], [40, 1, 0], [10, 1, 0]], "Slab1").model;
-    // Only an area analysed as one element can be poorly shaped; a meshed one gets good elements.
-    expect(checkModel(m).some((i) => i.message.includes("poor shape"))).toBe(false);
-    expect(checkModel(setAreaMesh(m, ["A2"], "none")).some((i) => i.message.includes("poor shape") && i.areas?.includes("A2"))).toBe(true);
+    // A long, thin area (one element of aspect 30) is guidance in the user guide, not a message.
+    expect(checkModel(setAreaMesh(m, ["A2"], "none")).some((i) => i.areas?.includes("A2"))).toBe(false);
     m = { ...slab(), dimension: "2D" };
     expect(checkModel(m).some((i) => i.message.includes("X-Z plane: A1"))).toBe(true);
   });
@@ -235,6 +243,16 @@ describe("polygon areas (any number of corners when meshed)", () => {
     expect(shapeProblem([[0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0], [3, -2, 0]], true)).toMatch(/cross/);
     expect(shapeProblem([...L.slice(0, 5), [0, 6, 4.5]], true)).toMatch(/plane/);
     expect(shapeProblem([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]], true)).toMatch(/one line/);
+  });
+
+  it("Check Model: a warped floor of any corner count is fine (it is meshed); a warped opening is not", () => {
+    const m = meshed(addAreaAt(blank(), L, "Slab1").model);
+    // Lift one corner of the L half a metre: the floor is warped.
+    const corner = m.areas[0].nodes[5];
+    const warped: Model = { ...m, nodes: m.nodes.map((n) => (n.id === corner ? { ...n, z: n.z + 0.5 } : n)) };
+    expect(checkModel(warped).some((i) => i.level === "error" && i.areas?.includes("A1"))).toBe(false);
+    const opening: Model = { ...warped, areas: warped.areas.map((a) => ({ ...a, section: "", opening: true })) };
+    expect(checkModel(opening).find((i) => i.level === "error" && i.areas?.includes("A1"))?.message).toMatch(/openings and null areas must be flat/);
   });
 
   it("axes, area, drawing triangles, label and load points of an L-shape", () => {
@@ -265,12 +283,10 @@ describe("polygon areas (any number of corners when meshed)", () => {
     const old = normalizeModel({ ...JSON.parse(JSON.stringify(m)), mesh: "off" });
     expect(old.mesh).toBeUndefined();
     expect(old.areas.map((a) => a.mesh)).toEqual(["none"]);
-    // A polygon set to "no mesh" cannot be one element: the mesh step meshes it with the model's settings,
-    // and Check Model warns.
+    // A polygon set to "no mesh" cannot be one element: the mesh step meshes it with the model's settings and
+    // the run says so; Check Model says nothing.
     m = setAreaMesh(setMeshSettings(m, {}), ["A1"], "none");
-    const issues = checkModel(m).filter((i) => i.areas?.includes("A1"));
-    expect(issues.some((i) => i.level === "error")).toBe(false);
-    expect(issues.find((i) => i.level === "warning")?.message).toMatch(/no auto mesh with more than 4 corners: A1/);
+    expect(checkModel(m).some((i) => i.areas?.includes("A1"))).toBe(false);
     // An opening may cut it, as it is meshed.
     const o = addAreaAt(m, [[1, 1, 4], [2, 1, 4], [2, 2, 4], [1, 2, 4]], "Slab1", { opening: true }).model;
     expect(checkModel(o).some((i) => i.level === "error" && i.areas?.length)).toBe(false);
@@ -311,9 +327,9 @@ describe("openings, null areas and overlaps", () => {
     expect(assignArea(m, ["A2"], { section: "Slab1" }).areas[1].section).toBe("");
     m = meshed(m);
     expect(checkModel(m).some((i) => i.level === "error")).toBe(false);
-    // Outside every floor, or in an unmeshed one: errors (the mesh step's rules).
+    // Outside every floor: a warning (it cuts nothing, as in the mesh step); in an unmeshed floor: an error.
     const out = addAreaAt(meshed(blank()), hole, "", { opening: true }).model;
-    expect(checkModel(out).some((i) => i.level === "error" && /A1 does not lie in a floor/.test(i.message))).toBe(true);
+    expect(checkModel(out).some((i) => i.level === "warning" && /no floor or wall .*: A1./.test(i.message))).toBe(true);
     expect(checkModel(setAreaMesh(m, ["A1"], "none")).find((i) => i.level === "error")?.message).toMatch(/not meshed/);
     // Loads on an opening from a file.
     const loaded = { ...m, load_patterns: [{ ...m.load_patterns[0], area_loads: [{ area: "A2", dir: "Z" as const, q: -1 }] }] };
@@ -336,23 +352,22 @@ describe("openings, null areas and overlaps", () => {
     ]);
   });
 
-  it("overlaps: the one inside wins, then Stiff over Drop over Slab, then the smaller (a note); errors for unmeshed areas", () => {
+  it("overlaps are normal (no message); an unmeshed area overlapping a meshed one is a warning (both analysed in full)", () => {
     let m = upsertAreaSection(meshed(blank()), null, { id: "DROP", type: "shell-thin", material: "Concrete", thickness: 0.3, slab_type: "drop" });
     m = floor(m);
     m = addAreaAt(m, hole, "Slab1").model; // inside A1
     m = addAreaAt(m, [[5, 5, 4], [8, 5, 4], [8, 8, 4], [5, 8, 4]], "DROP").model; // partly over A1
-    const note = checkModel(m).find((i) => i.level === "note")!;
-    expect(note.message).toMatch(/A2 over A1 \(inside it\)/);
-    expect(note.message).toMatch(/A3 over A1 \(slab type/);
-    expect(checkModel(m).some((i) => i.level === "error")).toBe(false);
-    expect(checkModel(setAreaMesh(m, ["A2"], "none")).find((i) => i.level === "error")?.message).toMatch(/A2 is not meshed, so it cannot overlap area A1/);
-    // Both not meshed: both are analysed in full there (a note); A3 (meshed) over unmeshed A1 stays an error.
+    expect(checkModel(m).filter((i) => i.areas?.some((a) => ["A1", "A2", "A3"].includes(a)))).toEqual([]);
+    const one = checkModel(setAreaMesh(m, ["A2"], "none"));
+    expect(one.some((i) => i.level === "error")).toBe(false);
+    expect(one.find((i) => i.level === "warning")?.message).toMatch(/A2 is not meshed and overlaps area A1: both are analysed in full/);
+    // Both not meshed: both are analysed in full there, no message; A3 (meshed) over unmeshed A1 stays a warning.
     const both = checkModel(setAreaMesh(m, ["A1", "A2"], "none"));
-    expect(both.find((i) => i.level === "note" && /analysed in full/.test(i.message))?.message).toMatch(/A1\/A2/);
-    expect(both.filter((i) => i.level === "error").map((i) => i.message)).toEqual([expect.stringMatching(/A1 is not meshed, so it cannot overlap area A3/)]);
+    expect(both.some((i) => i.level === "note")).toBe(false);
+    expect(both.filter((i) => i.level === "warning").map((i) => i.message)).toEqual([expect.stringMatching(/A1 is not meshed and overlaps area A3/)]);
     // Walls in other planes do not overlap the floor.
     const w = addAreaAt(m, [[0, 0, 0], [6, 0, 0], [6, 0, 4], [0, 0, 4]], "Wall1").model;
-    expect(checkModel(w).find((i) => i.level === "note")!.message).not.toMatch(/A4/);
+    expect(checkModel(w).some((i) => i.areas?.includes("A4"))).toBe(false);
   });
 
   it("a joint with only a joint load on a floor is not loose (its load goes into the floor)", () => {
@@ -376,5 +391,106 @@ describe("slab types", () => {
     expect(of("RZ").slab_type).toBe("stiff");
     expect(of("DP").slab_type).toBe("drop");
     expect("slab_type" in of("SL")).toBe(false);
+  });
+});
+
+describe("stiff zones on sections", () => {
+  it("are kept by the section edits and by reading a model", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    m = upsertAreaSection(m, "Wall1", { ...m.area_sections.find((s) => s.id === "Wall1")!, stiff_zone: true });
+    m = upsertSection(m, "FSEC1", { ...m.sections[0], stiff_zone: true });
+    expect(m.area_sections.find((s) => s.id === "Wall1")?.stiff_zone).toBe(true);
+    expect(m.sections[0].stiff_zone).toBe(true);
+    const again = normalizeModel(JSON.parse(JSON.stringify(m)));
+    expect(again.sections[0].stiff_zone).toBe(true);
+    expect(again.area_sections.find((s) => s.id === "Wall1")?.stiff_zone).toBe(true);
+    m = upsertSection(m, "FSEC1", { ...m.sections[0], stiff_zone: false });
+    expect(m.sections[0].stiff_zone).toBeUndefined();
+  });
+});
+
+describe("cracked load cases", () => {
+  const settings = { cover_top: 0.02, cover_bottom: 0.025, bar_diameter: 0.016, top: { bar_area: 2e-4, spacing: 0.2 } };
+  it("need the cracking settings, and the settings stay while a case is cracked", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    const pattern = m.load_patterns[0].id;
+    const c = { id: "CR", loads: [{ pattern, scale: 1 }], cracked: { tolerance: 0.001, max_iterations: 20 } };
+    expect(() => setLoadCase(m, null, c)).toThrow(EditError);
+    m = setCracking(m, settings);
+    m = setLoadCase(m, null, c);
+    expect(m.load_cases.find((x) => x.id === "CR")?.cracked).toEqual({ tolerance: 0.001, max_iterations: 20 });
+    expect(() => setCracking(m, null)).toThrow(EditError);
+    expect(() => setLoadCase(m, "CR", { ...c, cracked: { max_iterations: 2.5 } })).toThrow(EditError);
+    expect(() => setLoadCase(m, "CR", { ...c, cracked: { tolerance: 0 } })).toThrow(EditError);
+    expect(() => setCracking(m, { ...settings, bar_diameter: 0 })).toThrow(EditError);
+    expect(() => setCracking(m, { ...settings, bottom: { bar_area: 1e-4, spacing: 0 } })).toThrow(EditError);
+    const again = normalizeModel(JSON.parse(JSON.stringify(m)));
+    expect(again.cracking).toEqual(settings);
+    expect(again.load_cases.find((x) => x.id === "CR")?.cracked).toEqual({ tolerance: 0.001, max_iterations: 20 });
+    m = setLoadCase(m, "CR", { id: "CR", loads: c.loads });
+    expect(m.load_cases.find((x) => x.id === "CR")?.cracked).toBeUndefined();
+    expect(setCracking(m, null).cracking).toBeUndefined();
+  });
+  it("keep convergence by story and the floors left out of cracking through a file", () => {
+    let m = newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] });
+    const corners = m.nodes.slice(0, 4).map((n) => n.id);
+    m = { ...m, areas: ["F1", "F2"].map((id) => ({ id, nodes: corners, section: m.area_sections[0]?.id ?? "S" })) };
+    const floors = m.areas.map((a) => a.id);
+    m = setCracking(m, { ...settings, by_story: true });
+    m = setAreaCracking(m, [floors[0]], false);
+    expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBe(false);
+    expect(m.areas.find((a) => a.id === floors[1])?.cracking).toBeUndefined();
+    const raw = JSON.parse(JSON.stringify(m));
+    raw.load_cases.push({ id: "CR", loads: [{ pattern: m.load_patterns[0].id, scale: 1 }], cracked: { tolerance: 0.01, by_story: true } });
+    const again = normalizeModel(raw);
+    expect(again.cracking?.by_story).toBe(true);
+    expect(again.areas.find((a) => a.id === floors[0])?.cracking).toBe(false);
+    expect(again.load_cases.find((x) => x.id === "CR")?.cracked).toEqual({ tolerance: 0.01, by_story: true });
+    // Considered again: the default, not written.
+    m = setAreaCracking(m, [floors[0]], true);
+    expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBeUndefined();
+  });
+  it("keep cracking beams, their bars and the beams left out through a file", () => {
+    let m = newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] });
+    m = { ...m, nodes: [{ id: "A", x: 0, y: 0, z: 4 }, { id: "B", x: 6, y: 0, z: 4 }, { id: "C", x: 6, y: 6, z: 4 }], frames: [{ id: "B1", type: "frame" as const, nodes: ["A", "B"] as [string, string], material: "Concrete", section: "FSEC1" }, { id: "B2", type: "frame" as const, nodes: ["B", "C"] as [string, string], material: "Concrete", section: "FSEC1" }] };
+    m = setCracking(m, { ...settings, crack_beams: true, beam_cover_top: 0.06, beam_cover_bottom: 0.065 });
+    expect(() => setCracking(m, { ...settings, crack_beams: true, beam_cover_top: -0.01 })).toThrow(EditError);
+    const sec = m.sections[0];
+    m = upsertSection(m, sec.id, { ...sec, beam_bars: { cover_top: 0.05, cover_bottom: 0.06, top: 6e-4, bottom: 9e-4 } });
+    expect(m.sections.find((s) => s.id === sec.id)?.beam_bars).toEqual({ cover_top: 0.05, cover_bottom: 0.06, top: 6e-4, bottom: 9e-4 });
+    expect(() => upsertSection(m, sec.id, { ...sec, beam_bars: { cover_top: -0.05, cover_bottom: 0.06 } })).toThrow(EditError);
+    const beams = ["B1", "B2"];
+    m = setFrameCracking(m, [beams[0]], false);
+    expect(m.frames.find((f) => f.id === beams[0])?.cracking).toBe(false);
+    expect(m.frames.find((f) => f.id === beams[1])?.cracking).toBeUndefined();
+    const again = normalizeModel(JSON.parse(JSON.stringify(m)));
+    expect(again.cracking?.crack_beams).toBe(true);
+    expect(again.cracking?.beam_cover_top).toBe(0.06);
+    expect(again.cracking?.beam_cover_bottom).toBe(0.065);
+    expect(again.sections.find((s) => s.id === sec.id)?.beam_bars).toEqual({ cover_top: 0.05, cover_bottom: 0.06, top: 6e-4, bottom: 9e-4 });
+    expect(again.frames.find((f) => f.id === beams[0])?.cracking).toBe(false);
+    // Considered again: the default, not written.
+    m = setFrameCracking(m, [beams[0]], true);
+    expect(m.frames.find((f) => f.id === beams[0])?.cracking).toBeUndefined();
+  });
+  it("keep designed floor bars and refuse a design without its combinations", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    const pattern = m.load_patterns[0].id;
+    m = { ...m, load_combinations: [{ id: "U", type: "linear-add", items: [{ case: m.load_cases[0].id, scale: 1.4 }] }] };
+    m = setCracking(m, { ...settings, designed: { combos: ["U"], fy: 420000, ignore_beneficial_axial: true } });
+    expect(m.cracking?.designed).toEqual({ combos: ["U"], fy: 420000, ignore_beneficial_axial: true });
+    expect(normalizeModel(JSON.parse(JSON.stringify(m))).cracking?.designed).toEqual({ combos: ["U"], fy: 420000, ignore_beneficial_axial: true });
+    expect(() => setCracking(m, { ...settings, designed: { combos: [], fy: 420000 } })).toThrow(EditError);
+    expect(() => setCracking(m, { ...settings, designed: { combos: ["NOPE"], fy: 420000 } })).toThrow(EditError);
+    expect(() => setCracking(m, { ...settings, designed: { combos: ["U"], fy: 0 } })).toThrow(EditError);
+    expect(pattern).toBeTruthy();
+  });
+  it("keep a concrete material's modulus of rupture", () => {
+    let m = newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] });
+    const conc = m.materials.find((x) => x.type === "concrete")!;
+    m = upsertMaterial(m, conc.id, { ...conc, fr: 3500 });
+    expect(m.materials.find((x) => x.id === conc.id)?.fr).toBe(3500);
+    expect(normalizeModel(JSON.parse(JSON.stringify(m))).materials.find((x) => x.id === conc.id)?.fr).toBe(3500);
+    expect(() => upsertMaterial(m, conc.id, { ...conc, fr: -1 })).toThrow(EditError);
   });
 });

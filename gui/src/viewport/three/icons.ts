@@ -104,6 +104,18 @@ export function glyphTexture(kind: SceneGlyph["kind"], color: string): THREE.Tex
         }
         break;
       }
+      case "link": {
+        // A link: a zigzag along x (the symbol is turned along the link when drawn).
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(4, 32);
+        g.lineTo(14, 32);
+        for (let k = 0; k < 6; k++) g.lineTo(18 + k * 6, k % 2 ? 42 : 22);
+        g.lineTo(50, 32);
+        g.lineTo(60, 32);
+        g.stroke();
+        break;
+      }
     }
   });
 }

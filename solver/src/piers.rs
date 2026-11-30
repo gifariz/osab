@@ -165,12 +165,13 @@ pub fn sections(model: &Model, notes: &mut Vec<String>) -> Vec<WallSection> {
         .map(|(i, n)| (&n.id, i))
         .collect();
     let at = |id: &Id| coords(&model.nodes[index[id]]);
-    let size = model
+    let tol = crate::diaphragm::tolerance(model);
+    // The round-off of the coordinates, which grows with their size.
+    let far = model
         .nodes
         .iter()
         .flat_map(|n| [n.x.abs(), n.y.abs(), n.z.abs()])
         .fold(1.0f64, f64::max);
-    let tol = 1e-9 * size;
     let merge = merge_tol(model);
     let levels: Vec<f64> = model.stories.iter().map(|s| s.z).collect();
     let flat = levels.len() < 2;
@@ -375,7 +376,7 @@ pub fn sections(model: &Model, notes: &mut Vec<String>) -> Vec<WallSection> {
                 .iter()
                 .map(|p| axes::dot(normal, axes::sub(*p, points[0])).abs())
                 .fold(0.0f64, f64::max);
-            if off > merge + 1e-12 * size {
+            if off > merge + 1e-12 * far {
                 notes.push(format!(
                     "Spandrel {} at {}: its walls and frames are not in one plane, so it has no forces",
                     label.id,

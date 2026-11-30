@@ -18,11 +18,12 @@ pub fn local_stiffness(p: &Props) -> [[f64; 12]; 12] {
         add_geometric(&mut k, p);
         return k;
     }
-    let mut flex = *p;
+    let mut flex = p.clone();
     flex.l = p.l - p.ri - p.rj;
+    flex.x0 = p.x0 + p.ri;
     let mut k = plain_stiffness(&flex);
     add_geometric(&mut k, &flex);
-    for (a, v) in [(0, p.e * p.a / p.l), (3, p.g * p.j / p.l)] {
+    for (a, v) in axial_torsion(p) {
         k[a][a] = v;
         k[a + 6][a + 6] = v;
         k[a][a + 6] = -v;
@@ -212,7 +213,7 @@ pub fn planes(p: &Props) -> Option<(Props, Props)> {
         rj,
         ri3: ri,
         rj3: rj,
-        ..*p
+        ..p.clone()
     };
     (p.ri3 != p.ri || p.rj3 != p.rj).then(|| (both(p.ri, p.rj), both(p.ri3, p.rj3)))
 }
@@ -249,7 +250,22 @@ fn arms(p: &Props) -> [[f64; 12]; 12] {
     h
 }
 
+/// The axial and torsional stiffness over the whole member: [(0, EA / L), (3, GJ / L)] (a nonprismatic
+/// member's from its integrated flexibility).
+fn axial_torsion(p: &Props) -> [(usize, f64); 2] {
+    match &p.profile {
+        Some(pr) => {
+            let k = pr.stiffness(p.x0, p.l, p.parts());
+            [(0, k[0][0]), (3, k[3][3])]
+        }
+        None => [(0, p.e * p.a / p.l), (3, p.g * p.j / p.l)],
+    }
+}
+
 fn plain_stiffness(p: &Props) -> [[f64; 12]; 12] {
+    if let Some(pr) = &p.profile {
+        return pr.stiffness(p.x0, p.l, p.parts());
+    }
     let mut k = [[0.0; 12]; 12];
     let l = p.l;
 
@@ -336,7 +352,8 @@ fn flexible(p: &Props) -> Props {
         rj3: 0.0,
         oi: 0.0,
         oj: 0.0,
-        ..*p
+        x0: p.x0 + p.ri,
+        ..p.clone()
     }
 }
 
@@ -352,7 +369,7 @@ fn split_loads(p: &Props, loads: &[LocalLoad]) -> ([f64; 12], Vec<LocalLoad>) {
             rj: 0.0,
             ri3: 0.0,
             rj3: 0.0,
-            ..*p
+            ..p.clone()
         },
         &axial,
     );
@@ -485,11 +502,13 @@ fn hinged(p: &Props, rel: &[bool; 12], loads: &[LocalLoad]) -> Hinged {
         if x1 - x0 <= tiny {
             continue;
         }
+        let fl = flexible(p);
         let bp = Props {
             l: x1 - x0,
             a: 0.0,
             j: 0.0,
-            ..flexible(p)
+            x0: fl.x0 + x0,
+            ..fl
         };
         let on: Vec<LocalLoad> = flex_loads
             .iter()
@@ -502,7 +521,7 @@ fn hinged(p: &Props, rel: &[bool; 12], loads: &[LocalLoad]) -> Hinged {
             mid_plain = plain_stiffness(&Props {
                 as2: 0.0,
                 as3: 0.0,
-                ..bp
+                ..bp.clone()
             });
         }
         add_geometric(&mut kp, &bp);
@@ -521,7 +540,7 @@ fn hinged(p: &Props, rel: &[bool; 12], loads: &[LocalLoad]) -> Hinged {
             }
         }
     }
-    for (d, v) in [(0, p.e * p.a / p.l), (3, p.g * p.j / p.l)] {
+    for (d, v) in axial_torsion(p) {
         if !rel[d] && !rel[d + 6] {
             k[d * N + d] += v;
             k[(d + 6) * N + d + 6] += v;
@@ -761,6 +780,9 @@ fn dir_of(ld: &LocalLoad) -> usize {
 }
 
 fn plain_fixed_end_forces(p: &Props, loads: &[LocalLoad]) -> [f64; 12] {
+    if let Some(pr) = &p.profile {
+        return pr.fixed_end_forces(p.x0, p.l, loads, p.parts());
+    }
     let mut f = [0.0; 12];
     let l = p.l;
 
@@ -902,14 +924,90 @@ fn plane_fixed_end(loads: &[LocalLoad], dir: usize, l: f64, ei: f64, gas: f64) -
     [vi, mi, vj, mj]
 }
 
-/// Indices of the released DOFs and the inverse of their stiffness block K_rr (row-major).
+/// Indices of the released DOFs and the inverse of their stiffness block K_rr (row-major). Releases that leave
+/// the member a mechanism of its own (a component released at both ends, see `Releases::instability`) make K_rr
+/// singular: its pseudo-inverse then, so the member carries nothing in that component and the rest as before
+/// (the member's rigid motion there is no motion of the joints: K_cr is square to it; docs/SOURCES.md).
 fn released_block(k: &[[f64; 12]; 12], rel: &[bool; 12]) -> (Vec<usize>, Vec<f64>) {
     let r: Vec<usize> = (0..12).filter(|&a| rel[a]).collect();
     let n = r.len();
-    // K_rr is positive definite for the releases that are accepted (see `Releases::instability`).
     let krr: Vec<f64> = (0..n * n).map(|x| k[r[x / n]][r[x % n]]).collect();
-    let inv = inverse(&krr, n);
+    let inv = if member_mechanism(rel) {
+        pseudo_inverse(&krr, n)
+    } else {
+        inverse(&krr, n)
+    };
     (r, inv)
+}
+
+/// Whether releases leave the member a mechanism of its own: P, V2, V3 or T released at both ends, or M3 at both
+/// ends with V2 at an end (M2 with V3 alike).
+fn member_mechanism(rel: &[bool; 12]) -> bool {
+    let both = |d: usize| rel[d] && rel[6 + d];
+    let either = |d: usize| rel[d] || rel[6 + d];
+    (0..4).any(both) || (both(5) && either(1)) || (both(4) && either(2))
+}
+
+/// The pseudo-inverse of a symmetric n x n matrix (row-major): its eigenvectors by Jacobi rotations, the
+/// eigenvalues under 1e-10 of the largest taken as zero.
+fn pseudo_inverse(m: &[f64], n: usize) -> Vec<f64> {
+    let mut a = m.to_vec();
+    let mut v = vec![0.0; n * n];
+    for p in 0..n {
+        v[p * n + p] = 1.0;
+    }
+    for _ in 0..100 {
+        let off: f64 = (0..n)
+            .flat_map(|p| (0..n).filter(move |&q| q != p).map(move |q| (p, q)))
+            .map(|(p, q)| a[p * n + q].powi(2))
+            .sum();
+        let diag: f64 = (0..n).map(|p| a[p * n + p].powi(2)).sum();
+        if off <= 1e-30 * diag.max(f64::MIN_POSITIVE) {
+            break;
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                let apq = a[p * n + q];
+                if apq == 0.0 {
+                    continue;
+                }
+                let theta = (a[q * n + q] - a[p * n + p]) / (2.0 * apq);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let t = if theta == 0.0 { 1.0 } else { t };
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for k in 0..n {
+                    let (akp, akq) = (a[k * n + p], a[k * n + q]);
+                    a[k * n + p] = c * akp - s * akq;
+                    a[k * n + q] = s * akp + c * akq;
+                }
+                for k in 0..n {
+                    let (apk, aqk) = (a[p * n + k], a[q * n + k]);
+                    a[p * n + k] = c * apk - s * aqk;
+                    a[q * n + k] = s * apk + c * aqk;
+                }
+                for k in 0..n {
+                    let (vkp, vkq) = (v[k * n + p], v[k * n + q]);
+                    v[k * n + p] = c * vkp - s * vkq;
+                    v[k * n + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    let largest = (0..n).map(|p| a[p * n + p].abs()).fold(0.0, f64::max);
+    let mut out = vec![0.0; n * n];
+    for e in 0..n {
+        let lam = a[e * n + e];
+        if lam.abs() <= 1e-10 * largest {
+            continue;
+        }
+        for p in 0..n {
+            for q in 0..n {
+                out[p * n + q] += v[p * n + e] * v[q * n + e] / lam;
+            }
+        }
+    }
+    out
 }
 
 /// End releases by static condensation: the stiffness and fixed-end forces of a frame whose
@@ -974,6 +1072,47 @@ mod tests {
     use crate::elements::{internal_forces, Side};
     use crate::model::FrameKind;
 
+    /// A member released at both ends in a component (torsion; axial; shear V2; M3 at both ends with V2 at one;
+    /// docs/SOURCES.md): it carries nothing in that component
+    /// and keeps the rest of its stiffness.
+    #[test]
+    fn both_end_releases_leave_the_member_without_that_component() {
+        let k = crate::elements::local_stiffness(&props(4.0));
+        let set = |ds: &[usize]| {
+            let mut r = [false; 12];
+            for &d in ds {
+                r[d] = true;
+            }
+            r
+        };
+        // T (3) at both ends: no torsion, the bending unchanged.
+        let (kc, _) = condense(&k, &[0.0; 12], &set(&[3, 9]));
+        assert!(kc[3].iter().chain(kc[9].iter()).all(|v| *v == 0.0));
+        assert_eq!(kc[5][5], k[5][5]);
+        // P (0) at both ends.
+        let (kc, _) = condense(&k, &[0.0; 12], &set(&[0, 6]));
+        assert!(kc[0].iter().chain(kc[6].iter()).all(|v| *v == 0.0));
+        assert_eq!(kc[3][3], k[3][3]);
+        // V2 (1) at both ends: a constant moment M3 is left (M3i = -M3j for a rotation of end i).
+        let (kc, _) = condense(&k, &[0.0; 12], &set(&[1, 7]));
+        let rel = |a: f64, b: f64| ((a - b) / b).abs();
+        assert!(
+            rel(kc[5][5], -kc[11][5]) < 1e-12,
+            "{} {}",
+            kc[5][5],
+            kc[11][5]
+        );
+        // M3 (5) at both ends and V2 at end i: nothing in the 1-2 plane.
+        let (kc, _) = condense(&k, &[0.0; 12], &set(&[1, 5, 11]));
+        for a in [1, 5, 7, 11] {
+            assert!(
+                kc[a].iter().all(|v| v.abs() < 1e-9 * k[1][1]),
+                "row {a}: {:?}",
+                kc[a]
+            );
+        }
+    }
+
     fn props(l: f64) -> Props {
         Props {
             kind: FrameKind::Frame,
@@ -993,6 +1132,8 @@ mod tests {
             oi: 0.0,
             oj: 0.0,
             pd: 0.0,
+            profile: None,
+            x0: 0.0,
         }
     }
 
@@ -1265,7 +1406,10 @@ mod tests {
         let p = column();
         assert!((tip(&p, 10.0) / 7.2466411332e-4 - 1.0).abs() < 1e-10);
         // With shear deformation (As 5/6 A): the Timoshenko element's shapes.
-        let p2 = Props { as2: 0.15, ..p };
+        let p2 = Props {
+            as2: 0.15,
+            ..p.clone()
+        };
         assert!((tip(&p2, 10.0) / 7.4679299451e-4 - 1.0).abs() < 1e-10);
         // End offsets 0.5 m, rigid: the flexible part's geometric stiffness and the arms as bars.
         let p3 = Props {

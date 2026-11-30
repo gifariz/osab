@@ -44,6 +44,8 @@ export interface SceneLine {
   pick?: PickRef;
   /** Mode animation: the displacement of each end drawn at full swing. */
   motion?: [Vec3, Vec3];
+  /** Drawn at a fixed size on screen: its points are `anchor` plus their offset from it times the view's screen scale (one unit of offset is one arrow length on screen). One anchor per end. */
+  anchors?: [Vec3, Vec3];
 }
 
 export interface SceneLabel {
@@ -51,6 +53,8 @@ export interface SceneLabel {
   text: string;
   /** CSS class: "lbl-node", "lbl-elem", "lbl-dia", "lbl-grid", "lbl-load", "lbl-mass", "lbl-value", "lbl-value neg". */
   className: string;
+  /** Drawn at a fixed size on screen: its points are `anchor` plus their offset from it times the view's screen scale (one unit of offset is one arrow length on screen). */
+  anchor?: Vec3;
 }
 
 export interface SceneArrow {
@@ -59,12 +63,18 @@ export interface SceneArrow {
   color: string;
   /** Moments are drawn as double-headed arrows (right-hand rule). */
   double?: boolean;
+  /** Drawn at a fixed size on screen: its points are `anchor` plus their offset from it times the view's screen scale (one unit of offset is one arrow length on screen). */
+  anchor?: Vec3;
 }
 
-/** Support symbols, drawn at a fixed screen size just below the joint; springs to its left. */
+/**
+ * Support symbols, drawn at a fixed screen size just below the joint; springs to its left; links: a zigzag on
+ * their middle, turned along the link (towards `toward`, its end j).
+ */
 export interface SceneGlyph {
   position: Vec3;
-  kind: "fixed" | "pinned" | "roller" | "partial" | "spring";
+  kind: "fixed" | "pinned" | "roller" | "partial" | "spring" | "link";
+  toward?: Vec3;
   color: string;
 }
 
@@ -97,6 +107,8 @@ export interface SceneData {
   points: ScenePoint[];
   lines: SceneLine[];
   labels: SceneLabel[];
+  /** Grid bubbles' diameter in model length (their names are drawn that size in plan and elevation). */
+  gridBubble?: number;
   arrows: SceneArrow[];
   glyphs: SceneGlyph[];
   meshes: SceneMesh[];

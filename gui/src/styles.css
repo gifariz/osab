@@ -158,6 +158,9 @@ select {
   top: 100%;
   left: 0;
   z-index: 50;
+  /* A long menu scrolls. */
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
   min-width: 250px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -507,8 +510,9 @@ button.side-layout:hover {
   background: rgba(123, 237, 159, 0.08);
 }
 
+/* Text size: set on the label layer by the view (Preferences: smallest and largest, growing with the zoom). */
 .lbl {
-  font-size: 11px;
+  font-size: var(--lbl-size, 11px);
   white-space: pre;
   pointer-events: none;
   line-height: 1.2;
@@ -539,9 +543,9 @@ button.side-layout:hover {
   color: var(--vp-grid);
   border: 1px solid var(--vp-grid-border);
   border-radius: 50%;
-  min-width: 20px;
-  height: 20px;
-  line-height: 18px;
+  min-width: 1.8em;
+  height: 1.8em;
+  line-height: 1.65em;
   text-align: center;
   padding: 0 3px;
   background: var(--viewport);
@@ -640,6 +644,13 @@ button.side-layout:hover {
   border-top: 1px solid var(--border);
   font-size: 12px;
   white-space: nowrap;
+  /* One fixed height whatever the text (units like m² would make the line taller by a pixel): the view above
+     must not change size as the mouse moves over objects, since a resized view is cleared and drawn again
+     (the flicker). */
+  box-sizing: border-box;
+  height: 25px;
+  line-height: 18px;
+  overflow: hidden;
 }
 
 .status-info {
@@ -775,6 +786,9 @@ body:not(.show-help) .side-panel p.hint:not(.note) {
 .dialog-body {
   padding: 10px 14px;
   overflow-y: auto;
+  /* Shrinks to the window's height and scrolls (a long list), the buttons below staying in sight. */
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .dialog-buttons {
@@ -1241,16 +1255,31 @@ table.data tr.spacer {
   pointer-events: none;
   z-index: 2;
 }
-.contour-legend .legend-row {
+.contour-legend .legend-bar {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  line-height: 15px;
+  gap: 5px;
+  padding: 2px 0;
+}
+.contour-legend .legend-swatches {
+  display: flex;
+  flex-direction: column;
 }
 .contour-legend .swatch {
   width: 18px;
-  height: 11px;
-  display: inline-block;
+  height: 14px;
+  display: block;
+}
+/* Each value at the edge between two colours. */
+.contour-legend .legend-edges {
+  position: relative;
+  min-width: 44px;
+}
+.contour-legend .legend-edges span {
+  position: absolute;
+  left: 0;
+  transform: translateY(-50%);
+  line-height: 12px;
+  white-space: nowrap;
 }
 
 /* Define > Load Combinations: rows of case / combination and scale factor. */
@@ -1437,4 +1466,449 @@ button.prop-more {
 .spectrum-plot text {
   fill: var(--muted);
   font-size: 11px;
+}
+
+/* The window's own error (ErrorGuard): its message instead of a blank window. */
+.crash {
+  max-width: 720px;
+  margin: 60px auto;
+  padding: 20px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.crash pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  background: var(--panel);
+  padding: 8px;
+}
+
+.crash-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* Delete Unused in a property window: the unused items as a checklist in place of the list. */
+.unused-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+  gap: 2px;
+}
+
+.unused-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+/* Copy on a notice that stays (an error of the app's own code). */
+.notice-copy {
+  margin-left: 12px;
+  font-size: 12px;
+}
+
+/* Tables reading results: a progress bar and Stop. */
+.table-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-icon {
+  flex: none;
+}
+
+.tool-shrink {
+  padding: 3px 4px;
+  opacity: 0.7;
+}
+
+/* The left panel hidden: a narrow strip with the button that shows it. */
+.side-panel-strip {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 2px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.panel-hide {
+  margin-left: auto;
+}
+
+/* A pane's buttons at the right of its header. */
+.side-pane-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.side-pane-tools .panel-hide {
+  margin-left: 0;
+}
+
+/* The tabs' place in a stacked panel: the tabs' strip beside the tab shown. */
+.side-pane.tab-area {
+  flex-direction: row;
+  border-top: 1px solid var(--border);
+}
+
+/* A folded pane of the stacked panel: its header only. */
+.side-pane.folded {
+  flex: 0 0 auto;
+}
+
+/* Tabbed left panel: a vertical strip of tabs on its left edge, the tab shown beside it. */
+.side-panel.tabbed {
+  display: flex;
+  overflow: hidden;
+}
+
+.side-tabs-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border-right: 1px solid var(--border);
+  flex: none;
+}
+
+.side-tabs.vertical {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  position: static;
+  border-bottom: none;
+}
+
+.side-tabs.vertical .tab {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  padding: 8px 3px;
+  margin: 0;
+}
+
+.side-tab-body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* A joint's displacements next to it while hovering the deformed shape. */
+.joint-values {
+  position: absolute;
+  padding: 4px 7px;
+  background: var(--vp-overlay-bg);
+  border: 1px solid var(--vp-overlay-border);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--vp-overlay-text);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 3;
+}
+
+/* A toolbar button with a list beside it (Plan, Elevation): the button and its narrow ▾. */
+.tool-with-list {
+  display: inline-flex;
+}
+
+.tool.tool-drop {
+  padding-left: 2px;
+  padding-right: 2px;
+  min-width: 0;
+  margin-left: -3px;
+}
+
+/* The list of stories or grid lines under the Plan or Elevation button. */
+.view-list {
+  min-width: 220px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.view-list-switch {
+  display: flex;
+  gap: 10px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.view-list .shortcut {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--muted);
+}
+
+/* Stories and Grid: stories and reference planes on the left, the grid on the right (its X and Y tables one
+   above the other). */
+.sg-layout {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  gap: 16px;
+  align-items: start;
+}
+
+.sg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sg-grid-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sg-tables {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sg-lines table td.center {
+  text-align: center;
+}
+
+.sg-lines select {
+  width: 72px;
+}
+
+.sg-scroll {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.sg-preview {
+  color: var(--muted);
+  flex: none;
+}
+
+/* Grid bubbles sized in model length: a circle of the grid's bubble size at the current zoom, the name inside. */
+.grid-sized .lbl-grid:not(.lbl-level) {
+  width: var(--grid-px);
+  height: var(--grid-px);
+  min-width: 0;
+  padding: 0;
+  box-sizing: border-box;
+  line-height: calc(var(--grid-px) - 2px);
+  font-size: calc(var(--grid-px) * 0.42);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Story and reference plane names in elevations: a tag, not a circle. */
+.lbl-grid.lbl-level {
+  border-radius: 3px;
+}
+
+.sg-systems .row {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* File > New Model: the grid and story fields side by side, the templates as tiles. */
+.nm-dims {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.nm-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nm-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 104px;
+  padding: 8px 4px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.nm-tile.active {
+  outline: 2px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.nm-icon {
+  color: var(--muted);
+}
+
+.nm-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+
+.nm-builtin {
+  border: none;
+  padding: 0 0 0 22px;
+  margin: 4px 0;
+}
+
+/* A window that is not modal: fixed where it was moved to, resized by its corner, the view usable around it. */
+.dialog.floating {
+  position: fixed;
+  resize: both;
+  overflow: hidden;
+  min-height: 120px;
+}
+
+.dialog.floating .dialog-title {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.dialog.floating .dialog-body {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A side panel pane in a window of its own. */
+.floating-pane {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  resize: both;
+  overflow: hidden;
+  min-width: 200px;
+  min-height: 120px;
+}
+
+.floating-pane-head {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+/* Several views: side by side (each with its name on top, the active one outlined), or under tabs. */
+.views {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.views.side {
+  gap: 2px;
+  background: var(--border);
+}
+
+.views.tabs {
+  flex-direction: column;
+}
+
+.view-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 2px solid transparent;
+}
+
+.view-cell.active {
+  border-color: var(--accent);
+}
+
+.view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 6px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.view-tabs {
+  display: flex;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.view-tabs .tab {
+  display: inline-flex;
+  align-items: center;
+}
+
+.views .viewport {
+  min-height: 0;
+}
+
+.view-tabs .tab button[role="tab"] {
+  border: none;
+  background: none;
+}
+
+/* Edit > Divide Areas: options under a choice indented. */
+.divide-options .indent {
+  margin-left: 22px;
+}
+
+/* Edit > Merge Floor Areas: the plan and the lists. */
+.merge-plan {
+  width: 100%;
+  max-width: 560px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.merge-area {
+  fill: none;
+  stroke: var(--text, #222);
+  stroke-width: 1;
+}
+.merge-area.filled {
+  fill: color-mix(in srgb, var(--muted, #888) 25%, transparent);
+}
+.merge-area-name {
+  fill: var(--accent, #0a7bd8);
+  font-size: 11px;
+  text-anchor: middle;
+}
+.merge-joint {
+  fill: var(--text, #222);
+}
+.merge-joint-name {
+  fill: var(--muted, #666);
+  font-size: 9px;
+}
+.merge-options {
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.merge-lists {
+  align-items: flex-start;
+  gap: 12px;
+}
+.merge-lists table {
+  flex: 1;
 }

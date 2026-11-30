@@ -5,6 +5,7 @@
 
 pub mod edge;
 pub mod frame;
+pub mod profile;
 pub mod shell;
 pub mod shell_thick;
 pub mod shell_tri;
@@ -14,7 +15,7 @@ pub mod wall_joint;
 use crate::model::FrameKind;
 
 /// Everything an element formulation needs: material, section and length.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Props {
     pub kind: FrameKind,
     pub e: f64,
@@ -42,6 +43,20 @@ pub struct Props {
     /// Axial force of the P-Delta load (tension positive), 0 without P-Delta: its geometric stiffness
     /// is part of the member's stiffness (see `frame::local_stiffness`, `truss::local_stiffness`).
     pub pd: f64,
+    /// A nonprismatic member's rigidities along it ([`profile::Profile`], element coordinates from end i),
+    /// and where this part of the member starts along them (`x0`: its flexible part or a piece of it
+    /// starts past 0). The scalar properties above then hold the rigidities at the middle of the element
+    /// (E and G as given, the rest divided by them): its P-Delta geometric stiffness takes them (measured,
+    /// docs/SOURCES.md); a zero `a`, `j`, `as2` or `as3` still switches that part off.
+    pub profile: Option<std::sync::Arc<profile::Profile>>,
+    pub x0: f64,
+}
+
+impl Props {
+    /// Which parts the member has: axial, torsion, shear in the 1-2 and the 1-3 plane.
+    pub fn parts(&self) -> [bool; 4] {
+        [self.a > 0.0, self.j > 0.0, self.as2 > 0.0, self.as3 > 0.0]
+    }
 }
 
 /// A member load already resolved into one local direction (0 = local 1, 1 = local 2, 2 = local 3).
@@ -225,31 +240,50 @@ pub fn local_displacements(
     let flex = |gas: f64| if gas > 0.0 { 1.0 / gas } else { 0.0 };
     let (s2, s3) = (flex(p.g * p.as2), flex(p.g * p.as3));
 
+    // The strains at s (from end i) for the deflection at x, with the rigidities `r` there.
+    let strains = |s: f64, x: f64, r: Option<&profile::Rigidity>| -> [f64; 3] {
+        let mut q = internal_forces(end, loads, s, Side::Right);
+        let [m2, m3] = frame::pdelta_moments(p, ul, hinges, s);
+        q[4] += m2;
+        q[5] += m3;
+        let bends = if s < p.ri || s > l - p.rj { 0.0 } else { 1.0 };
+        let (ea, ei33, ei22, s2, s3) = match r {
+            Some(r) => (
+                r.ea,
+                r.ei33,
+                r.ei22,
+                if p.as2 > 0.0 { flex(r.gas2) } else { 0.0 },
+                if p.as3 > 0.0 { flex(r.gas3) } else { 0.0 },
+            ),
+            None => (ea, ei33, ei22, s2, s3),
+        };
+        [
+            q[0] / ea,
+            bends * ((x - s) * q[5] / ei33 + q[1] * s2),
+            bends * ((x - s) * q[4] / ei22 + q[2] * s3),
+        ]
+    };
     let integrate = |x: f64| -> [f64; 3] {
-        let mut pts = vec![0.0];
-        pts.extend(breaks.iter().copied().filter(|&b| b < x));
-        pts.push(x);
         let mut sum = [0.0; 3];
-        for w in pts.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            if b <= a {
-                continue;
-            }
-            let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
-            for (g, wt) in GAUSS3 {
-                let s = mid + half * g;
-                let mut q = internal_forces(end, loads, s, Side::Right);
-                let [m2, m3] = frame::pdelta_moments(p, ul, hinges, s);
-                q[4] += m2;
-                q[5] += m3;
-                let bends = if s < p.ri || s > l - p.rj { 0.0 } else { 1.0 };
-                let f = [
-                    q[0] / ea,
-                    bends * ((x - s) * q[5] / ei33 + q[1] * s2),
-                    bends * ((x - s) * q[4] / ei22 + q[2] * s3),
-                ];
-                for d in 0..3 {
-                    sum[d] += wt * half * f[d];
+        if let Some(pr) = &p.profile {
+            // A nonprismatic member: its rigidities along it, on its own graded sub-intervals.
+            let at: Vec<f64> = breaks.iter().map(|b| p.x0 + b).collect();
+            sum = pr.integrate(p.x0, p.x0 + x, &at, |xa, r| strains(xa - p.x0, x, Some(r)));
+        } else {
+            let mut pts = vec![0.0];
+            pts.extend(breaks.iter().copied().filter(|&b| b < x));
+            pts.push(x);
+            for w in pts.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if b <= a {
+                    continue;
+                }
+                let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
+                for (g, wt) in GAUSS3 {
+                    let f = strains(mid + half * g, x, None);
+                    for d in 0..3 {
+                        sum[d] += wt * half * f[d];
+                    }
                 }
             }
         }

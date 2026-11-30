@@ -3,6 +3,7 @@
 // (modifiers, releases, offsets, springs, loads…) show a summary that expands, and their "…" opens the
 // window that edits them (it applies to the selection: this object).
 
+import { assignLoadSet } from "../model/loadSets";
 import { useState, type ReactNode } from "react";
 
 import { t, type Key } from "../i18n";
@@ -11,7 +12,7 @@ import { areaPoints, assignArea } from "../model/areaOps";
 import { objectTypes, typeName } from "../model/objectTypes";
 import { PROPERTY_TYPE_KEYS } from "../model/deck";
 import { endOffsets } from "../model/offsets";
-import { assignFrame, linkLength, memberLength, moveNode, restraintsOf, setDiaphragm, setInMesh, setRestraints, setSpecial, springsOf } from "../model/ops";
+import { assignFrame, linkLength, memberLength, moveNode, restraintsOf, setAreaCracking, setDiaphragm, setInMesh, setLinkProperty, setRestraints, setSpecial, springsOf } from "../model/ops";
 import { assignAreaSpring, assignLineSpring } from "../model/springs";
 import { objectStories } from "../model/stories";
 import { AREA_MODIFIERS, DOFS, FRAME_MODIFIERS, type Id, type Model } from "../model/types";
@@ -88,12 +89,14 @@ export function loadsOn(model: Model, patternId: string | null, kind: "node" | "
   if (kind === "node") {
     return c.node_loads
       .filter((l) => l.node === id)
-      .map((l) =>
-        (["fx", "fy", "fz", "mx", "my", "mz"] as const)
+      .map((l) => {
+        const text = (["fx", "fy", "fz", "mx", "my", "mz"] as const)
           .filter((f) => l[f])
           .map((f) => `${f.toUpperCase()} ${U.fmt(l[f]!, f.startsWith("f") ? "force" : "moment")}`)
-          .join(", "),
-      );
+          .join(", ");
+        // A load of one step of a multi-step pattern says which.
+        return l.step ? t("side.loadStep", { load: text, step: l.step }) : text;
+      });
   }
   return c.frame_loads
     .filter((l) => l.frame === id)
@@ -205,7 +208,10 @@ function wallLabelProps(model: Model, o: { pier?: Id; spandrel?: Id }, objects: 
 }
 
 /** The groups for one selected joint, frame, link or area. */
-export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
+/**
+ * The properties of object `id`; edits apply to `ids` (the whole selection of this kind when several are shown).
+ */
+export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [id]): PropGroup[] {
   const U = modelUnits(model);
   const q = (v: number, quantity: Quantity) => `${U.fmt(v, quantity)} ${U.label(quantity)}`;
   const dist = (v: number) => q(v, "distance");
@@ -223,6 +229,17 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
     read: (s) => (s.trim() && Number.isFinite(Number(s)) ? Number(s) : null),
     apply,
   });
+  // A joint: From floors (nothing written), Disconnect, then the diaphragms.
+  const jointDiaphragmEdit = (current: string | undefined, nodes: Id[]): Edit => {
+    const names = (model.diaphragms ?? []).map((d) => d.id);
+    const list = current && current !== "disconnect" && !names.includes(current) ? [current, ...names] : names;
+    return {
+      kind: "select",
+      value: current ?? "",
+      options: [{ value: "", label: t("dia.fromFloors") }, { value: "disconnect", label: t("dia.disconnect") }, ...list.map((v) => ({ value: v, label: v }))],
+      apply: (v) => edit((m) => setDiaphragm(m, nodes, [], v || null)),
+    };
+  };
   const diaphragmEdit = (current: string | undefined, nodes: Id[], areas: Id[]) =>
     namesEdit(
       current,
@@ -283,7 +300,7 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
               options: [...named.map(({ value, label }) => ({ value, label })), ...(current ? [] : [{ value: "custom", label: restraintText(r) }])],
               apply: (v) => {
                 const flags = named.find((x) => x.value === v)?.flags;
-                if (flags) edit((m) => setRestraints(m, [id], flags));
+                if (flags) edit((m) => setRestraints(m, ids, flags));
               },
             },
             more: run("restraints"),
@@ -297,19 +314,19 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
           ),
           {
             label: t("col.diaphragm"),
-            value: n.diaphragm ?? t("prop.none"),
-            edit: diaphragmEdit(n.diaphragm, [id], []),
+            value: n.diaphragm === "disconnect" ? t("dia.disconnect") : (n.diaphragm ?? t("dia.fromFloors")),
+            edit: jointDiaphragmEdit(n.diaphragm, ids),
           },
           {
             label: t("prop.inMesh"),
             title: t("prop.inMeshLong"),
             value: yesNo(!!n.in_mesh),
-            edit: yesNoEdit(!!n.in_mesh, (v) => edit((m) => setInMesh(m, [id], [], v))),
+            edit: yesNoEdit(!!n.in_mesh, (v) => edit((m) => setInMesh(m, ids, [], v))),
           },
           {
             label: t("prop.special"),
             value: yesNo(!!n.special),
-            edit: yesNoEdit(!!n.special, (v) => edit((m) => setSpecial(m, [id], v))),
+            edit: yesNoEdit(!!n.special, (v) => edit((m) => setSpecial(m, ids, v))),
           },
         ],
       },
@@ -324,8 +341,33 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
         key: "geometry",
         label: t("prop.geometry"),
         rows: [
-          { label: t("side.rigidLink"), value: l.id },
+          { label: t(l.type === "rigid" ? "side.rigidLink" : "side.linearLink"), value: l.id },
           ...placeProps(model, kind, id, l.label),
+          {
+            label: t("lk.type"),
+            value: l.type === "rigid" ? t("lk.rigid") : (l.property ?? ""),
+            edit: {
+              kind: "select",
+              value: l.type === "rigid" ? "" : (l.property ?? ""),
+              options: [{ value: "", label: t("lk.rigid") }, ...(model.link_properties ?? []).map((p) => ({ value: p.id, label: p.id }))],
+              apply: (v) => edit((m) => setLinkProperty(m, ids, v || null)),
+            },
+          },
+          ...(l.type === "linear"
+            ? [
+                {
+                  label: t("lk.angle"),
+                  value: `${l.angle ?? 0}°`,
+                  edit: {
+                    kind: "number" as const,
+                    text: String(l.angle ?? 0),
+                    unit: "°",
+                    read: (s: string) => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s)),
+                    apply: (v: number) => edit((m) => setLinkProperty(m, ids, l.property!, v)),
+                  },
+                },
+              ]
+            : []),
           {
             label: t("prop.ends"),
             title: t("side.ends"),
@@ -368,7 +410,7 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
           edit((m) =>
             assignFrame(
               m,
-              [id],
+              ids,
               v
                 ? {
                     section: v,
@@ -384,7 +426,7 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
       label: t("prop.inMesh"),
       title: t("prop.inMeshLong"),
       value: yesNo(e.in_mesh !== false),
-      edit: yesNoEdit(e.in_mesh !== false, (v) => edit((m) => setInMesh(m, [], [id], v))),
+      edit: yesNoEdit(e.in_mesh !== false, (v) => edit((m) => setInMesh(m, [], ids, v))),
     };
     if (!e.section)
       return [
@@ -414,7 +456,7 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
                 value: x.id,
                 label: x.id,
               })),
-              apply: (v) => edit((m) => assignFrame(m, [id], { material: v })),
+              apply: (v) => edit((m) => assignFrame(m, ids, { material: v })),
             },
           },
           {
@@ -427,14 +469,14 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
                 { value: "frame", label: t("side.typeFrame") },
                 { value: "truss", label: t("side.typeTruss") },
               ],
-              apply: (v) => edit((m) => assignFrame(m, [id], { type: v as "frame" | "truss" })),
+              apply: (v) => edit((m) => assignFrame(m, ids, { type: v as "frame" | "truss" })),
             },
           },
           {
             label: t("prop.angle"),
             title: t("prop.angleLong"),
             value: `${fmt(e.angle ?? 0)}°`,
-            edit: degrees(e.angle ?? 0, (v) => edit((m) => assignFrame(m, [id], { angle: v }))),
+            edit: degrees(e.angle ?? 0, (v) => edit((m) => assignFrame(m, ids, { angle: v }))),
           },
           modifiersProp(FRAME_MODIFIERS, e.modifiers, run("frameModifiers")),
           {
@@ -456,6 +498,15 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
               { label: t("prop.rigidZone"), value: String(e.rigid_zone ?? 0) },
             ],
             more: run("frameOffsets"),
+          },
+          {
+            label: t("prop.outputStations"),
+            value: !e.output_stations
+              ? t("prop.default")
+              : "max_spacing" in e.output_stations
+                ? t("prop.outputSpacing", { v: dist(e.output_stations.max_spacing) })
+                : t("prop.outputNumber", { n: e.output_stations.min_number }),
+            more: run("frameOutputStations"),
           },
           {
             label: t("prop.insertion"),
@@ -497,10 +548,10 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
             edit: namesEdit(
               e.line_spring,
               (model.line_spring_props ?? []).map((p) => p.id),
-              (v) => edit((m) => assignLineSpring(m, [id], v)),
+              (v) => edit((m) => assignLineSpring(m, ids, v)),
             ),
           },
-          ...wallLabelProps(model, e, { frames: [id] }),
+          ...wallLabelProps(model, e, { frames: ids }),
           inMesh,
         ],
       },
@@ -544,7 +595,7 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
           edit: namesEdit(
             a.section || undefined,
             model.area_sections.map((s) => s.id),
-            (v) => edit((m) => assignArea(m, [id], { section: v ?? "" })),
+            (v) => edit((m) => assignArea(m, ids, { section: v ?? "" })),
             t("obj.noSection"),
           ),
         }),
@@ -561,13 +612,13 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
           label: t("prop.angle"),
           title: t("prop.angleLong"),
           value: `${fmt(a.angle ?? 0)}°`,
-          edit: degrees(a.angle ?? 0, (v) => edit((m) => assignArea(m, [id], { angle: v }))),
+          edit: degrees(a.angle ?? 0, (v) => edit((m) => assignArea(m, ids, { angle: v }))),
         },
         ...(a.section ? [modifiersProp(AREA_MODIFIERS, a.modifiers, run("areaModifiers"))] : []),
         {
           label: t("col.diaphragm"),
           value: a.diaphragm ?? t("prop.none"),
-          edit: diaphragmEdit(a.diaphragm, [], [id]),
+          edit: diaphragmEdit(a.diaphragm, [], ids),
         },
         ...(a.section
           ? [
@@ -589,10 +640,30 @@ export function objectProps(model: Model, kind: Kind, id: string): PropGroup[] {
                 edit: namesEdit(
                   a.area_spring,
                   (model.area_spring_props ?? []).map((p) => p.id),
-                  (v) => edit((m) => assignAreaSpring(m, [id], v)),
+                  (v) => edit((m) => assignAreaSpring(m, ids, v)),
                 ),
               },
-              ...wallLabelProps(model, a, { areas: [id] }),
+              // Floors only: whether cracked load cases consider it (Assign > Shell > Floor Cracking).
+              ...(["wall", "deck"].includes(model.area_sections.find((s) => s.id === a.section)?.property_type ?? "slab")
+                ? []
+                : [
+                    {
+                      label: t("prop.cracking"),
+                      title: t("prop.crackingLong"),
+                      value: yesNo(a.cracking !== false),
+                      edit: yesNoEdit(a.cracking !== false, (v) => edit((m) => setAreaCracking(m, ids, v))),
+                    },
+                  ]),
+              {
+                label: t("prop.loadSet"),
+                value: a.load_set ?? t("prop.none"),
+                edit: namesEdit(
+                  a.load_set,
+                  (model.shell_load_sets ?? []).map((s) => s.id),
+                  (v) => edit((m) => assignLoadSet(m, ids, v)),
+                ),
+              },
+              ...wallLabelProps(model, a, { areas: ids }),
               {
                 label: t("col.mesh"),
                 value: mesh,
@@ -620,7 +691,7 @@ function EditControl({ e, label }: { e: Edit; label: string }) {
         aria-label={label}
         value={e.value}
         onChange={(ev) => {
-          e.apply(ev.target.value);
+          if (ev.target.value !== VARIES) e.apply(ev.target.value);
           // Done: the keys (Ctrl+Z, Delete…) go to the app again.
           ev.target.blur();
         }}
@@ -760,6 +831,53 @@ function Group({ g }: { g: PropGroup }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The largest selection whose properties are shown together. */
+export const MAX_SHOWN_TOGETHER = 200;
+
+/** Rows of several objects merged: a value shared by all, else Varies; an edit applies to them all. */
+function mergeRows(rows: Prop[][]): Prop[] {
+  const first = rows[0];
+  return first.flatMap((p, i) => {
+    const same = rows.map((r) => r.find((x) => x.label === p.label) ?? r[i]);
+    if (same.some((x) => !x)) return [];
+    const shared = same.every((x) => x.value === p.value);
+    const merged: Prop = { ...p, value: shared ? p.value : t("prop.varies") };
+    if (p.rows) merged.rows = mergeRows(same.map((x) => x.rows ?? []));
+    if (p.edit && !shared) {
+      merged.edit =
+        p.edit.kind === "select"
+          ? { ...p.edit, value: VARIES, options: [{ value: VARIES, label: t("prop.varies") }, ...p.edit.options] }
+          : { ...p.edit, text: "" };
+    }
+    return [merged];
+  });
+}
+
+/** The value a drop-down shows when the selected objects differ. */
+const VARIES = "\u0000varies";
+
+/** The properties of several objects of one kind, merged (geometry that differs reads Varies). */
+export function multiProps(model: Model, kind: Kind, ids: Id[]): PropGroup[] {
+  const all = ids.map((id) => objectProps(model, kind, id, ids));
+  return all[0]
+    .map((g) => {
+      const groups = all.map((gs) => gs.find((x) => x.key === g.key));
+      if (groups.some((x) => !x)) return null;
+      return { ...g, rows: mergeRows(groups.map((x) => x!.rows)) };
+    })
+    .filter((g): g is PropGroup => !!g);
+}
+
+export function MultiObjectProperties({ model, kind, ids }: { model: Model; kind: Kind; ids: Id[] }) {
+  return (
+    <div className="props" aria-label={t("prop.title")}>
+      {multiProps(model, kind, ids).map((g) => (
+        <Group key={g.key} g={g} />
+      ))}
     </div>
   );
 }

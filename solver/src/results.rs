@@ -51,6 +51,19 @@ pub struct Results {
     pub pier_sections: Vec<crate::piers::PierSection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spandrel_sections: Vec<crate::piers::SpandrelSection>,
+    /// Floors with designed bars in cracked cases: each floor element's required bars per unit width.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slab_design: Vec<crate::slab_design::DesignedSteel>,
+    /// Beams with designed bars in cracked cases: each beam element's required top and bottom bars.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beam_design: Vec<crate::slab_design::DesignedBeam>,
+    /// With P-Delta from loads: what results worked out later need from the run (not written out).
+    #[serde(skip)]
+    pub run_state: Option<crate::later::RunState>,
+    /// Per spectrum case with an eccentricity: the displacements under its torques (not written out; kept
+    /// for results worked out later).
+    #[serde(skip)]
+    pub torques: Vec<(Id, Vec<f64>)>,
 }
 
 /// One row of the centres of mass and rigidity (docs/phases/DIAPHRAGM_CENTERS_PLAN.md): the lateral masses
@@ -119,6 +132,9 @@ pub struct Mode {
     pub mass_ratio: [f64; 6],
     pub sum_mass_ratio: [f64; 6],
     pub shape: Vec<NodeValues<Disp>>,
+    /// Each diaphragm's motion at its centre of mass in the mode's shape, per story.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diaphragm_cm: Vec<crate::diaphragm::DiaphragmMotion>,
     /// A static mode of a Ritz case (a load on massless coordinates): no mass, no period (reported 0),
     /// the shape at unit stiffness (φᵀ K φ = 1); spectrum cases leave it out.
     #[serde(skip_serializing_if = "is_false_ref")]
@@ -156,12 +172,23 @@ pub struct MeshElement {
     pub nodes: Vec<Id>,
 }
 
-/// Which bound of a combination with a maximum and a minimum (step type Max / Min).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// Which bound of a combination with a maximum and a minimum (step type Max / Min, written "max" and
+/// "min"), or which step of a multi-step case or combination (1-based, written as the number).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Max,
     Min,
+    Number(usize),
+}
+
+impl Serialize for Step {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Step::Max => s.serialize_str("max"),
+            Step::Min => s.serialize_str("min"),
+            Step::Number(n) => s.serialize_u64(*n as u64),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,12 +229,33 @@ pub struct CaseResults {
     pub story_drifts: Vec<crate::story::StoryDrift>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub story_forces: Vec<crate::story::StoryForce>,
+    /// Each diaphragm's motion at its centre of mass, per story (part of the stories kind).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diaphragm_cm: Vec<crate::diaphragm::DiaphragmMotion>,
+    /// A spectrum case: each diaphragm's largest joint accelerations, per story (stories kind).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diaphragm_accelerations: Vec<crate::diaphragm::DiaphragmAcceleration>,
+    /// The automatic lateral loads the case applied (code seismic and wind patterns), per pattern, story
+    /// and diaphragm (see [`LateralLoad`]); none for combinations.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lateral_loads: Vec<LateralLoad>,
+    /// The KDS 41 12 00 wind patterns' response per story (`response` patterns; see [`WindResponse`]); none for
+    /// combinations.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wind_response: Vec<WindResponse>,
     /// Pier forces at each pier's top and bottom, spandrel forces at each spandrel's left and right end
     /// (P V2 V3 T M2 M3, see [`crate::piers`]; a spectrum case's as sizes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pier_forces: Vec<crate::piers::PierForce>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spandrel_forces: Vec<crate::piers::SpandrelForce>,
+    /// A cracked case: the bending factors its last analysis used, per floor element (see
+    /// [`crate::cracked`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cracked: Vec<crate::cracked::CrackedFactors>,
+    /// A cracked case with cracking beams: the factor on I33 its last analysis used, per beam element.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cracked_beams: Vec<crate::cracked::CrackedBeam>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -215,6 +263,42 @@ pub struct NodeValues<T> {
     pub node: Id,
     #[serde(flatten)]
     pub values: T,
+}
+
+/// One automatic lateral load as a case applied it: the forces of `pattern` at `story` on `diaphragm` (missing:
+/// the joints in no diaphragm at that story) summed, Fx and Fy acting at (`x`, `y`) and the moment Mz besides
+/// (a wind case's torsion, a seismic load's eccentricity). Scaled as in the case.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LateralLoad {
+    pub pattern: Id,
+    pub story: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diaphragm: Option<Id>,
+    pub fx: f64,
+    pub fy: f64,
+    pub mz: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A KDS 41 12 00 wind pattern's response at a story (5.14, serviceability; see `wind::response`): the peak
+/// displacements (model length) and accelerations (length/s²) along the wind and across it, the torsional rotation
+/// (rad) and angular acceleration (rad/s²); the across-wind and torsional ones only for a high-rise building with
+/// those loads. Not scaled by the case.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WindResponse {
+    pub pattern: Id,
+    pub story: Id,
+    pub along_disp: f64,
+    pub along_accel: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub across_disp: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub across_accel: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_accel: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -314,7 +398,7 @@ pub struct ElementResults {
 /// them), its end displacements and its hinges, in the axes it is analysed in; and the turn from those
 /// axes to the axes its results are given in (a section with a product of inertia is analysed in its
 /// principal axes).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PDeltaShape {
     pub props: crate::elements::Props,
     pub ul: [f64; 12],
@@ -532,17 +616,24 @@ pub fn station_layout(a: f64, b: f64, mut points: Vec<f64>, n: usize) -> Vec<(f6
     at
 }
 
-/// Global checks for one load case (forces and moments about the global origin).
+/// Global checks for one load case.
 #[derive(Debug, Clone, Serialize)]
 pub struct Equilibrium {
-    /// Resultant of all applied loads [Fx, Fy, Fz, Mx, My, Mz].
+    /// Resultant of all applied loads [Fx, Fy, Fz, Mx, My, Mz], moments about the origin.
     pub applied: [f64; 6],
-    /// Resultant of all support reactions (every restrained DOF, including automatic ones).
+    /// Resultant of all support reactions (every restrained DOF, including automatic ones), moments about
+    /// the origin.
     pub reactions: [f64; 6],
-    /// Largest |applied + reactions|, relative to the largest applied force or moment.
+    /// Largest component of applied + reactions, with the moments taken about the middle of the joints
+    /// that can carry a load or a reaction: a force relative to the sum of the sizes of the forces summed
+    /// (loads and reactions), a moment relative to the sum of the sizes of the moments summed (each moment,
+    /// and each force times its distance from that middle), each scale with the other over the largest
+    /// such distance added (`balance.rs`). So it is the unbalance over the size of what the case carries, a fixed small
+    /// multiple of the machine precision when balanced, wherever the model lies and also for a torque or
+    /// a couple alone.
     pub relative_error: f64,
-    /// Largest out-of-balance force at a free DOF (K u - F), relative to the same scale.
-    /// Measures how accurately the equations were solved.
+    /// Largest out-of-balance force at a free DOF (K u - F) relative to the force scale above, or moment
+    /// relative to the moment scale. Measures how accurately the equations were solved.
     pub residual: f64,
 }
 

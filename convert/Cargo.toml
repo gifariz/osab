@@ -1,0 +1,14 @@
+[package]
+name = "osab-convert"
+description = "OSAB converter: ETABS and SAFE text models to and from the OSAB model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osab-solver = { path = "../solver" }
+# The AISC section list (catalogue sections) and, later, the self-checks.
+osab-mesh = { path = "../mesh" }
+serde.workspace = true
+serde_json.workspace = true
+

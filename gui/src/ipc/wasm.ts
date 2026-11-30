@@ -4,7 +4,8 @@
 
 import type { SolverError } from "../model/types";
 
-export type SolverCommand = "analyze" | "mesh" | "orient" | "spectrum" | "section" | "section_list";
+/** The solver's commands, and the converter's: "import" takes a text model's bytes, "export" a model with its format. */
+export type SolverCommand = "analyze" | "mesh" | "orient" | "spectrum" | "section" | "section_list" | "stiff_zones" | "estimate" | "import" | "export";
 
 export interface Reply<T = unknown> {
   ok?: T;
@@ -31,14 +32,14 @@ export class WasmSolver {
   }
 
   /**
-   * Runs `command` on `model` (an object or JSON text). `maxJoints` stops `analyze` on bigger analysis
+   * Runs `command` on `model` (an object, JSON text, or bytes passed as they are: a text model to import). `maxJoints` stops `analyze` on bigger analysis
    * models (0: no limit). A stopped module answers with an error of kind "crash"; its message is the
    * solver's when it left one, else empty (out of memory).
    */
   call<T>(command: SolverCommand, model: unknown, maxJoints = 0): Reply<T> {
     if (this.stopped) throw new Error("the solver module has stopped; load a new one");
     const cmd = this.write(command);
-    const input = this.write(typeof model === "string" ? model : JSON.stringify(model));
+    const input = this.write(model instanceof Uint8Array ? model : typeof model === "string" ? model : JSON.stringify(model));
     try {
       this.ex.call(cmd.ptr, cmd.len, input.ptr, input.len, maxJoints);
     } catch {
@@ -48,8 +49,8 @@ export class WasmSolver {
     return this.read<T>()!;
   }
 
-  private write(text: string) {
-    const bytes = new TextEncoder().encode(text);
+  private write(text: string | Uint8Array) {
+    const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
     const ptr = this.ex.alloc(bytes.length);
     new Uint8Array(this.ex.memory.buffer, ptr, bytes.length).set(bytes);
     return { ptr, len: bytes.length };

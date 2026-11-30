@@ -30,7 +30,7 @@ describe("end releases", () => {
     expect(normalizeModel(JSON.parse(JSON.stringify(m))).frames[0].releases).toEqual({ j: ["T", "M3"] });
   });
 
-  it("refuse unstable sets, like the solver", () => {
+  it("refuse sets that leave the member a mechanism when assigned (a file's are kept: ipc/wasm.test.ts)", () => {
     expect(releaseProblem({ i: ["T"], j: ["T"] })).toMatch(/T released at both ends/);
     expect(releaseProblem({ i: ["M3"], j: ["M3", "V2"] })).toMatch(/M3 released at both ends together with V2/);
     expect(releaseProblem({ i: ["M2", "M3"], j: ["M2", "M3"] })).toBeNull();

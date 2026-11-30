@@ -1,0 +1,2218 @@
+{
+  "title": "B77 links fixed in some directions only (expansion joints)",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "C",
+      "E": 25000000.0,
+      "nu": 0.2,
+      "weight": 0.0
+    }
+  ],
+  "sections": [
+    {
+      "id": "COL",
+      "A": 0.09,
+      "I22": 0.000675,
+      "I33": 0.000675,
+      "J": 0.00114,
+      "As2": 0.075,
+      "As3": 0.075
+    }
+  ],
+  "nodes": [
+    {
+      "id": "RIGA0",
+      "x": 0.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "RIGA1",
+      "x": 0.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "RIGA",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "RIGB0",
+      "x": 0.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "RIGB1",
+      "x": 0.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "RIGB",
+      "x": 0.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2A0",
+      "x": 20.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2A1",
+      "x": 20.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2A",
+      "x": 20.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2B0",
+      "x": 20.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2B1",
+      "x": 20.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2B",
+      "x": 20.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2DA0",
+      "x": 40.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2DA1",
+      "x": 40.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2DA",
+      "x": 40.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2DB0",
+      "x": 40.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2DB1",
+      "x": 40.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2DB",
+      "x": 40.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2LA0",
+      "x": 60.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2LA1",
+      "x": 60.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2LA",
+      "x": 60.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2LB0",
+      "x": 62.0,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U2LB1",
+      "x": 62.0,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U2LB",
+      "x": 62.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U1A0",
+      "x": 80.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U1A1",
+      "x": 80.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U1A",
+      "x": 80.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U1B0",
+      "x": 80.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U1B1",
+      "x": 80.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U1B",
+      "x": 80.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U3A0",
+      "x": 100.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U3A1",
+      "x": 100.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U3A",
+      "x": 100.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U3B0",
+      "x": 100.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U3B1",
+      "x": 100.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U3B",
+      "x": 100.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U23A0",
+      "x": 120.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U23A1",
+      "x": 120.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U23A",
+      "x": 120.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "U23B0",
+      "x": 120.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "U23B1",
+      "x": 120.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "U23B",
+      "x": 120.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "R1A0",
+      "x": 140.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "R1A1",
+      "x": 140.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "R1A",
+      "x": 140.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "R1B0",
+      "x": 140.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "R1B1",
+      "x": 140.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "R1B",
+      "x": 140.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "R3A0",
+      "x": 160.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "R3A1",
+      "x": 160.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "R3A",
+      "x": 160.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "R3B0",
+      "x": 160.5,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "R3B1",
+      "x": 160.5,
+      "y": -2.0,
+      "z": 3.0
+    },
+    {
+      "id": "R3B",
+      "x": 160.5,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "SKWA0",
+      "x": 240.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "SKWA1",
+      "x": 240.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "SKWA",
+      "x": 240.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "SKWB0",
+      "x": 240.4330127018922,
+      "y": -1.75,
+      "z": 0.0
+    },
+    {
+      "id": "SKWB1",
+      "x": 240.4330127018922,
+      "y": -1.75,
+      "z": 3.0
+    },
+    {
+      "id": "SKWB",
+      "x": 240.4330127018922,
+      "y": 0.24999999999999997,
+      "z": 3.0
+    },
+    {
+      "id": "VERA0",
+      "x": 260.0,
+      "y": 2.0,
+      "z": 0.0
+    },
+    {
+      "id": "VERA1",
+      "x": 260.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    {
+      "id": "VERA",
+      "x": 260.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VERB0",
+      "x": 260.0,
+      "y": -2.0,
+      "z": 0.0
+    },
+    {
+      "id": "VERB1",
+      "x": 260.0,
+      "y": -2.0,
+      "z": 3.5
+    },
+    {
+      "id": "VERB",
+      "x": 260.0,
+      "y": 0.0,
+      "z": 3.5
+    },
+    {
+      "id": "RU2DA0",
+      "x": 0.0,
+      "y": 22.0,
+      "z": 0.0
+    },
+    {
+      "id": "RU2DA1",
+      "x": 0.0,
+      "y": 22.0,
+      "z": 3.0
+    },
+    {
+      "id": "RU2DA",
+      "x": 0.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "RU2DB0",
+      "x": 0.5,
+      "y": 18.0,
+      "z": 0.0
+    },
+    {
+      "id": "RU2DB1",
+      "x": 0.5,
+      "y": 18.0,
+      "z": 3.0
+    },
+    {
+      "id": "RU2DB",
+      "x": 0.5,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "RSKWA0",
+      "x": 40.0,
+      "y": 22.0,
+      "z": 0.0
+    },
+    {
+      "id": "RSKWA1",
+      "x": 40.0,
+      "y": 22.0,
+      "z": 3.0
+    },
+    {
+      "id": "RSKWA",
+      "x": 40.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "RSKWB0",
+      "x": 40.43301270189222,
+      "y": 18.25,
+      "z": 0.0
+    },
+    {
+      "id": "RSKWB1",
+      "x": 40.43301270189222,
+      "y": 18.25,
+      "z": 3.0
+    },
+    {
+      "id": "RSKWB",
+      "x": 40.43301270189222,
+      "y": 20.25,
+      "z": 3.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "RIGA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "RIGB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2DA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2DB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2LA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U2LB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U1A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U1B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U3A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U3B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U23A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "U23B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "R1A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "R1B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "R3A0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "R3B0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "SKWA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "SKWB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "VERA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "VERB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "RU2DA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "RU2DB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "RSKWA0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    },
+    {
+      "node": "RSKWB0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "id": "RIGAC",
+      "type": "frame",
+      "nodes": [
+        "RIGA0",
+        "RIGA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RIGAB",
+      "type": "frame",
+      "nodes": [
+        "RIGA1",
+        "RIGA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RIGBC",
+      "type": "frame",
+      "nodes": [
+        "RIGB0",
+        "RIGB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RIGBB",
+      "type": "frame",
+      "nodes": [
+        "RIGB1",
+        "RIGB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2AC",
+      "type": "frame",
+      "nodes": [
+        "U2A0",
+        "U2A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2AB",
+      "type": "frame",
+      "nodes": [
+        "U2A1",
+        "U2A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2BC",
+      "type": "frame",
+      "nodes": [
+        "U2B0",
+        "U2B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2BB",
+      "type": "frame",
+      "nodes": [
+        "U2B1",
+        "U2B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2DAC",
+      "type": "frame",
+      "nodes": [
+        "U2DA0",
+        "U2DA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2DAB",
+      "type": "frame",
+      "nodes": [
+        "U2DA1",
+        "U2DA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2DBC",
+      "type": "frame",
+      "nodes": [
+        "U2DB0",
+        "U2DB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2DBB",
+      "type": "frame",
+      "nodes": [
+        "U2DB1",
+        "U2DB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2LAC",
+      "type": "frame",
+      "nodes": [
+        "U2LA0",
+        "U2LA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2LAB",
+      "type": "frame",
+      "nodes": [
+        "U2LA1",
+        "U2LA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2LBC",
+      "type": "frame",
+      "nodes": [
+        "U2LB0",
+        "U2LB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U2LBB",
+      "type": "frame",
+      "nodes": [
+        "U2LB1",
+        "U2LB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U1AC",
+      "type": "frame",
+      "nodes": [
+        "U1A0",
+        "U1A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U1AB",
+      "type": "frame",
+      "nodes": [
+        "U1A1",
+        "U1A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U1BC",
+      "type": "frame",
+      "nodes": [
+        "U1B0",
+        "U1B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U1BB",
+      "type": "frame",
+      "nodes": [
+        "U1B1",
+        "U1B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U3AC",
+      "type": "frame",
+      "nodes": [
+        "U3A0",
+        "U3A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U3AB",
+      "type": "frame",
+      "nodes": [
+        "U3A1",
+        "U3A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U3BC",
+      "type": "frame",
+      "nodes": [
+        "U3B0",
+        "U3B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U3BB",
+      "type": "frame",
+      "nodes": [
+        "U3B1",
+        "U3B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U23AC",
+      "type": "frame",
+      "nodes": [
+        "U23A0",
+        "U23A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U23AB",
+      "type": "frame",
+      "nodes": [
+        "U23A1",
+        "U23A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U23BC",
+      "type": "frame",
+      "nodes": [
+        "U23B0",
+        "U23B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "U23BB",
+      "type": "frame",
+      "nodes": [
+        "U23B1",
+        "U23B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R1AC",
+      "type": "frame",
+      "nodes": [
+        "R1A0",
+        "R1A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R1AB",
+      "type": "frame",
+      "nodes": [
+        "R1A1",
+        "R1A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R1BC",
+      "type": "frame",
+      "nodes": [
+        "R1B0",
+        "R1B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R1BB",
+      "type": "frame",
+      "nodes": [
+        "R1B1",
+        "R1B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R3AC",
+      "type": "frame",
+      "nodes": [
+        "R3A0",
+        "R3A1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R3AB",
+      "type": "frame",
+      "nodes": [
+        "R3A1",
+        "R3A"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R3BC",
+      "type": "frame",
+      "nodes": [
+        "R3B0",
+        "R3B1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "R3BB",
+      "type": "frame",
+      "nodes": [
+        "R3B1",
+        "R3B"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "SKWAC",
+      "type": "frame",
+      "nodes": [
+        "SKWA0",
+        "SKWA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "SKWAB",
+      "type": "frame",
+      "nodes": [
+        "SKWA1",
+        "SKWA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "SKWBC",
+      "type": "frame",
+      "nodes": [
+        "SKWB0",
+        "SKWB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "SKWBB",
+      "type": "frame",
+      "nodes": [
+        "SKWB1",
+        "SKWB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "VERAC",
+      "type": "frame",
+      "nodes": [
+        "VERA0",
+        "VERA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "VERAB",
+      "type": "frame",
+      "nodes": [
+        "VERA1",
+        "VERA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "VERBC",
+      "type": "frame",
+      "nodes": [
+        "VERB0",
+        "VERB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "VERBB",
+      "type": "frame",
+      "nodes": [
+        "VERB1",
+        "VERB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RU2DAC",
+      "type": "frame",
+      "nodes": [
+        "RU2DA0",
+        "RU2DA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RU2DAB",
+      "type": "frame",
+      "nodes": [
+        "RU2DA1",
+        "RU2DA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RU2DBC",
+      "type": "frame",
+      "nodes": [
+        "RU2DB0",
+        "RU2DB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RU2DBB",
+      "type": "frame",
+      "nodes": [
+        "RU2DB1",
+        "RU2DB"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RSKWAC",
+      "type": "frame",
+      "nodes": [
+        "RSKWA0",
+        "RSKWA1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RSKWAB",
+      "type": "frame",
+      "nodes": [
+        "RSKWA1",
+        "RSKWA"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RSKWBC",
+      "type": "frame",
+      "nodes": [
+        "RSKWB0",
+        "RSKWB1"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "RSKWBB",
+      "type": "frame",
+      "nodes": [
+        "RSKWB1",
+        "RSKWB"
+      ],
+      "material": "C",
+      "section": "COL"
+    }
+  ],
+  "link_properties": [
+    {
+      "id": "R1",
+      "fixed": [
+        "R1"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "R3",
+      "fixed": [
+        "R3"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "RIG",
+      "fixed": [
+        "U1",
+        "U2",
+        "U3",
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "SKW",
+      "fixed": [
+        "U2",
+        "U3"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "U1",
+      "fixed": [
+        "U1"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "U2",
+      "fixed": [
+        "U2"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "U23",
+      "fixed": [
+        "U2",
+        "U3"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "U2D",
+      "fixed": [
+        "U2"
+      ],
+      "stiffness": {},
+      "dj2": 0.25
+    },
+    {
+      "id": "U2L",
+      "fixed": [
+        "U2"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "U3",
+      "fixed": [
+        "U3"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "VER",
+      "fixed": [
+        "U2"
+      ],
+      "stiffness": {}
+    },
+    {
+      "id": "DSKW",
+      "fixed": [
+        "U2",
+        "U3"
+      ],
+      "stiffness": {},
+      "dj2": 0.1,
+      "dj3": 0.2
+    },
+    {
+      "id": "DU2D",
+      "fixed": [
+        "U2"
+      ],
+      "stiffness": {},
+      "dj2": 0.25
+    }
+  ],
+  "links": [
+    {
+      "id": "RIGK",
+      "type": "linear",
+      "nodes": [
+        "RIGA",
+        "RIGB"
+      ],
+      "property": "RIG"
+    },
+    {
+      "id": "U2K",
+      "type": "linear",
+      "nodes": [
+        "U2A",
+        "U2B"
+      ],
+      "property": "U2"
+    },
+    {
+      "id": "U2DK",
+      "type": "linear",
+      "nodes": [
+        "U2DA",
+        "U2DB"
+      ],
+      "property": "U2D"
+    },
+    {
+      "id": "U2LK",
+      "type": "linear",
+      "nodes": [
+        "U2LA",
+        "U2LB"
+      ],
+      "property": "U2L"
+    },
+    {
+      "id": "U1K",
+      "type": "linear",
+      "nodes": [
+        "U1A",
+        "U1B"
+      ],
+      "property": "U1"
+    },
+    {
+      "id": "U3K",
+      "type": "linear",
+      "nodes": [
+        "U3A",
+        "U3B"
+      ],
+      "property": "U3"
+    },
+    {
+      "id": "U23K",
+      "type": "linear",
+      "nodes": [
+        "U23A",
+        "U23B"
+      ],
+      "property": "U23"
+    },
+    {
+      "id": "R1K",
+      "type": "linear",
+      "nodes": [
+        "R1A",
+        "R1B"
+      ],
+      "property": "R1"
+    },
+    {
+      "id": "R3K",
+      "type": "linear",
+      "nodes": [
+        "R3A",
+        "R3B"
+      ],
+      "property": "R3"
+    },
+    {
+      "id": "SKWK",
+      "type": "linear",
+      "nodes": [
+        "SKWA",
+        "SKWB"
+      ],
+      "property": "SKW",
+      "angle": 20.0
+    },
+    {
+      "id": "VERK",
+      "type": "linear",
+      "nodes": [
+        "VERA",
+        "VERB"
+      ],
+      "property": "VER"
+    },
+    {
+      "id": "RU2DK",
+      "type": "linear",
+      "nodes": [
+        "RU2DB",
+        "RU2DA"
+      ],
+      "property": "DU2D"
+    },
+    {
+      "id": "RSKWK",
+      "type": "linear",
+      "nodes": [
+        "RSKWB",
+        "RSKWA"
+      ],
+      "property": "DSKW",
+      "angle": 20.0
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "UAux",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "fx": 1.0
+        },
+        {
+          "node": "U2DA",
+          "fx": 1.0
+        },
+        {
+          "node": "U2LA",
+          "fx": 1.0
+        },
+        {
+          "node": "U1A",
+          "fx": 1.0
+        },
+        {
+          "node": "U3A",
+          "fx": 1.0
+        },
+        {
+          "node": "U23A",
+          "fx": 1.0
+        },
+        {
+          "node": "R1A",
+          "fx": 1.0
+        },
+        {
+          "node": "R3A",
+          "fx": 1.0
+        },
+        {
+          "node": "SKWA",
+          "fx": 1.0
+        },
+        {
+          "node": "VERA",
+          "fx": 1.0
+        },
+        {
+          "node": "RIGA",
+          "fx": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "fx": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "fx": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UAuy",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "fy": 1.0
+        },
+        {
+          "node": "U2DA",
+          "fy": 1.0
+        },
+        {
+          "node": "U2LA",
+          "fy": 1.0
+        },
+        {
+          "node": "U1A",
+          "fy": 1.0
+        },
+        {
+          "node": "U3A",
+          "fy": 1.0
+        },
+        {
+          "node": "U23A",
+          "fy": 1.0
+        },
+        {
+          "node": "R1A",
+          "fy": 1.0
+        },
+        {
+          "node": "R3A",
+          "fy": 1.0
+        },
+        {
+          "node": "SKWA",
+          "fy": 1.0
+        },
+        {
+          "node": "VERA",
+          "fy": 1.0
+        },
+        {
+          "node": "RIGA",
+          "fy": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "fy": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "fy": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UAuz",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "fz": 1.0
+        },
+        {
+          "node": "U2DA",
+          "fz": 1.0
+        },
+        {
+          "node": "U2LA",
+          "fz": 1.0
+        },
+        {
+          "node": "U1A",
+          "fz": 1.0
+        },
+        {
+          "node": "U3A",
+          "fz": 1.0
+        },
+        {
+          "node": "U23A",
+          "fz": 1.0
+        },
+        {
+          "node": "R1A",
+          "fz": 1.0
+        },
+        {
+          "node": "R3A",
+          "fz": 1.0
+        },
+        {
+          "node": "SKWA",
+          "fz": 1.0
+        },
+        {
+          "node": "VERA",
+          "fz": 1.0
+        },
+        {
+          "node": "RIGA",
+          "fz": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "fz": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "fz": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UArx",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "mx": 1.0
+        },
+        {
+          "node": "U2DA",
+          "mx": 1.0
+        },
+        {
+          "node": "U2LA",
+          "mx": 1.0
+        },
+        {
+          "node": "U1A",
+          "mx": 1.0
+        },
+        {
+          "node": "U3A",
+          "mx": 1.0
+        },
+        {
+          "node": "U23A",
+          "mx": 1.0
+        },
+        {
+          "node": "R1A",
+          "mx": 1.0
+        },
+        {
+          "node": "R3A",
+          "mx": 1.0
+        },
+        {
+          "node": "SKWA",
+          "mx": 1.0
+        },
+        {
+          "node": "VERA",
+          "mx": 1.0
+        },
+        {
+          "node": "RIGA",
+          "mx": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "mx": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "mx": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UAry",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "my": 1.0
+        },
+        {
+          "node": "U2DA",
+          "my": 1.0
+        },
+        {
+          "node": "U2LA",
+          "my": 1.0
+        },
+        {
+          "node": "U1A",
+          "my": 1.0
+        },
+        {
+          "node": "U3A",
+          "my": 1.0
+        },
+        {
+          "node": "U23A",
+          "my": 1.0
+        },
+        {
+          "node": "R1A",
+          "my": 1.0
+        },
+        {
+          "node": "R3A",
+          "my": 1.0
+        },
+        {
+          "node": "SKWA",
+          "my": 1.0
+        },
+        {
+          "node": "VERA",
+          "my": 1.0
+        },
+        {
+          "node": "RIGA",
+          "my": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "my": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "my": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UArz",
+      "node_loads": [
+        {
+          "node": "U2A",
+          "mz": 1.0
+        },
+        {
+          "node": "U2DA",
+          "mz": 1.0
+        },
+        {
+          "node": "U2LA",
+          "mz": 1.0
+        },
+        {
+          "node": "U1A",
+          "mz": 1.0
+        },
+        {
+          "node": "U3A",
+          "mz": 1.0
+        },
+        {
+          "node": "U23A",
+          "mz": 1.0
+        },
+        {
+          "node": "R1A",
+          "mz": 1.0
+        },
+        {
+          "node": "R3A",
+          "mz": 1.0
+        },
+        {
+          "node": "SKWA",
+          "mz": 1.0
+        },
+        {
+          "node": "VERA",
+          "mz": 1.0
+        },
+        {
+          "node": "RIGA",
+          "mz": 1.0
+        },
+        {
+          "node": "RU2DA",
+          "mz": 1.0
+        },
+        {
+          "node": "RSKWA",
+          "mz": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBux",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "fx": 1.0
+        },
+        {
+          "node": "U2DB",
+          "fx": 1.0
+        },
+        {
+          "node": "U2LB",
+          "fx": 1.0
+        },
+        {
+          "node": "U1B",
+          "fx": 1.0
+        },
+        {
+          "node": "U3B",
+          "fx": 1.0
+        },
+        {
+          "node": "U23B",
+          "fx": 1.0
+        },
+        {
+          "node": "R1B",
+          "fx": 1.0
+        },
+        {
+          "node": "R3B",
+          "fx": 1.0
+        },
+        {
+          "node": "SKWB",
+          "fx": 1.0
+        },
+        {
+          "node": "VERB",
+          "fx": 1.0
+        },
+        {
+          "node": "RIGB",
+          "fx": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "fx": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "fx": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBuy",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "fy": 1.0
+        },
+        {
+          "node": "U2DB",
+          "fy": 1.0
+        },
+        {
+          "node": "U2LB",
+          "fy": 1.0
+        },
+        {
+          "node": "U1B",
+          "fy": 1.0
+        },
+        {
+          "node": "U3B",
+          "fy": 1.0
+        },
+        {
+          "node": "U23B",
+          "fy": 1.0
+        },
+        {
+          "node": "R1B",
+          "fy": 1.0
+        },
+        {
+          "node": "R3B",
+          "fy": 1.0
+        },
+        {
+          "node": "SKWB",
+          "fy": 1.0
+        },
+        {
+          "node": "VERB",
+          "fy": 1.0
+        },
+        {
+          "node": "RIGB",
+          "fy": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "fy": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "fy": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBuz",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "fz": 1.0
+        },
+        {
+          "node": "U2DB",
+          "fz": 1.0
+        },
+        {
+          "node": "U2LB",
+          "fz": 1.0
+        },
+        {
+          "node": "U1B",
+          "fz": 1.0
+        },
+        {
+          "node": "U3B",
+          "fz": 1.0
+        },
+        {
+          "node": "U23B",
+          "fz": 1.0
+        },
+        {
+          "node": "R1B",
+          "fz": 1.0
+        },
+        {
+          "node": "R3B",
+          "fz": 1.0
+        },
+        {
+          "node": "SKWB",
+          "fz": 1.0
+        },
+        {
+          "node": "VERB",
+          "fz": 1.0
+        },
+        {
+          "node": "RIGB",
+          "fz": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "fz": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "fz": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBrx",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "mx": 1.0
+        },
+        {
+          "node": "U2DB",
+          "mx": 1.0
+        },
+        {
+          "node": "U2LB",
+          "mx": 1.0
+        },
+        {
+          "node": "U1B",
+          "mx": 1.0
+        },
+        {
+          "node": "U3B",
+          "mx": 1.0
+        },
+        {
+          "node": "U23B",
+          "mx": 1.0
+        },
+        {
+          "node": "R1B",
+          "mx": 1.0
+        },
+        {
+          "node": "R3B",
+          "mx": 1.0
+        },
+        {
+          "node": "SKWB",
+          "mx": 1.0
+        },
+        {
+          "node": "VERB",
+          "mx": 1.0
+        },
+        {
+          "node": "RIGB",
+          "mx": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "mx": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "mx": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBry",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "my": 1.0
+        },
+        {
+          "node": "U2DB",
+          "my": 1.0
+        },
+        {
+          "node": "U2LB",
+          "my": 1.0
+        },
+        {
+          "node": "U1B",
+          "my": 1.0
+        },
+        {
+          "node": "U3B",
+          "my": 1.0
+        },
+        {
+          "node": "U23B",
+          "my": 1.0
+        },
+        {
+          "node": "R1B",
+          "my": 1.0
+        },
+        {
+          "node": "R3B",
+          "my": 1.0
+        },
+        {
+          "node": "SKWB",
+          "my": 1.0
+        },
+        {
+          "node": "VERB",
+          "my": 1.0
+        },
+        {
+          "node": "RIGB",
+          "my": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "my": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "my": 1.0
+        }
+      ]
+    },
+    {
+      "id": "UBrz",
+      "node_loads": [
+        {
+          "node": "U2B",
+          "mz": 1.0
+        },
+        {
+          "node": "U2DB",
+          "mz": 1.0
+        },
+        {
+          "node": "U2LB",
+          "mz": 1.0
+        },
+        {
+          "node": "U1B",
+          "mz": 1.0
+        },
+        {
+          "node": "U3B",
+          "mz": 1.0
+        },
+        {
+          "node": "U23B",
+          "mz": 1.0
+        },
+        {
+          "node": "R1B",
+          "mz": 1.0
+        },
+        {
+          "node": "R3B",
+          "mz": 1.0
+        },
+        {
+          "node": "SKWB",
+          "mz": 1.0
+        },
+        {
+          "node": "VERB",
+          "mz": 1.0
+        },
+        {
+          "node": "RIGB",
+          "mz": 1.0
+        },
+        {
+          "node": "RU2DB",
+          "mz": 1.0
+        },
+        {
+          "node": "RSKWB",
+          "mz": 1.0
+        }
+      ]
+    }
+  ]
+}

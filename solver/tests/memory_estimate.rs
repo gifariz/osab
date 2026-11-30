@@ -26,7 +26,12 @@ fn stops_with_a_message_when_the_analysis_will_not_fit() {
         .to_string(),
     )
     .unwrap();
-    let json = |m: &Model| serde_json::to_string(&analyze(m).unwrap()).unwrap();
+    // The results without the run's message about how the memory was planned.
+    let json = |m: &Model| {
+        let mut r = analyze(m).unwrap();
+        r.notes.retain(|n| !n.starts_with("Memory"));
+        serde_json::to_string(&r).unwrap()
+    };
 
     // Room enough (whatever this computer has free, or a given 64 GB): the results.
     let free = json(&model);

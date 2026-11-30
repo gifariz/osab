@@ -24,6 +24,18 @@ function story(): Model {
 }
 
 describe("rigid diaphragms", () => {
+  it("a joint may be disconnected from its floors' diaphragm; no diaphragm may be named disconnect", () => {
+    let m = story();
+    m = setDiaphragm(m, [m.nodes[1].id], ["F1"], "disconnect");
+    expect(m.nodes[1].diaphragm).toBe("disconnect");
+    // Areas keep theirs.
+    expect(m.areas[0].diaphragm).toBeUndefined();
+    expect(normalizeModel(JSON.parse(JSON.stringify(m))).nodes[1].diaphragm).toBe("disconnect");
+    expect(() => addDiaphragm(m, "Disconnect")).toThrow(/cannot be named/);
+    m = setDiaphragm(m, [m.nodes[1].id], [], null);
+    expect(m.nodes[1].diaphragm).toBeUndefined();
+  });
+
   it("a new model has a semi-rigid D1 that new story joints and floors get", () => {
     let m = story();
     expect(m.diaphragms).toEqual([{ id: "D1", semi_rigid: true }]);

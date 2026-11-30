@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { checkModel, samePointPairs } from "./check";
-import { SAME_POINT, newModel } from "./ops";
+import { SAME_POINT, newModel, normalizeModel } from "./ops";
 import { overlaps } from "./overlaps";
 import type { Model, ModelNode } from "./types";
 
@@ -44,5 +44,44 @@ describe("Check Model on many objects", () => {
     const t0 = performance.now();
     checkModel(m);
     expect(performance.now() - t0).toBeLessThan(3000);
+  });
+});
+
+describe("openings in no floor or wall", () => {
+  // The mesh step's own probe (mesh/tests/loose_openings.rs): a 10 x 10 m floor at z = 3 with a hole H; E beside the
+  // floor touching its edge x = 10, U at z = 6 where no floor is.
+  function model(loose: boolean): Model {
+    const nodes: ModelNode[] = [];
+    const areas: { id: string; nodes: string[]; section?: string; opening?: boolean }[] = [];
+    const corners = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    corners.forEach(([x, y], i) => nodes.push({ id: `t${i}`, x, y, z: 3 }));
+    areas.push({ id: "F", nodes: ["t0", "t1", "t2", "t3"], section: "SLAB" });
+    const opening = (id: string, z: number, poly: number[][]) => {
+      poly.forEach(([x, y], k) => nodes.push({ id: `${id}${k}`, x, y, z }));
+      areas.push({ id, nodes: poly.map((_, k) => `${id}${k}`), opening: true });
+    };
+    opening("H", 3, [[4, 4], [6, 4], [6, 6], [4, 6]]);
+    if (loose) {
+      opening("E", 3, [[10, 2], [12, 2], [12, 4], [10, 4]]);
+      opening("U", 6, [[2, 2], [3, 2], [3, 3], [2, 3]]);
+    }
+    return normalizeModel({
+      units: { force: "kN", length: "m" },
+      materials: [{ id: "C", E: 25e6, nu: 0.2 }],
+      area_sections: [{ id: "SLAB", type: "shell-thin", material: "C", thickness: 0.2 }],
+      nodes,
+      areas,
+      mesh: { floor: "general", floor_size: 1 },
+    });
+  }
+
+  it("are a warning listing them, as the mesh step's note (they cut nothing), not an error", () => {
+    const issues = checkModel(model(true));
+    // No error on any area (the model has no supports or load case: not this check's business).
+    expect(issues.filter((i) => i.level === "error" && i.areas?.length)).toEqual([]);
+    const loose = issues.filter((i) => /no floor or wall/.test(i.message));
+    expect(loose).toEqual([{ level: "warning", message: "Openings that lie in no floor or wall (none under them, or only touching an edge) cut nothing: E, U.", areas: ["E", "U"] }]);
+    // The opening in the floor is no such opening.
+    expect(checkModel(model(false)).some((i) => /no floor or wall/.test(i.message))).toBe(false);
   });
 });

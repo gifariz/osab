@@ -46,6 +46,10 @@ pub fn springs(p: &[Vec3; 4], e: f64, t: f64, framed: [bool; 4]) -> Vec<(usize, 
         let d = (len(p[j], p[m]) + far) / 4.0;
         let stiff = e * t * d.powi(3) / (4.0 * l);
         let dir = axes::scale(axes::sub(p[k], p[j]), 1.0 / l);
+        // The normal square to this edge: on a warped quad the mean normal is not, and a rigid rotation of
+        // the wall about the edge would strain the spring (its forces would not balance).
+        let nd = axes::sub(n, axes::scale(dir, axes::dot(n, dir)));
+        let n = axes::scale(nd, 1.0 / axes::dot(nd, nd).sqrt());
         let perp = axes::cross(n, dir);
         // theta_J - theta_edge over [u_J, r_J, u_K, r_K].
         let mut v = [0.0; 12];
@@ -68,6 +72,42 @@ pub fn springs(p: &[Vec3; 4], e: f64, t: f64, framed: [bool; 4]) -> Vec<(usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A twisted (warped) wall quad: no rigid motion of the wall strains any of its springs, so their
+    /// forces balance (a real model's 11.76 m steel plates lost a couple before).
+    #[test]
+    fn rigid_motions_of_a_warped_wall_cost_nothing() {
+        let p = [
+            [28.882, 22.518, 0.0],
+            [27.483, 25.586, 0.0],
+            [28.668, 24.432, 11.76],
+            [29.251, 22.887, 11.76],
+        ];
+        for (j, k, kk) in springs(&p, 206e6, 0.05, [true; 4]) {
+            for mode in 0..6 {
+                // Translation along an axis, or rotation about an axis through the origin.
+                let mut u = [0.0; 12];
+                for (s, q) in [(0, p[j]), (6, p[k])] {
+                    if mode < 3 {
+                        u[s + mode] = 1.0;
+                    } else {
+                        let mut w = [0.0; 3];
+                        w[mode - 3] = 1.0;
+                        let v = axes::cross(w, q);
+                        u[s..s + 3].copy_from_slice(&v);
+                        u[s + 3..s + 6].copy_from_slice(&w);
+                    }
+                }
+                for r in 0..12 {
+                    let f: f64 = (0..12).map(|c| kk[r * 12 + c] * u[c]).sum();
+                    assert!(
+                        f.abs() < 1e-6 * kk[r * 12 + r].abs().max(1.0),
+                        "{j}-{k} mode {mode}: {f}"
+                    );
+                }
+            }
+        }
+    }
 
     /// B25's smallest case (the hand-off's thin_x): a 3 x 3 m wall, t = 0.25, E = 25e6, a beam at the top
     /// right corner: the reference adds 195312.5 (uz3 - uz4 + 3 ry3)^2 / 2.

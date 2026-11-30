@@ -5,14 +5,17 @@ import { useState } from "react";
 
 import { t, type Key } from "../../i18n";
 import { copyDefinition, deleteLoadCase, deleteLoadPattern, setLoadCase, setWindLoads, upsertLoadPattern, withStories, type WindSettings } from "../../model/ops";
-import { PATTERN_TYPES, type LoadCase, type LoadPattern, type PatternType, type WindLoad } from "../../model/types";
+import { CRACKED_DEFAULTS, PATTERN_TYPES, type LoadCase, type LoadPattern, type PatternType, type WindLoad } from "../../model/types";
 import { inputNumber } from "../../scene/format";
-import { useStore } from "../../state/store";
+import { useStore, type LoadTypes } from "../../state/store";
+
+const LOAD_TYPES: LoadTypes[] = ["all", "point", "frame", "area"];
 import { useUnits } from "../../units/format";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";
 import { SpectrumCaseForm } from "./SpectrumDialogs";
+import { AutoLateralForm } from "./AutoLateralForms";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -84,7 +87,9 @@ function PatternForm({ pattern, onSaved }: { pattern?: LoadPattern; onSaved(id: 
           </button>
         )}
       </div>
-      {pattern?.type === "wind" && <WindLoadsForm key={pattern.id} pattern={pattern} />}
+      {pattern && (pattern.type === "wind" || pattern.type === "seismic") && (
+        <AutoLateralForm key={`${pattern.id}|${pattern.type}`} pattern={pattern} user={<WindLoadsForm key={pattern.id} pattern={pattern} />} />
+      )}
     </div>
   );
 }
@@ -98,6 +103,8 @@ interface WindRow {
   mz: string;
   x: string;
   y: string;
+  set: string;
+  ecc: string;
 }
 
 const WIND_VALUES: { key: "fx" | "fy" | "mz" | "x" | "y"; label: Key; q: Quantity }[] = [
@@ -108,9 +115,10 @@ const WIND_VALUES: { key: "fx" | "fy" | "mz" | "x" | "y"; label: Key; q: Quantit
   { key: "y", label: "lp.y", q: "distance" },
 ];
 
-/** The user wind loads of a Wind pattern: story forces per story and diaphragm at a point. */
+/** The user loads of a Wind or Seismic pattern: story forces per story and diaphragm at a point. */
 function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
   const model = useStore((s) => s.model);
+  const seismic = pattern.type === "seismic";
   const u = useUnits();
   const stories = (withStories(model).stories ?? []).slice(1).map((s) => s.id);
   const dias = (model.diaphragms ?? []).map((d) => d.id);
@@ -122,11 +130,13 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
     mz: u.show(w.mz ?? 0, "moment"),
     x: u.show(w.x, "distance"),
     y: u.show(w.y, "distance"),
+    set: String(w.set ?? 1),
+    ecc: w.ecc_ratio ? inputNumber(w.ecc_ratio) : "",
   });
-  const blank = (): WindRow => ({ story: stories[stories.length - 1] ?? "", diaphragm: dias[0] ?? "", fx: "0", fy: "0", mz: "0", x: "0", y: "0" });
+  const blank = (): WindRow => ({ story: stories[stories.length - 1] ?? "", diaphragm: dias[0] ?? "", fx: "0", fy: "0", mz: "0", x: "0", y: "0", set: "1", ecc: "" });
   const [rows, setRows] = useState<WindRow[]>(() => (pattern.wind_loads ?? []).map(rowOf));
   const [point, setPoint] = useState<"centre-of-mass" | "coordinates">(pattern.wind_point ?? "centre-of-mass");
-  const [semi, setSemi] = useState<"floor" | "mass" | "nearest-joint">(pattern.wind_semi_rigid ?? "floor");
+  const [semi, setSemi] = useState<"floor" | NonNullable<LoadPattern["wind_semi_rigid"]>>(pattern.wind_semi_rigid ?? "floor");
   const atCentre = point === "centre-of-mass";
   const [paste, setPaste] = useState("");
   const [error, setError] = useState("");
@@ -140,7 +150,10 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
         if (x === null) return setError(t("err.windNumbers"));
         v[c.key] = x;
       }
-      out.push({ story: r.story, diaphragm: r.diaphragm, fx: v.fx, fy: v.fy, mz: v.mz, x: v.x!, y: v.y! });
+      const set = parseNumber(r.set, true);
+      const ecc = parseNumber(r.ecc, true);
+      if (set === null || ecc === null) return setError(t("err.windNumbers"));
+      out.push({ story: r.story, diaphragm: r.diaphragm, fx: v.fx, fy: v.fy, mz: v.mz, x: v.x!, y: v.y!, ...(set && set !== 1 ? { set } : {}), ...(seismic && ecc ? { ecc_ratio: ecc } : {}) });
     }
     const settings: WindSettings = {
       ...(point === "coordinates" ? { wind_point: "coordinates" as const } : {}),
@@ -155,7 +168,7 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
     for (const l of lines) {
       const p = l.split(/[\t,;]+|\s+/).filter(Boolean);
       if (p.length !== 7) return setError(t("lp.pasteBad", { line: l }));
-      add.push({ story: p[0], diaphragm: p[1], fx: p[2], fy: p[3], mz: p[4], x: p[5], y: p[6] });
+      add.push({ story: p[0], diaphragm: p[1], fx: p[2], fy: p[3], mz: p[4], x: p[5], y: p[6], set: "1", ecc: "" });
     }
     setRows([...rows, ...add]);
     setPaste("");
@@ -178,6 +191,7 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
           <option value="floor">{t("lp.windSemi.floor")}</option>
           <option value="mass">{t("lp.windSemi.mass")}</option>
           <option value="nearest-joint">{t("lp.windSemi.nearest-joint")}</option>
+          <option value="mass-moments">{t("lp.windSemi.mass-moments")}</option>
         </select>
       </label>
       <table className="data combo-rows">
@@ -190,6 +204,8 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
                 {t(c.label)} ({u.label(c.q)})
               </th>
             ))}
+            <th>{t("lp.set")}</th>
+            {seismic && <th>{t("lp.eccRatio")}</th>}
             <th />
           </tr>
         </thead>
@@ -226,6 +242,14 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
                   />
                 </td>
               ))}
+              <td>
+                <input aria-label={`${t("lp.set")} ${i + 1}`} value={r.set} onChange={(e) => setRow(i, { set: e.target.value })} style={{ width: 36 }} />
+              </td>
+              {seismic && (
+                <td>
+                  <input aria-label={`${t("lp.eccRatio")} ${i + 1}`} value={r.ecc} onChange={(e) => setRow(i, { ecc: e.target.value })} style={{ width: 48 }} />
+                </td>
+              )}
               <td>
                 <button aria-label={t("df.comboRemoveRow", { n: i + 1 })} onClick={() => setRows(rows.filter((_, k) => k !== i))}>
                   ✕
@@ -314,6 +338,9 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
     loadCase ? loadCase.loads.map((l) => ({ pattern: l.pattern, scale: inputNumber(l.scale) })) : first ? [{ pattern: first, scale: "1" }] : [],
   );
   const [error, setError] = useState("");
+  const [cracked, setCracked] = useState(!!loadCase?.cracked);
+  const [tolerance, setTolerance] = useState(inputNumber(loadCase?.cracked?.tolerance ?? CRACKED_DEFAULTS.tolerance));
+  const [iterations, setIterations] = useState(String(loadCase?.cracked?.max_iterations ?? CRACKED_DEFAULTS.max_iterations));
   const setRow = (i: number, patch: Partial<CaseRow>) => setRows(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const save = () => {
     const loads: LoadCase["loads"] = [];
@@ -322,7 +349,13 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
       if (s === null) return setError(t("err.caseScale"));
       loads.push({ pattern: r.pattern, scale: s });
     }
-    if (useStore.getState().edit((m) => setLoadCase(m, loadCase?.id ?? null, { id, loads }))) {
+    const c: LoadCase = { id, loads };
+    if (cracked) {
+      const [tol, n] = [parseNumber(tolerance), parseNumber(iterations)];
+      if (tol === null || n === null) return setError(t("dlg.enterNumbers"));
+      c.cracked = { tolerance: tol, max_iterations: n };
+    }
+    if (useStore.getState().edit((m) => setLoadCase(m, loadCase?.id ?? null, c))) {
       setError("");
       onSaved(id.trim());
     }
@@ -373,6 +406,16 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
         </button>
       </div>
       <p className="hint">{t("df.casesHint")}</p>
+      <label className="check">
+        <input type="checkbox" checked={cracked} onChange={(e) => setCracked(e.target.checked)} /> {t("lc.cracked")}
+      </label>
+      {cracked && (
+        <div className="row">
+          <NumberField label={t("lc.tolerance")} value={tolerance} onChange={setTolerance} width={80} />
+          <NumberField label={t("lc.maxIterations")} value={iterations} onChange={setIterations} width={60} />
+        </div>
+      )}
+      <p className="hint">{t("lc.crackedHint")}</p>
       {error && <p className="error">{error}</p>}
       <div className="buttons">
         <button className="primary" onClick={save}>
@@ -397,8 +440,9 @@ export function ShowLoadsDialog() {
   const model = useStore((s) => s.model);
   const shown = useStore((s) => s.display.loadsPattern);
   const [pattern, setPattern] = useState(shown ?? model.load_patterns[0]?.id ?? "");
+  const [types, setTypes] = useState<LoadTypes>(useStore.getState().display.loadTypes);
   const ok = () => {
-    useStore.getState().setDisplay({ loadsPattern: pattern || null, mode: "model" });
+    useStore.getState().setDisplay({ loadsPattern: pattern || null, loadTypes: types, mode: "model" });
     close();
   };
   return (
@@ -419,6 +463,16 @@ export function ShowLoadsDialog() {
           <option value="">{t("side.none")}</option>
           {model.load_patterns.map((p) => (
             <option key={p.id}>{p.id}</option>
+          ))}
+        </select>
+      </label>
+      <label className="row">
+        <span>{t("sl.types")}</span>
+        <select aria-label={t("sl.types")} value={types} onChange={(e) => setTypes(e.target.value as LoadTypes)}>
+          {LOAD_TYPES.map((k) => (
+            <option key={k} value={k}>
+              {t(`sl.type.${k}` as Key)}
+            </option>
           ))}
         </select>
       </label>

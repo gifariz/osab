@@ -1,5 +1,5 @@
-// Define > Response Spectrum Functions (user tables and ASCE 7-16, with a plot) and the response spectrum
-// case form of Define > Load Cases.
+// Define > Response Spectrum Functions (user tables and the code spectra of ASCE 7-16, ASCE 7-22 and KDS 41 17 00,
+// with a plot) and the response spectrum case form of Define > Load Cases.
 
 import { useEffect, useState } from "react";
 
@@ -7,11 +7,16 @@ import { t, type Key } from "../../i18n";
 import { backend, BackendError, type SpectrumPoints } from "../../ipc/backend";
 import { DEFAULT_MODES, G, deleteSpectrumCase, deleteSpectrumFunction, setSpectrumCase, setSpectrumFunction } from "../../model/spectrum";
 import {
+  ASCE722_SITE_CLASSES,
   DIRECTIONAL_COMBINATIONS,
+  KDS_SITES,
+  KDS_ZONES,
   MODAL_COMBINATIONS,
   SITE_CLASSES,
   SPECTRUM_DIRS,
   type Asce716,
+  type Asce722Spectrum,
+  type Kds41Spectrum,
   type SpectrumCase,
   type SpectrumFunction,
   type SpectrumLoad,
@@ -65,9 +70,17 @@ const STARTER: [number, number][] = [
   [4, 0.125],
 ];
 
+type FunctionKind = "table" | "asce" | "asce22" | "kds";
+const KIND_LABELS: Record<FunctionKind, Key> = { table: "rs.kind.table", asce: "rs.kind.asce", asce22: "rs.kind.asce22", kds: "rs.kind.kds" };
+const HINTS: Record<FunctionKind, Key> = { table: "rs.tableHint", asce: "rs.asceHint", asce22: "rs.asce22Hint", kds: "rs.kdsHint" };
+type KdsInput = "zone" | "s" | "values";
+
+const kindOf = (fn?: SpectrumFunction): FunctionKind => (fn?.asce7_16 ? "asce" : fn?.asce7_22 ? "asce22" : fn?.kds41_17_00 ? "kds" : "table");
+const field = (v: number | undefined, fallback: number) => inputNumber(v ?? fallback);
+
 function FunctionForm({ fn, onSaved }: { fn?: SpectrumFunction; onSaved(id: string | null): void }) {
   const [id, setId] = useState(fn?.id ?? "");
-  const [kind, setKind] = useState<"table" | "asce">(fn?.asce7_16 ? "asce" : "table");
+  const [kind, setKind] = useState<FunctionKind>(kindOf(fn));
   const [damping, setDamping] = useState(inputNumber(fn?.damping ?? 0.05));
   const [table, setTable] = useState(pointsText(fn?.points ?? STARTER));
   const a = fn?.asce7_16;
@@ -77,6 +90,23 @@ function FunctionForm({ fn, onSaved }: { fn?: SpectrumFunction; onSaved(id: stri
   const [site, setSite] = useState<Asce716["site_class"]>(a?.site_class ?? "D");
   const [fa, setFa] = useState(a?.fa === undefined ? "" : inputNumber(a.fa));
   const [fv, setFv] = useState(a?.fv === undefined ? "" : inputNumber(a.fv));
+  // ASCE 7-22: the design (SDS, SD1) or MCER (SMS, SM1) spectrum.
+  const a22 = fn?.asce7_22;
+  const [mce, setMce] = useState(a22 !== undefined && a22.sds === undefined && a22.sms !== undefined);
+  const [short22, setShort22] = useState(field(a22?.sds ?? a22?.sms, 1));
+  const [one22, setOne22] = useState(field(a22?.sd1 ?? a22?.sm1, 0.6));
+  const [tl22, setTl22] = useState(field(a22?.tl, 8));
+  const [site22, setSite22] = useState<string>(a22?.site_class ?? "D");
+  // KDS: S from the zone or given, or SDS and SD1 given.
+  const k = fn?.kds41_17_00;
+  const [kdsInput, setKdsInput] = useState<KdsInput>(k?.sds !== undefined ? "values" : k?.s !== undefined ? "s" : "zone");
+  const [zone, setZone] = useState<string>(k?.zone ?? "I");
+  const [s, setS] = useState(field(k?.s, 0.22));
+  const [kSite, setKSite] = useState<string>(k?.site ?? "S4");
+  const [deep, setDeep] = useState(k?.deep_stiff_site ?? false);
+  const [kSds, setKSds] = useState(field(k?.sds, 0.5));
+  const [kSd1, setKSd1] = useState(field(k?.sd1, 0.3));
+  const [kTl, setKTl] = useState(field(k?.tl, 5));
   const [error, setError] = useState("");
 
   /** The function as typed, or a message when a field is not a number. */
@@ -86,6 +116,34 @@ function FunctionForm({ fn, onSaved }: { fn?: SpectrumFunction; onSaved(id: stri
     if (kind === "table") {
       const points = readPoints(table);
       return points ? { id: id.trim(), damping: d, points } : t("rs.badTable");
+    }
+    if (kind === "asce22") {
+      const [a, b, l] = [short22, one22, tl22].map((x) => parseNumber(x));
+      if (a === null || b === null || l === null) return t("dlg.enterNumbers");
+      const spec: Asce722Spectrum = mce ? { sms: a, sm1: b, tl: l } : { sds: a, sd1: b, tl: l };
+      spec.site_class = site22 as Asce722Spectrum["site_class"];
+      return { id: id.trim() || "RS", damping: d, asce7_22: spec };
+    }
+    if (kind === "kds") {
+      const l = parseNumber(kTl);
+      if (l === null) return t("dlg.enterNumbers");
+      let spec: Kds41Spectrum;
+      if (kdsInput === "values") {
+        const [a, b] = [kSds, kSd1].map((x) => parseNumber(x));
+        if (a === null || b === null) return t("dlg.enterNumbers");
+        spec = { sds: a, sd1: b };
+      } else {
+        spec = { site: kSite as Kds41Spectrum["site"] };
+        if (kdsInput === "zone") spec.zone = zone as Kds41Spectrum["zone"];
+        else {
+          const v = parseNumber(s);
+          if (v === null) return t("dlg.enterNumbers");
+          spec.s = v;
+        }
+        if (deep) spec.deep_stiff_site = true;
+      }
+      spec.tl = l;
+      return { id: id.trim() || "RS", damping: d, kds41_17_00: spec };
     }
     const [vs, v1, vl] = [ss, s1, tl].map((x) => parseNumber(x));
     const [vfa, vfv] = [fa, fv].map((x) => (x.trim() === "" ? undefined : parseNumber(x)));
@@ -142,13 +200,88 @@ function FunctionForm({ fn, onSaved }: { fn?: SpectrumFunction; onSaved(id: stri
       </label>
       <label className="row">
         <span>{t("rs.kind")}</span>
-        <select aria-label={t("rs.kind")} value={kind} onChange={(e) => setKind(e.target.value as "table" | "asce")} style={{ width: 160 }}>
-          <option value="table">{t("rs.kind.table")}</option>
-          <option value="asce">{t("rs.kind.asce")}</option>
+        <select aria-label={t("rs.kind")} value={kind} onChange={(e) => setKind(e.target.value as FunctionKind)} style={{ width: 160 }}>
+          {(Object.keys(KIND_LABELS) as FunctionKind[]).map((k) => (
+            <option key={k} value={k}>
+              {t(KIND_LABELS[k])}
+            </option>
+          ))}
         </select>
       </label>
       <NumberField label={t("rs.damping")} value={damping} onChange={setDamping} width={70} />
-      {kind === "table" ? (
+      {kind === "asce22" ? (
+        <div className="field-grid">
+          <label className="field">
+            <span className="field-label">{t("rs.asce22Type")}</span>
+            <select aria-label={t("rs.asce22Type")} value={mce ? "mce" : "design"} onChange={(e) => setMce(e.target.value === "mce")}>
+              <option value="design">{t("rs.asce22Design")}</option>
+              <option value="mce">{t("rs.asce22Mce")}</option>
+            </select>
+          </label>
+          <NumberField label={t(mce ? "rs.sms" : "rs.sds")} value={short22} onChange={setShort22} unit="g" width={70} />
+          <NumberField label={t(mce ? "rs.sm1" : "rs.sd1")} value={one22} onChange={setOne22} unit="g" width={70} />
+          <NumberField label={t("rs.tl")} value={tl22} onChange={setTl22} unit="s" width={70} />
+          <label className="field">
+            <span className="field-label">{t("rs.siteClass")}</span>
+            <select aria-label={t("rs.siteClass")} value={site22} onChange={(e) => setSite22(e.target.value)}>
+              {ASCE722_SITE_CLASSES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : kind === "kds" ? (
+        <div className="field-grid">
+          <label className="field">
+            <span className="field-label">{t("rs.kdsInput")}</span>
+            <select aria-label={t("rs.kdsInput")} value={kdsInput} onChange={(e) => setKdsInput(e.target.value as KdsInput)}>
+              <option value="zone">{t("rs.kdsByZone")}</option>
+              <option value="s">{t("rs.kdsByS")}</option>
+              <option value="values">{t("rs.kdsByValues")}</option>
+            </select>
+          </label>
+          {kdsInput === "values" ? (
+            <>
+              <NumberField label={t("rs.sds")} value={kSds} onChange={setKSds} unit="g" width={70} />
+              <NumberField label={t("rs.sd1")} value={kSd1} onChange={setKSd1} unit="g" width={70} />
+            </>
+          ) : (
+            <>
+              {kdsInput === "zone" ? (
+                <label className="field">
+                  <span className="field-label">{t("rs.zone")}</span>
+                  <select aria-label={t("rs.zone")} value={zone} onChange={(e) => setZone(e.target.value)}>
+                    {KDS_ZONES.map((z) => (
+                      <option key={z} value={z}>
+                        {z}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <NumberField label={t("rs.s")} value={s} onChange={setS} unit="g" width={70} />
+              )}
+              <label className="field">
+                <span className="field-label">{t("rs.siteClass")}</span>
+                <select aria-label={t("rs.siteClass")} value={kSite} onChange={(e) => setKSite(e.target.value)}>
+                  {KDS_SITES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="row">
+                <input type="checkbox" aria-label={t("rs.deepStiff")} checked={deep} onChange={(e) => setDeep(e.target.checked)} />
+                <span>{t("rs.deepStiff")}</span>
+              </label>
+            </>
+          )}
+          <NumberField label={t("rs.tl")} value={kTl} onChange={setKTl} unit="s" width={70} />
+        </div>
+      ) : kind === "table" ? (
         <label className="field spectrum-table">
           <span className="field-label">{t("rs.points")}</span>
           <textarea aria-label={t("rs.points")} rows={8} cols={24} value={table} onChange={(e) => setTable(e.target.value)} spellCheck={false} />
@@ -172,17 +305,22 @@ function FunctionForm({ fn, onSaved }: { fn?: SpectrumFunction; onSaved(id: stri
           <NumberField label={t("rs.fv")} value={fv} onChange={setFv} width={70} />
         </div>
       )}
-      <p className="hint">{t(kind === "table" ? "rs.tableHint" : "rs.asceHint")}</p>
-      {plot?.asce7_16 && (
-        <p className="hint note" data-testid="asce-values">
-          {t("rs.asceValues", {
-            fa: inputNumber(round(plot.asce7_16.fa)),
-            fv: inputNumber(round(plot.asce7_16.fv)),
-            sds: inputNumber(round(plot.asce7_16.sds)),
-            sd1: inputNumber(round(plot.asce7_16.sd1)),
-          })}
-        </p>
-      )}
+      <p className="hint">{t(HINTS[kind])}</p>
+      {(() => {
+        const v = kind === "asce" ? plot?.asce7_16 : kind === "kds" && kdsInput !== "values" ? plot?.kds41_17_00 : undefined;
+        return (
+          v && (
+            <p className="hint note" data-testid="asce-values">
+              {t("rs.asceValues", {
+                fa: inputNumber(round(v.fa)),
+                fv: inputNumber(round(v.fv)),
+                sds: inputNumber(round(v.sds)),
+                sd1: inputNumber(round(v.sd1)),
+              })}
+            </p>
+          )
+        );
+      })()}
       {plot ? <SpectrumPlot points={plot.points} /> : <p className="hint note">{plotError}</p>}
       {error && <p className="error">{error}</p>}
       <div className="buttons">

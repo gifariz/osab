@@ -8,20 +8,23 @@ use osab_solver::results::{CaseResults, MeshInfo};
 use osab_solver::{Error, Model, Results};
 
 /// The commands of [`call`].
-pub const COMMANDS: [&str; 6] = [
+pub const COMMANDS: [&str; 8] = [
     "analyze",
     "mesh",
     "orient",
     "spectrum",
     "section",
     "section_list",
+    "stiff_zones",
+    "estimate",
 ];
 
 /// Runs one app command on a model given as JSON text and returns the reply as JSON text (see
 /// [`reply`]): `analyze` (mesh, check, solve), `mesh` (the analysis mesh only), `orient` (end
 /// order), `spectrum` (a spectrum function's points; the input is the function) or `section` (a section
 /// shape's properties and outline; the input is `{shape, materials, length}`) or `section_list` (the steel
-/// list's names and types; any input). `max_joints` stops `analyze` on bigger analysis models (the browser demo's size limit).
+/// list's names and types; any input), `stiff_zones` (the automatic stiff zones' outlines) or `estimate`
+/// (the analysis' memory need before a run). `max_joints` stops `analyze` on bigger analysis models (the browser demo's size limit).
 /// Used by `osab api` and the browser build, so both answer alike.
 pub fn call(command: &str, input: &str, max_joints: Option<usize>) -> String {
     let model = serde_json::from_str(input).map_err(|e| ErrorReport::from(Error::Json(e)));
@@ -32,6 +35,8 @@ pub fn call(command: &str, input: &str, max_joints: Option<usize>) -> String {
         "spectrum" => reply(model.and_then(osab_solver::api::spectrum_value)),
         "section" => reply(model.and_then(crate::section::section_value)),
         "section_list" => reply(Ok(crate::section::section_list())),
+        "stiff_zones" => reply(model.and_then(stiff_zones_value)),
+        "estimate" => reply(model.and_then(estimate_value)),
         _ => reply::<()>(Err(ErrorReport::new(
             "invalid",
             format!("unknown command {command:?}"),
@@ -93,6 +98,98 @@ pub fn mesh_value(model: serde_json::Value) -> Result<MeshView, ErrorReport> {
         notes: m.notes,
         mesh: m.info,
     })
+}
+
+/// The memory an analysis of the model needs, before the run (`osab mesh --estimate`), in GB.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryEstimate {
+    pub equations: usize,
+    /// The most the run holds at once, with the plan it would take.
+    pub needed: f64,
+    /// The stiffness factor.
+    pub factor: f64,
+    /// Free memory now (None where it is not known, e.g. in a browser).
+    pub free: Option<f64>,
+    /// Whether the run fits in the memory it may use.
+    pub fits: bool,
+    /// How the run would save memory (fewer cases at a time, fewer threads), or none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+pub fn estimate_value(model: serde_json::Value) -> Result<MemoryEstimate, ErrorReport> {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let model: Model = serde_json::from_value(model).map_err(Error::Json)?;
+    let m = crate::mesh(&model)?;
+    match osab_solver::estimate(&m.model) {
+        Ok(e) => {
+            let held = e.need.cases_phase() + e.need.parts.min(e.plan.part_allowance);
+            Ok(MemoryEstimate {
+                equations: e.equations,
+                needed: e.need.fixed().max(held) as f64 / GB,
+                factor: e.need.factor as f64 / GB,
+                free: e.free.map(|b| b as f64 / GB),
+                fits: true,
+                note: e.note(),
+            })
+        }
+        Err(Error::TooBigForMemory {
+            needed,
+            free,
+            factor,
+            equations,
+            ..
+        }) => Ok(MemoryEstimate {
+            equations,
+            needed,
+            factor,
+            free: Some(free),
+            fits: false,
+            note: None,
+        }),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// An automatic stiff zone to draw: the column or wall it sits on and its corners.
+#[derive(Debug, Clone, Serialize)]
+pub struct StiffZone {
+    pub of: osab_solver::Id,
+    pub corners: Vec<[f64; 3]>,
+}
+
+/// The automatic stiff zones the mesh step adds (`sections[].stiff_zone`, `area_sections[].stiff_zone`).
+pub fn stiff_zones_value(model: serde_json::Value) -> Result<Vec<StiffZone>, ErrorReport> {
+    let model: Model = serde_json::from_value(model).map_err(Error::Json)?;
+    if !model.sections.iter().any(|s| s.stiff_zone)
+        && !model.area_sections.iter().any(|s| s.stiff_zone)
+    {
+        return Ok(Vec::new());
+    }
+    let zoned = crate::stiff_zone::with_stiff_zones(&model)?;
+    let at: std::collections::HashMap<&str, [f64; 3]> = zoned
+        .nodes
+        .iter()
+        .map(|n| (n.id.0.as_str(), [n.x, n.y, n.z]))
+        .collect();
+    let before: std::collections::HashSet<&str> =
+        model.areas.iter().map(|a| a.id.0.as_str()).collect();
+    Ok(zoned
+        .areas
+        .iter()
+        .filter(|a| !before.contains(a.id.0.as_str()))
+        .filter_map(|a| {
+            let of = a.id.0.strip_suffix("~stiff")?;
+            Some(StiffZone {
+                of: osab_solver::Id(of.to_string()),
+                corners: a
+                    .nodes
+                    .iter()
+                    .filter_map(|n| at.get(n.0.as_str()).copied())
+                    .collect(),
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -173,5 +270,51 @@ mod tests {
         };
         assert_eq!(err("analyze", "{"), "json");
         assert_eq!(err("solve", &text), "invalid");
+    }
+
+    #[test]
+    fn stiff_zones_give_the_column_box() {
+        let m = json!({
+            "materials": [{"id": "c", "E": 25e6, "nu": 0.2}],
+            "sections": [{"id": "K", "shape": {"type": "rectangle", "depth": 0.6, "width": 0.4}, "stiff_zone": true}],
+            "area_sections": [{"id": "S", "type": "shell-thin", "material": "c", "thickness": 0.2}],
+            "nodes": [{"id": "1"}, {"id": "2", "x": 6}, {"id": "3", "x": 6, "y": 6}, {"id": "4", "y": 6},
+                      {"id": "b", "x": 3, "y": 3, "z": -3}, {"id": "t", "x": 3, "y": 3}],
+            "frames": [{"id": "C", "type": "frame", "nodes": ["b", "t"], "material": "c", "section": "K"}],
+            "areas": [{"id": "F", "nodes": ["1", "2", "3", "4"], "section": "S"}],
+            "supports": [{"node": "b", "fix": "fixed"}]
+        });
+        let z = stiff_zones_value(m.clone()).unwrap();
+        assert_eq!(z.len(), 1);
+        assert_eq!(z[0].of.0, "C");
+        let (mut xs, mut ys): (Vec<f64>, Vec<f64>) =
+            z[0].corners.iter().map(|p| (p[0], p[1])).unzip();
+        xs.sort_by(f64::total_cmp);
+        ys.sort_by(f64::total_cmp);
+        let span = |v: &[f64]| v[v.len() - 1] - v[0];
+        let mut spans = [span(&xs), span(&ys)];
+        spans.sort_by(f64::total_cmp);
+        assert!(
+            (spans[0] - 0.4).abs() < 1e-9 && (spans[1] - 0.6).abs() < 1e-9,
+            "{spans:?}"
+        );
+        assert!(z[0].corners.iter().all(|p| p[2] == 0.0));
+        let mut off = m;
+        off["sections"][0]["stiff_zone"] = json!(false);
+        assert!(stiff_zones_value(off).unwrap().is_empty());
+        let reply = call("stiff_zones", "{}", None);
+        assert!(reply.starts_with("{\"error\""), "{reply}");
+    }
+
+    #[test]
+    fn estimate_gives_the_equations_and_the_memory() {
+        let m = slab(json!({}));
+        let e = estimate_value(m.clone()).unwrap();
+        assert!(
+            e.equations > 0 && e.needed > 0.0 && e.factor > 0.0 && e.fits,
+            "{e:?}"
+        );
+        let reply = call("estimate", &m.to_string(), None);
+        assert!(reply.starts_with("{\"ok\""), "{reply}");
     }
 }

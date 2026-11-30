@@ -4,7 +4,7 @@ import { setLang } from "../i18n";
 import { normalizeModel, setNodeLoads, setSprings } from "../model/ops";
 import type { Model } from "../model/types";
 import { useStore } from "../state/store";
-import { objectProps, type Prop } from "./ObjectProperties";
+import { multiProps, objectProps, type Prop } from "./ObjectProperties";
 import b05 from "../../../tests/benchmarks/b05_portal_frame/model.json";
 
 setLang("en");
@@ -106,7 +106,7 @@ describe("properties of one object", () => {
     expect(p.Geometry).toMatchObject({ Joint: "2", X: "0 m", Z: "4 m" });
     expect(p.Assignments).toMatchObject({
       Restraints: "Free",
-      Diaphragm: "None",
+      Diaphragm: "From floors",
     });
     expect(p.Assignments.Springs).toMatchObject({
       value: "Specified",
@@ -143,5 +143,23 @@ describe("properties of one object", () => {
     if (z.kind === "number") z.apply(4.5);
     expect(m().nodes.find((n) => n.id === "2")!.z).toBe(4.5);
     expect(useStore.getState().past.length).toBe(4);
+  });
+});
+
+describe("properties of several objects", () => {
+  it("show a shared value or Varies, and an edit changes them all", () => {
+    useStore.getState().load(normalizeModel(b05), "b05.json", null);
+    const m = useStore.getState().model;
+    const rows = multiProps(m, "frame", ["1", "2"]).flatMap((g) => g.rows);
+    const by = (label: string) => rows.find((p) => p.label === label)!;
+    expect(by("Section").value).toBe("Varies");
+    expect(by("Material").value).toBe(m.materials[0].id);
+    const sec = by("Section").edit!;
+    expect(sec.kind === "select" && sec.options[0].label).toBe("Varies");
+    if (sec.kind === "select") sec.apply("BEAM");
+    expect(useStore.getState().model.frames.filter((f) => ["1", "2"].includes(f.id)).map((f) => f.section)).toEqual(["BEAM", "BEAM"]);
+    // One undo step.
+    useStore.getState().undo();
+    expect(useStore.getState().model.frames.map((f) => f.section)).toEqual(["COL", "BEAM", "COL"]);
   });
 });

@@ -1,14 +1,19 @@
 // Response spectrum functions and cases: reading them from a file and the Define dialogs' edits. The
-// analysis itself (and an ASCE 7-16 function's points) is the solver's.
+// analysis itself (and a code function's points) is the solver's.
 
 import { t } from "../i18n";
 import { EditError, caseAndComboIds, checkNewId, combosUsing, renameNotRun } from "./ops";
 import {
+  ASCE722_SITE_CLASSES,
   DIRECTIONAL_COMBINATIONS,
+  KDS_SITES,
+  KDS_ZONES,
   MODAL_COMBINATIONS,
   SITE_CLASSES,
   SPECTRUM_DIRS,
   type Asce716,
+  type Asce722Spectrum,
+  type Kds41Spectrum,
   type Id,
   type Model,
   type SpectrumCase,
@@ -25,17 +30,44 @@ export const DEFAULT_MODES = 12;
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 const pick = <T extends string>(list: readonly T[], v: unknown): T | undefined => (list.includes(v as T) ? (v as T) : undefined);
 
-/** A function from a file: a table, or ASCE 7-16 when it has `asce7_16`. */
+const given = (v: unknown) => v !== undefined && v !== null;
+
+/** The fields of an ASCE 7-22 function that are given (numbers), the site class if it is one of the code's. */
+function readAsce722(a: Record<string, unknown>): Asce722Spectrum {
+  const out: Asce722Spectrum = { tl: num(a.tl) };
+  for (const k of ["sds", "sd1", "sms", "sm1"] as const) if (given(a[k])) out[k] = num(a[k]);
+  const site = pick(ASCE722_SITE_CLASSES, a.site_class);
+  if (site) out.site_class = site;
+  return out;
+}
+
+/** The fields of a KDS function that are given. */
+function readKds(k: Record<string, unknown>): Kds41Spectrum {
+  const out: Kds41Spectrum = {};
+  const zone = pick(KDS_ZONES, k.zone);
+  if (zone) out.zone = zone;
+  const site = pick(KDS_SITES, k.site);
+  if (site) out.site = site;
+  for (const f of ["s", "sds", "sd1", "tl"] as const) if (given(k[f])) out[f] = num(k[f]);
+  if (k.deep_stiff_site === true) out.deep_stiff_site = true;
+  return out;
+}
+
+/** A function from a file: a table, or a code's when it has `asce7_16`, `asce7_22` or `kds41_17_00`. */
 export function readSpectrumFunction(raw: Record<string, unknown>): SpectrumFunction {
   const f: SpectrumFunction = { id: String(raw.id ?? "") };
   if (raw.damping !== undefined && raw.damping !== null) f.damping = num(raw.damping);
   const a = raw.asce7_16 as Record<string, unknown> | undefined;
+  const a22 = raw.asce7_22 as Record<string, unknown> | undefined;
+  const kds = raw.kds41_17_00 as Record<string, unknown> | undefined;
   if (a && typeof a === "object") {
     const asce: Asce716 = { ss: num(a.ss), s1: num(a.s1), tl: num(a.tl), site_class: pick(SITE_CLASSES, a.site_class) ?? "D" };
     if (a.fa !== undefined && a.fa !== null) asce.fa = num(a.fa);
     if (a.fv !== undefined && a.fv !== null) asce.fv = num(a.fv);
     f.asce7_16 = asce;
-  } else f.points = (Array.isArray(raw.points) ? raw.points : []).map((p: unknown[]) => [num(p?.[0]), num(p?.[1])] as [number, number]);
+  } else if (a22 && typeof a22 === "object") f.asce7_22 = readAsce722(a22);
+  else if (kds && typeof kds === "object") f.kds41_17_00 = readKds(kds);
+  else f.points = (Array.isArray(raw.points) ? raw.points : []).map((p: unknown[]) => [num(p?.[0]), num(p?.[1])] as [number, number]);
   return f;
 }
 
@@ -78,8 +110,30 @@ function cleanFunction(f: SpectrumFunction): SpectrumFunction {
     out.asce7_16 = { ss: a.ss, s1: a.s1, tl: a.tl, site_class: a.site_class };
     if (a.fa !== undefined) out.asce7_16.fa = a.fa;
     if (a.fv !== undefined) out.asce7_16.fv = a.fv;
+  } else if (f.asce7_22) out.asce7_22 = readAsce722(f.asce7_22 as unknown as Record<string, unknown>);
+  else if (f.kds41_17_00) {
+    const k = readKds(f.kds41_17_00 as unknown as Record<string, unknown>);
+    if (k.tl === 5) delete k.tl;
+    out.kds41_17_00 = k;
   } else out.points = (f.points ?? []).map(([p, v]) => [p, v]);
   return out;
+}
+
+const positive = (v: number | undefined) => v !== undefined && Number.isFinite(v) && v > 0;
+
+/** An ASCE 7-22 function's checks: SDS and SD1, or SMS and SM1, and TL, all above 0. */
+function checkAsce722(a: Asce722Spectrum) {
+  const design = positive(a.sds) && positive(a.sd1) && a.sms === undefined && a.sm1 === undefined;
+  const mce = positive(a.sms) && positive(a.sm1) && a.sds === undefined && a.sd1 === undefined;
+  if (!(design || mce) || !positive(a.tl)) throw new EditError(t("err.asce22Values"));
+}
+
+/** A KDS function's checks: SDS and SD1, or the zone (or S) and a site class; TL above 0. */
+function checkKds(k: Kds41Spectrum) {
+  if (k.sds !== undefined || k.sd1 !== undefined) {
+    if (!positive(k.sds) || !positive(k.sd1)) throw new EditError(t("err.kdsValues"));
+  } else if (!(k.zone || positive(k.s)) || !k.site || (k.zone && k.s !== undefined)) throw new EditError(t("err.kdsValues"));
+  if (k.tl !== undefined && !positive(k.tl)) throw new EditError(t("err.kdsValues"));
 }
 
 /** Adds or edits a spectrum function. Renaming follows into the spectrum cases. */
@@ -98,7 +152,9 @@ export function setSpectrumFunction(m: Model, oldId: Id | null, f: SpectrumFunct
     if (![a.ss, a.s1, a.tl].every((v) => Number.isFinite(v) && v > 0)) throw new EditError(t("err.asceValues"));
     for (const v of [a.fa, a.fv]) if (v !== undefined && !(Number.isFinite(v) && v > 0)) throw new EditError(t("err.asceCoefficients"));
     if (a.site_class === "F" && (a.fa === undefined || a.fv === undefined)) throw new EditError(t("err.asceSiteF"));
-  } else {
+  } else if (f.asce7_22) checkAsce722(f.asce7_22);
+  else if (f.kds41_17_00) checkKds(f.kds41_17_00);
+  else {
     const p = f.points ?? [];
     if (!p.length) throw new EditError(t("err.spectrumNoPoints"));
     if (!p.every(([x, v]) => Number.isFinite(x) && x >= 0 && Number.isFinite(v))) throw new EditError(t("err.spectrumPoints"));

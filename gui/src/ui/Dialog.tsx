@@ -1,10 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { t } from "../i18n";
-import { useStore } from "../state/store";
+import type { Id } from "../model/types";
+import { useStore, type DialogName } from "../state/store";
 
-/** Open windows, the newest last: Esc closes only the newest (a window opened from inside another). */
+/** Open windows, the one used last at the end: Esc closes only that one (or a window opened from inside it). */
 const open: object[] = [];
+
+/** The window a dialog is shown in (several can be open): its name, the item it was opened on, its place in the stack. */
+export const WindowContext = createContext<{ name: DialogName; item: Id | null; z: number } | null>(null);
+
+/** The item this window was opened on (Define windows: the definition to show first). */
+export const useWindowItem = () => useContext(WindowContext)?.item ?? null;
+
+/** Where each window was moved to (this session), by its name. */
+const places = new Map<string, { x: number; y: number }>();
 
 // Help texts: the explanations in windows and in the side panel (`p.hint` without `note`) show only while help is
 // on. One switch for all of them, kept between sessions; `note` texts (status, values, warnings) always show.
@@ -44,15 +54,19 @@ export function HelpButton() {
 }
 
 /**
- * A modal window with a title, content and buttons; Esc or the × closes it. While points are picked in
- * the view for it, it is hidden (its fields keep their values) and Esc ends the picking instead. A window
- * opened from inside another (with `onClose`) lies on top of it.
+ * A window with a title, content and buttons; Esc or the × closes it. Windows opened from the menus are not modal:
+ * several can be open while the view is used; each is moved by its title bar and resized by its corner, and the one
+ * clicked comes to the front. A window opened from inside another (with `onClose`) is modal on top of it. While
+ * points are picked in the view for it, it is hidden (its fields keep their values) and Esc ends the picking.
  */
 export function Dialog(props: { title: string; children: ReactNode; buttons?: ReactNode; wide?: boolean; onClose?: () => void }) {
-  const close = props.onClose ?? (() => useStore.getState().openDialog(null));
+  const win = useContext(WindowContext);
+  const floating = !!win && !props.onClose;
+  const close = props.onClose ?? (() => (win ? useStore.getState().closeDialog(win.name) : useStore.getState().openDialog(null)));
   const picking = useStore((s) => s.pick !== null);
   const self = useRef({});
   const box = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ x: number; y: number } | null>(() => (floating && win ? (places.get(win.name) ?? null) : null));
   // The ? button shows only on windows that have explanations (looked up after each render).
   const [hasHelp, setHasHelp] = useState(false);
   useLayoutEffect(() => {
@@ -75,21 +89,78 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [close]);
+  /** This window to the front (and the last Esc closes). */
+  const toFront = () => {
+    const me = self.current;
+    if (open[open.length - 1] !== me) {
+      open.splice(open.indexOf(me), 1);
+      open.push(me);
+    }
+    if (win && useStore.getState().dialog !== win.name) useStore.getState().focusDialog(win.name);
+  };
+  /** Dragging the title bar moves the window (kept on screen). */
+  const onTitleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!floating || e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    const el = box.current;
+    if (!el) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    const title = e.currentTarget;
+    title.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const x = Math.min(Math.max(ev.clientX - dx, 40 - r.width), window.innerWidth - 40);
+      const y = Math.min(Math.max(ev.clientY - dy, 0), window.innerHeight - 30);
+      setPlace({ x, y });
+    };
+    const up = (ev: PointerEvent) => {
+      move(ev);
+      if (win) places.set(win.name, { x: Math.min(Math.max(ev.clientX - dx, 40 - r.width), window.innerWidth - 40), y: Math.min(Math.max(ev.clientY - dy, 0), window.innerHeight - 30) });
+      title.removeEventListener("pointermove", move);
+      title.removeEventListener("pointerup", up);
+      title.removeEventListener("pointercancel", up);
+    };
+    title.addEventListener("pointermove", move);
+    title.addEventListener("pointerup", up);
+    title.addEventListener("pointercancel", up);
+  };
+  const frame = (
+    <div
+      ref={box}
+      className={`${props.wide ? "dialog wide" : "dialog"}${floating ? " floating" : ""}`}
+      role="dialog"
+      aria-label={props.title}
+      onPointerDownCapture={floating ? toFront : undefined}
+      style={
+        floating
+          ? {
+              zIndex: 40 + (win?.z ?? 0),
+              // A moved window ends above the bottom of the screen (its body then scrolls, the buttons stay in sight).
+              ...(place ? { left: place.x, top: place.y, maxHeight: `calc(100vh - ${Math.max(place.y, 0) + 8}px)` } : // A new window: in the middle, each further one a little lower and to the right of the others.
+                  { left: `calc(50% + ${28 * (win?.z ?? 0)}px)`, top: `calc(50% + ${28 * (win?.z ?? 0)}px)`, transform: "translate(-50%, -50%)", maxHeight: `calc(88vh - ${56 * (win?.z ?? 0)}px)` }),
+              ...(picking ? { display: "none" } : {}),
+            }
+          : undefined
+      }
+    >
+      <div className="dialog-title" onPointerDown={onTitleDown}>
+        <span>{props.title}</span>
+        <span className="dialog-title-buttons">
+          {hasHelp && <HelpButton />}
+          <button className="dialog-x" onClick={close} aria-label={t("dlg.closeWindow")} title={t("dlg.closeTitle")}>
+            ×
+          </button>
+        </span>
+      </div>
+      <div className="dialog-body">{props.children}</div>
+      {props.buttons && <div className="dialog-buttons">{props.buttons}</div>}
+    </div>
+  );
+  if (floating) return frame;
   return (
     <div className="dialog-backdrop" style={picking ? { display: "none" } : undefined} onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div ref={box} className={props.wide ? "dialog wide" : "dialog"} role="dialog" aria-label={props.title}>
-        <div className="dialog-title">
-          <span>{props.title}</span>
-          <span className="dialog-title-buttons">
-            {hasHelp && <HelpButton />}
-            <button className="dialog-x" onClick={close} aria-label={t("dlg.closeWindow")} title={t("dlg.closeTitle")}>
-              ×
-            </button>
-          </span>
-        </div>
-        <div className="dialog-body">{props.children}</div>
-        {props.buttons && <div className="dialog-buttons">{props.buttons}</div>}
-      </div>
+      {frame}
     </div>
   );
 }

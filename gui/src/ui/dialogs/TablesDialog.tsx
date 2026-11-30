@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { t } from "../../i18n";
 import { backend } from "../../ipc/backend";
+import { hasKind, kindsOfCase, withKind } from "../../ipc/resultCases";
 import type { CaseResult, Id } from "../../model/types";
 import { resultKey, resultLabel } from "../../scene/buildResultsScene";
 import { useStore } from "../../state/store";
@@ -14,7 +15,7 @@ import { useUnits } from "../../units/format";
 import { Dialog } from "../Dialog";
 import { viewRows, type Cell, type SortBy } from "../tables/grid";
 import { workbook } from "../tables/xlsx";
-import { PATTERN_TABLES, TABLE_LABEL, TABLE_TREE, VALUE_TABLES, CASE_TABLES, buildTable, hasTable, type TableData, type TableGroup, type TableId } from "../tables/tableData";
+import { PATTERN_TABLES, TABLE_KINDS, TABLE_LABEL, TABLE_TREE, VALUE_TABLES, CASE_TABLES, buildTable, hasTable, type TableData, type TableGroup, type TableId } from "../tables/tableData";
 
 const num = (v: number) => (v === 0 ? "0" : Number(v.toPrecision(6)).toString());
 
@@ -206,36 +207,54 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
     () => (results?.cases ?? []).flatMap((c, i) => (!props.choice.cases || props.choice.cases.includes(resultKey(c)) ? [{ c, i }] : [])),
     [results, props.choice.cases],
   );
-  const needValues = !!results && tables.some((id) => VALUE_TABLES.includes(id));
-  const [values, setValues] = useState<{ run: number; cases: Map<number, CaseResult> }>({ run, cases: new Map() });
+  // The kinds of results the chosen tables need (each fetched for every chosen case that has it).
+  const needKinds = useMemo(() => (results ? [...new Set(tables.flatMap((id) => (TABLE_KINDS[id] ? [TABLE_KINDS[id]!] : [])))] : []), [results, tables.join()]);
+  const [values, setValues] = useState<{ run: number; cases: Map<number, CaseResult>; done: number; total: number; stopped: boolean }>({ run, cases: new Map(), done: 0, total: 0, stopped: false });
   const [loadError, setLoadError] = useState("");
+  const stopRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    if (!needValues) return;
+    if (!needKinds.length) return;
     let stopped = false;
-    const got = new Map<number, CaseResult>();
-    setValues({ run, cases: got });
-    setLoadError("");
     // The cases as they are now: loading a case elsewhere changes the results object, not the run.
-    const now = useStore.getState().results?.cases ?? [];
-    const chosen = now.flatMap((c, i) => (!props.choice.cases || props.choice.cases.includes(resultKey(c)) ? [{ c, i }] : []));
+    const r = useStore.getState().results!;
+    const chosen = r.cases.flatMap((c, i) => (!props.choice.cases || props.choice.cases.includes(resultKey(c)) ? [{ c, i }] : []));
+    const got = new Map<number, CaseResult>(chosen.map(({ c, i }) => [i, c]));
+    const jobs = needKinds.flatMap((kind) => chosen.filter(({ c }) => kindsOfCase(r, c).includes(kind) && !hasKind(c, kind)).map(({ i }) => ({ kind, i })));
+    let done = 0;
+    setValues({ run, cases: new Map(got), done, total: jobs.length, stopped: false });
+    setLoadError("");
+    stopRef.current = () => {
+      stopped = true;
+      void backend.stopResults();
+      setValues((v) => ({ ...v, stopped: true }));
+    };
     void (async () => {
-      for (const { c, i } of chosen) {
-        if (stopped) return;
+      for (const kind of needKinds) {
+        const want = jobs.filter((j) => j.kind === kind).map((j) => j.i);
+        if (!want.length) continue;
         try {
-          got.set(i, c.pending ? await backend.resultCase(i) : c);
+          // Every case's block made first (all cores on the desktop), then read one by one.
+          const ready = new Set(await backend.makeResults(want, kind));
+          for (const i of want) {
+            if (stopped) return;
+            if (!ready.has(i)) continue;
+            got.set(i, withKind(got.get(i)!, kind, await backend.resultKind(i, kind)));
+            done++;
+            if (!stopped) setValues({ run, cases: new Map(got), done, total: jobs.length, stopped: false });
+          }
         } catch (e) {
           if (!stopped) setLoadError(e instanceof Error ? e.message : String(e));
           return;
         }
-        if (!stopped) setValues({ run, cases: new Map(got) });
       }
     })();
     return () => {
       stopped = true;
     };
-  }, [needValues, run, props.choice.cases]);
+  }, [needKinds, run, props.choice.cases]);
   const loaded = values.run === run ? values.cases : new Map<number, CaseResult>();
-  const loading = needValues && loaded.size < heads.length;
+  // Still reading (until Stop, which shows what came so far).
+  const loading = needKinds.length > 0 && values.run === run && !values.stopped && values.done < values.total;
   const build = (id: TableId) =>
     buildTable(id, {
       model,
@@ -287,11 +306,21 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
       {active === "baseReactions" && <p className="hint">{t("tbl.baseReactionsHint")}</p>}
       {(active === "storyDrifts" || active === "jointDrifts") && <p className="hint">{t("tbl.driftsHint")}</p>}
       {active === "storyForces" && <p className="hint">{t("tbl.storyForcesHint")}</p>}
+      {(active === "diaphragmCm" || active === "modalDiaphragmCm") && <p className="hint">{t("tbl.diaphragmCmHint")}</p>}
+      {active === "diaphragmAccelerations" && <p className="hint">{t("tbl.diaphragmAccelerationsHint")}</p>}
+      {active === "lateralLoads" && <p className="hint">{t("tbl.lateralLoadsHint")}</p>}
       {(active === "pierForces" || active === "spandrelForces") && <p className="hint">{t("tbl.pierForcesHint")}</p>}
       {spectrumShown && <p className="hint">{t("tbl.spectrumHint")}</p>}
       {(active === "frameModifiers" || active === "areaModifiers") && <p className="hint">{t("tbl.modifiersHint")}</p>}
       {loadError && <p className="error">{loadError}</p>}
-      {active && !data && !loadError && <p className="hint note">{t("tbl.loading", { done: loaded.size, all: heads.length })}</p>}
+      {active && !data && !loadError && (
+        <div className="table-progress">
+          <progress max={Math.max(1, values.total)} value={values.done} />
+          <span className="hint note">{t("tbl.loading", { done: values.done, all: values.total })}</span>
+          <button onClick={() => stopRef.current()}>{t("tbl.stop")}</button>
+        </div>
+      )}
+      {values.stopped && values.done < values.total && <p className="hint note">{t("tbl.stopped", { done: values.done, all: values.total })}</p>}
       {active && data && <Grid key={active} id={active} data={data} />}
     </Dialog>
   );

@@ -10,4 +10,7 @@ included in the mesh.
 Hand: reaction totals. OpenSees: OSAB's mesh as plain ShellDKGQ / ShellDKGT elements (no in-plane load, so
 only the plate bending acts, DKQ / DKT as in OSAB): every value.
 
-Reference files: `hand.json` (2 values), `opensees.json` (1,004 values).
+Values extrapolated from 0.5, 0.25 and 0.125 m differ by 0.11 % (median) to 1.2 % and are not used as a 0.1 %
+reference.
+
+Reference files: `hand.json` (2 values), `opensees.json` (1,094 values).

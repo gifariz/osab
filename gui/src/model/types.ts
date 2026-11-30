@@ -11,7 +11,7 @@ export const FORCES = ["fx", "fy", "fz", "mx", "my", "mz"] as const;
 export type ForceName = (typeof FORCES)[number];
 
 /** Active degrees of freedom: space frame, plane frame (X-Z) or plane grid (X-Y). */
-export type Dimension = "3D" | "2D" | "grid";
+export type Dimension = "3D" | "2D" | "grid" | "gravity";
 
 export interface Units {
   force: string;
@@ -33,8 +33,19 @@ export interface Material {
   /** Steel: yield and tensile strength (stress); not used by the analysis. */
   fy?: number;
   fu?: number;
-  /** Concrete: compressive strength f'c (stress); not used by the analysis. */
+  /** Concrete: compressive strength f'c (stress); cracked load cases use it (cracking moment, modular ratio). */
   fc?: number;
+  /** Concrete: modulus of rupture (stress) for cracked load cases; absent = 4 sqrt(f'c) psi (0.332 sqrt(f'c) MPa). */
+  fr?: number;
+  /** Orthotropic moduli in the material axes (an area's local axes); `E`, `G` and `nu` are then e1, g12 and u12. */
+  orthotropic?: Orthotropic;
+}
+
+/** e1 e2 e3, u12 u13 u23 (u12: the strain along 1 from a stress s22 along 2 is -u12 s22 / e2), g12 g13 g23. */
+export interface Orthotropic {
+  E: [number, number, number];
+  nu: [number, number, number];
+  G: [number, number, number];
 }
 
 /** Frame property modifiers, in the usual order: factors on section values, mass and weight. */
@@ -59,6 +70,12 @@ export type AreaModifier = (typeof AREA_MODIFIERS)[number];
 export type AreaModifiers = Partial<Record<AreaModifier, number>>;
 
 /** I33 = bending about local 3 (major for a beam), As2/As3 = shear areas. */
+/** A nonprismatic section's segments (docs/MODEL_FORMAT.md): each from a start to an end section, an absolute
+ * `length` or a share `var_length` of the clear length, and how EI33 and EI22 vary along it. */
+export interface Nonprismatic {
+  segments: { start: Id; end: Id; length?: number; var_length?: number; ei33?: "linear" | "parabolic" | "cubic"; ei22?: "linear" | "parabolic" | "cubic" }[];
+}
+
 export interface Section {
   id: Id;
   A: number;
@@ -80,6 +97,20 @@ export interface Section {
   self_weight?: number;
   /** The shape it was made from; the analysis works the numbers out from it again. */
   shape?: ShapeSpec;
+  /** Automatic stiff zone: the analysis adds a Stiff floor area the size of the section at the top of each column using it. */
+  stiff_zone?: boolean;
+  /** Bars of a concrete beam in cracked load cases (with the cracking settings' `crack_beams`). */
+  beam_bars?: BeamBars;
+  /** A nonprismatic section: segments from a start to an end section (it has no properties of its own; A, I and J are 0). */
+  nonprismatic?: Nonprismatic;
+}
+
+/** A concrete beam's bars in cracked load cases: the depths of the top and bottom bars' centres from those faces, and their areas (absent: 0.33% of width x depth). */
+export interface BeamBars {
+  cover_top: number;
+  cover_bottom: number;
+  top?: number;
+  bottom?: number;
 }
 
 /** A pier label: walls and columns with the same label at a story make one pier (forces at its top and bottom). */
@@ -123,8 +154,11 @@ export interface ModelNode {
    * special is deleted when an edit leaves it with nothing attached. Joints drawn alone are special.
    */
   special?: boolean;
-  /** Rigid diaphragm of this joint. */
-  diaphragm?: Id;
+  /**
+   * Diaphragm of this joint: a diaphragm's name, or "disconnect" (kept out of the diaphragm of the floors it
+   * lies in); absent = from its floors.
+   */
+  diaphragm?: Id | "disconnect";
 }
 
 /**
@@ -178,7 +212,25 @@ export interface Frame {
   pier?: Id;
   /** Spandrel label (horizontal frames). */
   spandrel?: Id;
+  /** Consider in cracked load cases (a concrete beam, when the cracking settings let beams crack): false keeps it at its full stiffness there. Absent = yes. */
+  cracking?: boolean;
+  /** A piece of a nonprismatic object: the part of its variation (shares of the object's clear length). Kept as read. */
+  nonprismatic_part?: { from: number; to: number; length: number };
+  /** Output stations along each of its elements (Assign > Frame > Output Stations). Absent = the middle of the clear length. */
+  output_stations?: OutputStations;
+  /**
+   * A piece of a frame the analysis's mesh step split (a file the analysis wrote): the frame object it belongs to,
+   * whose mass goes to the object's own two ends and whose beam design takes the object's pattern live load. Kept as
+   * read; a copy made by Replicate gets none.
+   */
+  object?: Id;
 }
+
+/**
+ * Output stations along each element of a frame: the ends of its clear part and that part divided into equal pieces
+ * no longer than `max_spacing` (a length), or into at least `min_number` stations (a whole number, 1 or more).
+ */
+export type OutputStations = { max_spacing: number } | { min_number: number };
 
 /** Line spring property: stiffness per unit length along local 1, 2, 3 and about local 1. Absent = 0. */
 export interface LineSpringProp {
@@ -228,7 +280,11 @@ export interface Support {
   fix: Fix;
 }
 
-export type NodeLoad = { node: Id } & Partial<Record<ForceName, number>>;
+/**
+ * A joint load; `step`: on a pattern of several steps (a seismic pattern's directions, a wind pattern's cases, user
+ * story loads' sets), the one step (1, 2, ...) it belongs to (absent = every step).
+ */
+export type NodeLoad = { node: Id; step?: number } & Partial<Record<ForceName, number>>;
 
 /** Joint spring stiffness in global axes: ux uy uz force/length, rx ry rz force·length/rad. */
 export type Spring = { node: Id } & Partial<Record<Dof, number>>;
@@ -283,9 +339,28 @@ export interface Link {
   id: Id;
   /** Label by plan position, the same on every story (J, C/B/D, L, F/W and a number; see labels.ts). */
   label?: string;
-  type: "rigid";
-  /** End i, end j (same end-order rule as members). */
+  /** "rigid": the two joints move as one body; "linear": six springs or fixed directions from `property`. */
+  type: "rigid" | "linear";
+  /** End i, end j (rigid links: the members' end-order rule; linear links: as drawn). */
   nodes: [Id, Id];
+  /** A linear link's property (one of `link_properties`). */
+  property?: Id;
+  /** A linear link's local axes 2 and 3 turned about 1, degrees (absent = 0). */
+  angle?: number;
+}
+
+/** The six directions of a linear link, in its local axes. */
+export const LINK_DIRS = ["U1", "U2", "U3", "R1", "R2", "R3"] as const;
+export type LinkDir = (typeof LINK_DIRS)[number];
+
+/** A linear link property: each direction fixed, a spring (`stiffness`) or free. */
+export interface LinkProperty {
+  id: Id;
+  fixed?: LinkDir[];
+  stiffness?: Partial<Record<LinkDir, number>>;
+  /** Where the shears U2 and U3 are measured, as a distance from end j (absent = 0). */
+  dj2?: number;
+  dj3?: number;
 }
 
 /** Global X/Y/Z or local 1/2/3. */
@@ -344,6 +419,8 @@ export interface AreaSection {
   modifiers?: AreaModifiers;
   /** One-way load distribution (Membrane only): loads span along local axis 1. Absent = two-way. */
   one_way?: boolean;
+  /** Automatic stiff zone: the analysis adds a Stiff floor strip along the top edge of each wall using it. */
+  stiff_zone?: boolean;
   /**
    * Deck sections only: always Membrane and one-way; `material` is the fill's concrete and `thickness` the
    * total depth (for drawing); weight and stiffness come from the deck (model/deck.ts).
@@ -368,6 +445,12 @@ export interface UserMesh {
  * one. Meshed areas may have any number of corners (edges not crossing); unmeshed ones 3 or 4,
  * convex.
  */
+/** A shell load set: downward pressures (force / area) by load pattern; areas name one with `load_set`. */
+export interface ShellLoadSet {
+  id: Id;
+  loads: { pattern: Id; q: number }[];
+}
+
 export interface Area {
   id: Id;
   /** Label by plan position, the same on every story (J, C/B/D, L, F/W and a number; see labels.ts). */
@@ -397,6 +480,10 @@ export interface Area {
   pier?: Id;
   /** Spandrel label (vertical walls). */
   spandrel?: Id;
+  /** Consider in cracked load cases: false keeps this floor at its full stiffness there. Absent = yes. */
+  cracking?: boolean;
+  /** Shell load set (one of the model's `shell_load_sets`): its pressures act here, downward, in their patterns. */
+  load_set?: Id;
 }
 
 /** Floor mesh types. */
@@ -476,7 +563,7 @@ export const PATTERN_TYPES = [
 ] as const;
 export type PatternType = (typeof PATTERN_TYPES)[number];
 
-/** A user wind load: Fx, Fy, Mz at (x, y) on the floor of `diaphragm` at `story`. */
+/** A user wind (or seismic) load: Fx, Fy, Mz at (x, y) on the floor of `diaphragm` at `story`. */
 export interface WindLoad {
   story: Id;
   diaphragm: Id;
@@ -485,6 +572,182 @@ export interface WindLoad {
   mz?: number;
   x: number;
   y: number;
+  /** Load set (1, 2, …; absent = 1): a pattern with several sets has one step per set. */
+  set?: number;
+  /** User seismic loads at the centre of mass: accidental eccentricity as a ratio of the diaphragm's width. */
+  ecc_ratio?: number;
+}
+
+/**
+ * What an automatic lateral load pattern is: user story forces (wind or seismic), ASCE 7-16 loads, ASCE 7-22
+ * loads (wind or seismic), KDS 41 17 00 seismic loads or KDS 41 12 00 wind loads.
+ */
+export type AutoLateral = "user-wind" | "user-seismic" | "asce7-16" | "asce7-22" | "kds41-17-00" | "kds41-12-00";
+
+/** Every kind of automatic lateral loads, as the model format has them. */
+export const AUTO_LATERAL: readonly AutoLateral[] = ["user-wind", "user-seismic", "asce7-16", "asce7-22", "kds41-17-00", "kds41-12-00"];
+
+
+/** An area's wind pressure coefficient (wind exposure from areas). */
+export interface AreaCp {
+  area: Id;
+  cp: number;
+  face?: "windward" | "leeward";
+}
+
+/** One direction of an ASCE 7-16 seismic pattern: X or Y, with + or - eccentricity or none. */
+export interface SeismicDirection {
+  dir: "X" | "Y";
+  eccentricity?: 1 | -1;
+}
+
+/** A seismic pattern's eccentricity at a story and diaphragm given as a distance. */
+export interface EccOverride {
+  story: Id;
+  diaphragm: Id;
+  distance: number;
+}
+
+/** ASCE 7-16 seismic loads (equivalent lateral force) of a Seismic pattern (docs/MODEL_FORMAT.md). */
+export interface Asce716Seismic {
+  dir?: "X" | "Y";
+  eccentricity?: 1 | -1;
+  /** Several directions: one step each (instead of `dir` and `eccentricity`). */
+  directions?: SeismicDirection[];
+  ecc_ratio?: number;
+  /** Eccentricity overwrites: a distance instead of the ratio times the width, per story and diaphragm. */
+  ecc_overrides?: EccOverride[];
+  period: "user" | "approximate" | "program";
+  t?: number;
+  ct?: number;
+  x?: number;
+  ss: number;
+  s1: number;
+  tl: number;
+  site?: "A" | "B" | "C" | "D" | "E";
+  fa?: number;
+  fv?: number;
+  r: number;
+  omega?: number;
+  cd?: number;
+  ie?: number;
+  top_story?: Id;
+  bottom_story?: Id;
+}
+
+/**
+ * ASCE 7-22 or KDS 41 17 00 seismic loads (equivalent lateral force) of a Seismic pattern (docs/MODEL_FORMAT.md,
+ * `seismic_spectrum`): directions, eccentricity, period and story range as for ASCE 7-16; the design values SDS and
+ * SD1 (ASCE 7-22 Method 2, or KDS given), the spectrum's points (ASCE 7-22 Method 1) or the zone and site class
+ * (KDS).
+ */
+export interface SeismicSpectrum {
+  dir?: "X" | "Y";
+  eccentricity?: 1 | -1;
+  directions?: SeismicDirection[];
+  ecc_ratio?: number;
+  ecc_overrides?: EccOverride[];
+  period?: "user" | "approximate" | "program";
+  t?: number;
+  ct?: number;
+  x?: number;
+  /** ASCE 7-22: 2 (absent: SDS and SD1) or 1 (`spectrum`). */
+  method?: 1 | 2;
+  sds?: number;
+  sd1?: number;
+  /** ASCE 7-22: the mapped S1 for the minimum Cs (absent = 0). */
+  s1?: number;
+  tl?: number;
+  /** ASCE 7-22 Method 1: the spectrum's points (T in s, Sa in g). */
+  spectrum?: [number, number][];
+  /** KDS: the seismic zone ("User" with `s`), the site class and a deep stiff site. */
+  zone?: "I" | "II" | "User";
+  s?: number;
+  site?: (typeof KDS_SITES)[number];
+  deep_stiff_site?: boolean;
+  r: number;
+  ie: number;
+  omega?: number;
+  cd?: number;
+  top_story?: Id;
+  bottom_story?: Id;
+}
+
+/** A diaphragm's wind width and depth at a story, and where its wind force acts. */
+export interface WindWidth {
+  story: Id;
+  diaphragm: Id;
+  width: number;
+  depth: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * ASCE 7-16 wind loads of a Wind pattern (docs/MODEL_FORMAT.md); `speed` in mph. The same settings serve ASCE 7-22
+ * and KDS 41 12 00 (`speed` V0 in m/s, `exposure` the terrain A to D, `importance` Iw).
+ */
+export interface Asce716Wind {
+  angle: number;
+  case?: 1 | 2 | 3 | 4;
+  e1?: number;
+  e2?: number;
+  speed: number;
+  exposure?: "A" | "B" | "C" | "D";
+  kzt?: number;
+  ke?: number;
+  gust?: number;
+  kd?: number;
+  /** KDS 41 12 00: the importance factor Iw. */
+  importance?: number;
+  /** KDS 41 12 00: a flexible building (its gust factor from the modal case), and its damping ratio. */
+  flexible?: boolean;
+  damping?: number;
+  /** KDS 41 12 00: a high-rise building, its across-wind and torsional loads (steps), their damping ratios and the
+   *  high-rise scale factors. */
+  high_rise?: boolean;
+  across?: boolean;
+  torsion?: boolean;
+  damping_across?: number;
+  damping_torsion?: number;
+  scale_along?: number;
+  scale_across?: number;
+  scale_torsion?: number;
+  /** KDS 41 12 00: the simplified procedure and its environment factor Ce. */
+  simplified?: boolean;
+  ce?: number;
+  /** KDS 41 12 00: the user's gust factor, mode shape exponent, height, width and depth. */
+  gd?: number;
+  beta?: number;
+  height?: number;
+  width?: number;
+  depth?: number;
+  /** KDS 41 12 00: the user's natural frequencies (Hz) of the modes along X and Y. */
+  frequency_x?: number;
+  frequency_y?: number;
+  top_story?: Id;
+  bottom_story?: Id;
+  parapet?: number;
+  cp_windward?: number;
+  cp_leeward?: number;
+  /** ASCE 7-22: the pressure coefficients of the second wind (with the first pair). */
+  cp_windward_second?: number;
+  cp_leeward_second?: number;
+  widths?: WindWidth[];
+  /** The twelve load cases of the code as one multi-step pattern. */
+  all_cases?: boolean;
+  /**
+   * Wind exposure from the areas listed in `area_cp`, (KDS 41 12 00) from the frame objects with `solidity`, or
+   * both (absent = from the diaphragms).
+   */
+  exposure_from?: "areas" | "frames" | "areas-and-frames";
+  area_cp?: AreaCp[];
+  solidity?: number;
+  /** KDS 41 12 00: the wind response for serviceability, and the damping ratios of its peak accelerations. */
+  response?: boolean;
+  damping_accel?: number;
+  damping_accel_across?: number;
+  damping_accel_torsion?: number;
 }
 
 /** A load pattern: the loads, a type and a self-weight multiplier. */
@@ -496,13 +759,21 @@ export interface LoadPattern {
   node_loads: NodeLoad[];
   frame_loads: FrameLoad[];
   area_loads: AreaLoad[];
-  /** "user-wind" on a Wind pattern: its `wind_loads` (story forces). */
-  auto?: "user-wind";
+  /**
+   * Automatic lateral loads: "user-wind" (a Wind pattern) or "user-seismic" (a Seismic pattern) with
+   * `wind_loads` (story forces); "asce7-16" with `wind` (a Wind pattern) or `seismic` (a Seismic pattern);
+   * "asce7-22" with `wind` (Wind) or `seismic_spectrum` (Seismic); "kds41-17-00" with `seismic_spectrum`;
+   * "kds41-12-00" with `wind` (Wind).
+   */
+  auto?: AutoLateral;
   wind_loads?: WindLoad[];
+  seismic?: Asce716Seismic;
+  seismic_spectrum?: SeismicSpectrum;
+  wind?: Asce716Wind;
   /** Where the user wind loads act (absent = each diaphragm's centre of mass). */
   wind_point?: "coordinates";
   /** How they reach a semi-rigid diaphragm (absent = into the floor under the point). */
-  wind_semi_rigid?: "mass" | "nearest-joint";
+  wind_semi_rigid?: "mass" | "nearest-joint" | "mass-moments";
   /** Kept for automatic combinations; no effect now. */
   reversible?: boolean;
 }
@@ -511,6 +782,79 @@ export interface LoadPattern {
 export interface LoadCase {
   id: Id;
   loads: { pattern: Id; scale: number }[];
+  /** A short-term cracked floor case (needs the model's `cracking`); absent = linear. */
+  cracked?: CrackedCase;
+}
+
+/**
+ * A cracked load case's convergence: it stops when the largest vertical displacement changes by less than
+ * `tolerance` (relative) from one analysis to the next, or after `max_iterations` analyses.
+ */
+export interface CrackedCase {
+  tolerance?: number;
+  max_iterations?: number;
+  /** Convergence by story: each story's floors stop changing once that story's own sag has settled. */
+  by_story?: boolean;
+  /** Strict convergence: no floor element's factor changing by the tolerance or more and no joint's vertical displacement by more than the tolerance of the largest (wins over `by_story`). */
+  strict?: boolean;
+  /** Once cracked, stays cracked: no stepping back toward the uncracked section (no two-state cycle). */
+  stay_cracked?: boolean;
+}
+export const CRACKED_DEFAULTS = { tolerance: 0.005, max_iterations: 30 } as const;
+/** The bars' modulus when `cracking.rebar_E` is absent: 29,000 ksi, in kN/m² (the solver's default). */
+export const REBAR_E_DEFAULT = 29e6 * 6.894757293168361;
+
+/** Bars everywhere at the top or bottom of floors, in both directions: one bar's area and the spacing. */
+export interface CrackingBars {
+  bar_area: number;
+  spacing: number;
+}
+
+/** The bars of cracked floors (lengths in the model's units, `rebar_E` a stress). */
+export interface Cracking {
+  /** Least bar area in tension as a ratio of the thickness per unit width; absent = 0.0018. */
+  min_tension_ratio?: number;
+  cover_top: number;
+  cover_bottom: number;
+  /** For the bars' depths: the inner layer lies one bar diameter deeper. */
+  bar_diameter: number;
+  /** The local direction with the inner bars; absent = "2". */
+  inner?: "1" | "2";
+  /** The bars' modulus; absent = 29,000 ksi. */
+  rebar_E?: number;
+  top?: CrackingBars;
+  bottom?: CrackingBars;
+  /** Convergence by story for every cracked load case: each story's floors stop changing once that story's own sag has settled. */
+  by_story?: boolean;
+  /** Strict convergence: no floor element's factor changing by the tolerance or more and no joint's vertical displacement by more than the tolerance of the largest (wins over `by_story`). */
+  strict?: boolean;
+  /** Once cracked, stays cracked: no stepping back toward the uncracked section (no two-state cycle). */
+  stay_cracked?: boolean;
+  /** A floor triangle's moments averaged as a 4-node element's with its third corner repeated (that corner counts twice). */
+  triangles_as_quads?: boolean;
+  /** Concrete beams crack too (horizontal rectangular concrete frames, on I33). */
+  crack_beams?: boolean;
+  /** Columns, braces and walls do not shorten in cracked cases (axial stiffness times 1000); absent = as modelled. */
+  rigid_vertical?: boolean;
+  /** Depths of a beam's top and bottom bar centres from those faces where its section gives no `beam_bars`; absent = 60 mm. */
+  beam_cover_top?: number;
+  beam_cover_bottom?: number;
+  /** Floor bars from a slab design of these combinations: each floor element's bars at least what the design requires. */
+  designed?: SlabDesign;
+}
+
+/** The slab design behind designed floor bars. */
+export interface SlabDesign {
+  /** Design combinations (Linear Add of linear cases) or load cases. */
+  combos: Id[];
+  /** Bars' yield strength. */
+  fy: number;
+  /** Strength reduction factor for flexure; absent = 0.9. */
+  phi?: number;
+  /** Axial compression that would lower the bars left out; absent = counted. */
+  ignore_beneficial_axial?: boolean;
+  /** Pattern live load factor of the beam design; absent = 0.75. */
+  pattern_live_factor?: number;
 }
 
 export const SITE_CLASSES = ["A", "B", "C", "D", "E", "F"] as const;
@@ -528,12 +872,48 @@ export interface Asce716 {
   fv?: number;
 }
 
-/** A response spectrum function: value (no units) against period, a table or ASCE 7-16; damping absent = 0.05. */
+/** Site classes of ASCE 7-22 (kept with a function; they change nothing in its values). */
+export const ASCE722_SITE_CLASSES = ["A", "B", "BC", "C", "CD", "D", "DE", "E"] as const;
+
+/**
+ * The ASCE 7-22 two-period spectrum: the design spectrum from `sds` and `sd1`, or the MCER spectrum from `sms` and
+ * `sm1` (in g), with TL in s.
+ */
+export interface Asce722Spectrum {
+  sds?: number;
+  sd1?: number;
+  sms?: number;
+  sm1?: number;
+  tl: number;
+  site_class?: (typeof ASCE722_SITE_CLASSES)[number];
+}
+
+/** KDS 41 17 00 seismic zones and site classes. */
+export const KDS_ZONES = ["I", "II"] as const;
+export const KDS_SITES = ["S1", "S2", "S3", "S4", "S5"] as const;
+
+/**
+ * The KDS 41 17 00:2022 design spectrum: S from the `zone` or given (`s`) with the site class `site` (and a deep
+ * stiff site: Fv × 0.8), or `sds` and `sd1` given; TL in s (absent = 5).
+ */
+export interface Kds41Spectrum {
+  zone?: (typeof KDS_ZONES)[number];
+  s?: number;
+  site?: (typeof KDS_SITES)[number];
+  deep_stiff_site?: boolean;
+  sds?: number;
+  sd1?: number;
+  tl?: number;
+}
+
+/** A response spectrum function: value (no units) against period, a table or a code's; damping absent = 0.05. */
 export interface SpectrumFunction {
   id: Id;
   damping?: number;
   points?: [number, number][];
   asce7_16?: Asce716;
+  asce7_22?: Asce722Spectrum;
+  kds41_17_00?: Kds41Spectrum;
 }
 
 export const SPECTRUM_DIRS = ["X", "Y", "Z"] as const;
@@ -575,6 +955,11 @@ export interface LoadCombination {
 export interface GridLine {
   label: string;
   coord: number;
+  /** Drawn in the views (missing = yes). */
+  visible?: boolean;
+  /** Where its bubble (name) is: at its low end ("start") or its high end ("end"); missing: X lines at the end,
+   * Y lines at the start. */
+  bubble?: "start" | "end";
 }
 
 export interface Story {
@@ -582,11 +967,46 @@ export interface Story {
   z: number;
 }
 
+/** A general grid line: from (x1, y1) to (x2, y2) in its system's coordinates. */
+export interface GeneralLine {
+  label: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  visible?: boolean;
+  /** Its bubble past its start or (missing) its end. */
+  bubble?: "start" | "end";
+}
+
+/** A further grid system: its lines in its own coordinates, placed at (x0, y0) and turned by `rotation` degrees
+ * (counterclockwise) about it, on the stories from `bottom` to `top` (both missing: every story). */
+export interface GridSystem {
+  name: string;
+  x0?: number;
+  y0?: number;
+  rotation?: number;
+  top?: Id;
+  bottom?: Id;
+  x: GridLine[];
+  y: GridLine[];
+  general?: GeneralLine[];
+}
+
 /** Grid: X lines A, B, C…; Y lines 1, 2, 3…; stories Base, Story1… */
 export interface Grid {
   x: GridLine[];
   y: GridLine[];
   stories: Story[];
+  /** Reference planes: extra heights for plan views (not stories). */
+  planes?: Story[];
+  /** The main grid system's name (missing: G1) and its general lines. */
+  name?: string;
+  general?: GeneralLine[];
+  /** Further grid systems. */
+  systems?: GridSystem[];
+  /** Grid bubbles' diameter, model length (missing: 1.25 m); their names are sized with them. */
+  bubble?: number;
 }
 
 /** Section shape a frame section was made from (for drawing it in the extruded view). */
@@ -645,15 +1065,28 @@ export interface Model {
   modal?: ModalCase;
   /** P-Delta options; absent = none. */
   p_delta?: PDelta;
+  /** Shell load sets (areas name one with `load_set`); absent = none. */
+  shell_load_sets?: ShellLoadSet[];
+  /** The bars of cracked floors, for cracked load cases; absent = none. */
+  cracking?: Cracking;
   /** When the structure has no stiffness in some direction: go on with a warning (absent) or stop. */
   on_instability?: "continue" | "stop";
   links: Link[];
+  /** Linear link properties. */
+  link_properties?: LinkProperty[];
   area_sections: AreaSection[];
   areas: Area[];
   /** Absent = the defaults. Areas analysed as one element are set per area (`Area.mesh` "none"). */
   mesh?: MeshSettings;
   /** Absent = 1 and 20 degrees. */
   angle_limits?: AngleLimits;
+  /**
+   * Concrete beams whose section's torsion modifier is 1 are analysed with this factor times the frame's own
+   * torsion modifier; other sections and beams of other materials as given; absent = none.
+   */
+  beam_torsion_factor?: number;
+  /** Merge tolerance (a length): a joint less than a tenth of it off an area edge is tied to it; absent = 1 mm. */
+  merge_tolerance?: number;
   /** Rigid diaphragms (a new model has D1, unassigned). */
   diaphragms?: Diaphragm[];
   /** Story levels for the solver (diaphragms are per story); written from the grid. */
@@ -706,7 +1139,13 @@ export type ShellComponent = (typeof SHELL_COMPONENTS)[number];
 export type ShellCorner = { node: Id } & Record<ShellComponent, number>;
 
 /** What a shell contour shows: a component, or a principal / resultant value made from them. */
-export const SHELL_VIEWS = ["F11", "F22", "F12", "FMAX", "FMIN", "M11", "M22", "M12", "MMAX", "MMIN", "V13", "V23", "VMAX"] as const;
+export const SHELL_VIEWS = [
+  "F11", "F22", "F12", "FMAX", "FMIN", "M11", "M22", "M12", "MMAX", "MMIN", "V13", "V23", "VMAX",
+  // Stresses at the top face (+3 side) and the bottom face, and the average transverse shear stresses.
+  "S11T", "S22T", "S12T", "SMAXT", "SMINT", "SVMT", "S11B", "S22B", "S12B", "SMAXB", "SMINB", "SVMB", "S13", "S23",
+] as const;
+/** Stress components (they need the element's thickness). */
+export const isStress = (v: ShellView) => v.startsWith("S");
 export type ShellView = (typeof SHELL_VIEWS)[number];
 
 /** Forces of one shell element (not averaged between elements): per unit length in the area's local axes. */
@@ -718,12 +1157,21 @@ export interface ShellResult {
   corners: ShellCorner[];
 }
 
+/**
+ * The kinds of a case's results the window loads one by one (results on request, docs/phases/RESULTS_DESIGN.md):
+ * primary (displacements, reactions), frames (frame and link stations), shells (shell corners), stories (story
+ * forces and drifts, joint drifts), piers (pier and spandrel forces).
+ */
+export type ResultKind = "primary" | "frames" | "shells" | "stories" | "piers";
+export const RESULT_KINDS: readonly ResultKind[] = ["primary", "frames", "shells", "stories", "piers"];
+
 export interface CaseResult {
   id: Id;
   /** Set for a load combination: its type. */
   combination?: ComboType;
   /** For a combination with a maximum and a minimum: which one this is. */
-  step?: "max" | "min";
+  /** "max" / "min" of a combination with two values, or the step (1, 2, …) of a multi-step case. */
+  step?: number | "max" | "min";
   /** A response spectrum case: every value is a size (positive). */
   spectrum?: true;
   /** Sum of the support reactions and spring forces about the origin: FX FY FZ MX MY MZ. */
@@ -734,9 +1182,17 @@ export interface CaseResult {
   story_drifts?: StoryDrift[];
   /** P VX VY T MX MY that the structure below puts on the part above, at each story's top and bottom cut. */
   story_forces?: StoryForce[];
+  /** Each diaphragm's motion at its centre of mass, per story. */
+  diaphragm_cm?: DiaphragmMotion[];
+  /** Spectrum cases: each diaphragm's largest joint accelerations, per story. */
+  diaphragm_accelerations?: DiaphragmAcceleration[];
   /** P V2 V3 T M2 M3 of each pier at its top and bottom, of each spandrel at its left and right end. */
   pier_forces?: PierForce[];
   spandrel_forces?: SpandrelForce[];
+  /** The automatic lateral loads the case applied (code seismic and wind patterns); part of the case's summary. */
+  lateral_loads?: LateralLoad[];
+  /** A KDS 41 12 00 wind pattern's response per story (patterns with `response`); part of the case's summary. */
+  wind_response?: WindResponse[];
   displacements: ({ node: Id } & Disp)[];
   reactions: ({ node: Id } & Force)[];
   frames: ElementResult[];
@@ -744,10 +1200,18 @@ export interface CaseResult {
   links?: ElementResult[];
   /** Shell forces per element corner (one element per area in Phase 3a). */
   shells?: ShellResult[];
-  /** Its values are not loaded yet (results on demand, `ipc/resultCases.ts`): the tables are empty. */
+  /** A cracked case: the bending factors of its last analysis, per floor shell element (local 1 and 2). */
+  cracked?: { element: Id; m11: number; m22: number }[];
+  /** A cracked case with cracking beams: the factor on I33 of its last analysis, per beam frame element. */
+  cracked_beams?: { element: Id; i33: number }[];
+  /** None of its values is loaded yet (results on request, `ipc/resultCases.ts`): the tables are empty. */
   pending?: true;
-  /** The case has shell forces (set in a summary, where `shells` is empty). */
+  /** The kinds of its values loaded so far (missing: all, as a case read from a results file). */
+  kinds?: ResultKind[];
+  /** The case has shell forces, frame and link results (set in a summary, where the lists are empty). */
   has_shells?: boolean;
+  has_frames?: boolean;
+  has_links?: boolean;
   /** Global checks; none for an envelope (max/min). */
   equilibrium?: {
     applied: number[];
@@ -755,6 +1219,38 @@ export interface CaseResult {
     relative_error: number;
     residual: number;
   };
+}
+
+/**
+ * One automatic lateral load as the case applied it: the forces of `pattern` at `story` on `diaphragm` (missing:
+ * the joints in no diaphragm at that story) summed, FX and FY acting at (`x`, `y`) at the story's level, and the
+ * moment MZ besides (wind torsion, seismic eccentricity). Scaled as in the case.
+ */
+export interface LateralLoad {
+  pattern: Id;
+  story: Id;
+  diaphragm?: Id;
+  fx: number;
+  fy: number;
+  mz: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * A KDS 41 12 00 wind pattern's response at a story (serviceability): the peak displacements (length) and
+ * accelerations (length/s²) along and across the wind, the torsional rotation (rad) and angular acceleration
+ * (rad/s²); the across-wind and torsional ones only for a high-rise building with those loads. Not scaled by the case.
+ */
+export interface WindResponse {
+  pattern: Id;
+  story: Id;
+  along_disp: number;
+  along_accel: number;
+  across_disp?: number;
+  across_accel?: number;
+  rotation?: number;
+  rotation_accel?: number;
 }
 
 export interface JointDrift {
@@ -775,6 +1271,26 @@ export interface StoryForce {
   story: string;
   top: number[];
   bottom: number[];
+}
+
+/**
+ * A diaphragm's motion at its centre of mass at one story: UX, UY, RZ (global), the centre's X, Y, Z, its mass
+ * X, Y and mass moment of inertia about Z (zero on a semi-rigid floor), and the joint whose motion was carried there.
+ */
+export interface DiaphragmMotion {
+  story: string;
+  diaphragm: Id;
+  u: number[];
+  point: number[];
+  mass: number[];
+  joint: Id;
+}
+
+/** A spectrum case's largest acceleration of a diaphragm's joints at one story: UX UY UZ RX RY RZ. */
+export interface DiaphragmAcceleration {
+  story: string;
+  diaphragm: Id;
+  max: number[];
 }
 
 export interface PierForce {
@@ -845,6 +1361,18 @@ export interface Results {
   /** Piers' axis angles and cut centroids, spandrels' cut centroids. */
   pier_sections?: PierSection[];
   spandrel_sections?: SpandrelSection[];
+  /** Designed floor bars per unit width (cracked cases with designed bars): bottom and top, local directions 1 and 2. */
+  slab_design?: { element: Id; bottom: [number, number]; top: [number, number] }[];
+  /** Beams with designed bars in cracked cases: each beam element's required top and bottom bars (area), and why the section cannot carry some design combination. */
+  beam_design?: { element: Id; top: number; bottom: number; failed?: string }[];
+  /** Some case has story results, pier forces, spandrel forces (set in a summary: the tables offer themselves). */
+  has_stories?: boolean;
+  has_piers?: boolean;
+  has_spandrels?: boolean;
+  /** Joint directions with (almost) no stiffness: the results are not reliable at and near them. */
+  instabilities?: { node: Id; dof: string; digits_lost: number }[];
+  /** Cases that failed (a modal case that did not converge), with why; the other cases have results. */
+  failed?: { case: Id; reason: string }[];
 }
 
 /** One row of the centres of mass and rigidity (semi-rigid: masses 0 and the centre of mass only). */
@@ -877,6 +1405,8 @@ export interface ModeResult {
   static_mode?: boolean;
   /** Joint displacements at unit modal mass. */
   shape: ModeShape;
+  /** Each diaphragm's motion at its centre of mass in the mode's shape, per story. */
+  diaphragm_cm?: DiaphragmMotion[];
   /** The shape is not here yet (the desktop app sends it when a view shows the mode): empty until loaded. */
   pending?: boolean;
 }

@@ -1,7 +1,7 @@
 //! Model file format (JSON). See docs/MODEL_FORMAT.md for the user-facing description.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::Error;
@@ -57,6 +57,11 @@ pub enum Dimension {
     /// UZ, RX and RY are active. Every node needs the same Z.
     #[serde(rename = "grid")]
     Grid,
+    /// A 3D model with vertical loads only: UX, UY and RZ are restrained everywhere (UZ, RX, RY active), on any
+    /// number of levels. Floors deflect, columns and walls shorten and bend with the floors' rotations; nothing
+    /// sways.
+    #[serde(rename = "gravity")]
+    Gravity,
 }
 
 impl Dimension {
@@ -64,9 +69,14 @@ impl Dimension {
     pub fn inactive(&self) -> &'static [usize] {
         match self {
             Dimension::TwoD => &[1, 3, 5],
-            Dimension::Grid => &[0, 1, 5],
+            Dimension::Grid | Dimension::Gravity => &[0, 1, 5],
             Dimension::ThreeD => &[],
         }
+    }
+
+    /// UX, UY and RZ held at every joint (a plane grid, or a gravity-only 3D model): no lateral DOFs.
+    pub fn no_lateral(&self) -> bool {
+        matches!(self, Dimension::Grid | Dimension::Gravity)
     }
 
     /// Words for messages ("a 2D model", "a plane grid model").
@@ -74,6 +84,7 @@ impl Dimension {
         match self {
             Dimension::TwoD => "a 2D model",
             Dimension::Grid => "a plane grid model",
+            Dimension::Gravity => "a gravity-only 3D model",
             Dimension::ThreeD => "a 3D model",
         }
     }
@@ -97,17 +108,24 @@ impl Units {
         }
     }
 
-    /// How far off an area edge a joint may lie and still be tied to it: 0.1 mm, whatever the edge's
-    /// length, in the model's length unit.
-    pub fn edge_tie(&self) -> f64 {
-        1e-4 / self.metres()
-    }
-
     /// How far apart two frames may pass and still be joined where they cross, and how far a frame may pass
     /// from an area edge and still be split where it crosses it: 1 mm, whatever the lengths, in the model's
     /// length unit.
     pub fn frame_join(&self) -> f64 {
         1e-3 / self.metres()
+    }
+
+    /// Newtons per unit of the force unit (kN when the name is not known).
+    pub fn newtons(&self) -> f64 {
+        match self.force.as_str() {
+            "N" => 1.0,
+            "MN" => 1e6,
+            "kgf" => 9.80665,
+            "tonf" | "tf" => 9806.65,
+            "lb" | "lbf" => 4.448_221_615_260_5,
+            "kip" => 4_448.221_615_260_5,
+            _ => 1000.0,
+        }
     }
 
     /// Standard gravity in the model's length unit per s² (mass = weight / g).
@@ -160,6 +178,10 @@ pub struct Model {
     /// them times scale factors. Files without patterns keep their loads on the load cases.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub load_patterns: Vec<LoadPattern>,
+    /// Shell load sets: named lists of downward pressures by load pattern, assigned to areas
+    /// (`areas[].load_set`); a set's pressure for a pattern acts as that pattern's area load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell_load_sets: Vec<ShellLoadSet>,
     #[serde(default)]
     pub load_cases: Vec<LoadCase>,
     /// Load combinations of load cases and other combinations.
@@ -174,9 +196,12 @@ pub struct Model {
     /// Area spring properties (stiffness per unit area), assigned to areas by `area_spring`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub area_spring_props: Vec<AreaSpringProp>,
-    /// Links between two joints (rigid for now).
+    /// Links between two joints: rigid, or linear with a link property.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// Linear link properties (fixed directions and springs), assigned to links by `property`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_properties: Vec<LinkProperty>,
     /// Area sections (shell properties) for slabs and walls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub area_sections: Vec<AreaSection>,
@@ -217,6 +242,11 @@ pub struct Model {
     /// the combinations that use them. The modal case runs anyway while a spectrum case runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<Id>,
+    /// Set by the analysis: cases solved apart from the run of the others (cracked cases). That run
+    /// leaves them out, with the combinations using them, as it does cases set not to run, but its note
+    /// does not name them: they have results.
+    #[serde(skip)]
+    pub run_apart: Vec<Id>,
     /// Rigid diaphragms (the constraint is per diaphragm and story; joints and areas name one).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diaphragms: Vec<Diaphragm>,
@@ -246,6 +276,18 @@ pub struct Model {
     /// Desktop-app data (grid lines, view settings). The solver keeps it on round-trip and ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gui: Option<serde_json::Value>,
+    /// Cracking settings for cracked load cases (bars and their depths); missing = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cracking: Option<crate::cracked::Cracking>,
+    /// Beam torsion factor: concrete beams (by the angle limits) whose section's torsion modifier is 1 are
+    /// analysed with this factor times the frame's own torsion modifier, in every case; other sections' modifiers
+    /// and beams of other materials as given. Missing = none (modifiers as given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_torsion_factor: Option<f64>,
+    /// Merge tolerance, a length in the model's unit: a joint less than a tenth of it off an area element's
+    /// edge is tied to that edge ([`Model::edge_tie`]). Missing = 1 mm. Must be > 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_tolerance: Option<f64>,
 }
 
 /// A pier label: a name and a colour for the app (missing = its own).
@@ -284,8 +326,10 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "MaterialFile")]
 pub struct Material {
     pub id: Id,
+    /// Young's modulus (an orthotropic material: e1; a file may leave it out then).
     #[serde(rename = "E")]
     pub e: f64,
     /// Shear modulus. If missing, computed from `nu`.
@@ -306,6 +350,112 @@ pub struct Material {
     pub fu: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fc: Option<f64>,
+    /// Concrete modulus of rupture (stress) for cracked cases; missing = 4 sqrt(f'c) psi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fr: Option<f64>,
+    /// Orthotropic moduli in the material axes, which are an area's local axes. Shells use e1, e2, u12, g12
+    /// (plane stress) and g13, g23 (thick-plate shear); frames use `E` and `G`, which are e1 and g12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orthotropic: Option<Orthotropic>,
+}
+
+/// A material as a file gives it: `E`, `G` and `nu` may be left out of an orthotropic material, whose e1,
+/// g12 and u12 they then are.
+#[derive(Deserialize)]
+struct MaterialFile {
+    id: Id,
+    #[serde(rename = "E", default)]
+    e: Option<f64>,
+    #[serde(rename = "G", default)]
+    g: Option<f64>,
+    #[serde(default)]
+    nu: Option<f64>,
+    #[serde(default)]
+    weight: f64,
+    #[serde(rename = "type", default)]
+    kind: Option<MaterialType>,
+    #[serde(default)]
+    fy: Option<f64>,
+    #[serde(default)]
+    fu: Option<f64>,
+    #[serde(default)]
+    fc: Option<f64>,
+    #[serde(default)]
+    fr: Option<f64>,
+    #[serde(default)]
+    orthotropic: Option<Orthotropic>,
+}
+
+impl TryFrom<MaterialFile> for Material {
+    type Error = String;
+
+    fn try_from(f: MaterialFile) -> Result<Material, String> {
+        let o = f.orthotropic;
+        let (e1, g12, u12) = (o.map(|o| o.e[0]), o.map(|o| o.g[0]), o.map(|o| o.nu[0]));
+        let Some(e) = f.e.or(e1) else {
+            return Err(format!("material {}: give E", f.id));
+        };
+        Ok(Material {
+            id: f.id,
+            e,
+            g: f.g.or(g12),
+            nu: f.nu.or(u12),
+            weight: f.weight,
+            kind: f.kind,
+            fy: f.fy,
+            fu: f.fu,
+            fc: f.fc,
+            fr: f.fr,
+            orthotropic: o,
+        })
+    }
+}
+
+/// Orthotropic moduli in the material axes 1, 2, 3: `E` = [e1, e2, e3], `nu` = [u12, u13, u23], `G` =
+/// [g12, g13, g23]. Strains from stresses: e11 = s11/e1 - u12 s22/e2 - u13 s33/e3,
+/// e22 = -u12 s11/e2 + s22/e2 - u23 s33/e3, e33 = -u13 s11/e3 - u23 s22/e3 + s33/e3 (the matrix
+/// symmetric), and each shear strain its stress over its g.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Orthotropic {
+    #[serde(rename = "E")]
+    pub e: [f64; 3],
+    pub nu: [f64; 3],
+    #[serde(rename = "G")]
+    pub g: [f64; 3],
+}
+
+impl Orthotropic {
+    /// What is wrong with the moduli, if anything: the moduli must be > 0 and the extensional part of the
+    /// compliance positive definite.
+    pub fn problem(&self) -> Option<&'static str> {
+        if !self
+            .e
+            .iter()
+            .chain(&self.g)
+            .all(|v| v.is_finite() && *v > 0.0)
+        {
+            return Some("orthotropic moduli E and G must be > 0");
+        }
+        if !self.nu.iter().all(|v| v.is_finite()) {
+            return Some("orthotropic Poisson's ratios must be numbers");
+        }
+        // The compliance scaled to unit diagonal: [1, -a, -b; -a, 1, -c; -b, -c, 1].
+        let [e1, e2, e3] = self.e;
+        let [u12, u13, u23] = self.nu;
+        let (a, b, c) = (
+            u12 * (e1 / e2).sqrt(),
+            u13 * (e1 / e3).sqrt(),
+            u23 * (e2 / e3).sqrt(),
+        );
+        if !(a * a < 1.0 && 1.0 - a * a - b * b - c * c - 2.0 * a * b * c > 0.0) {
+            return Some(
+                "its Poisson's ratios make the material unstable (the compliance must be positive definite): nu[0] is u12, \
+                 the strain along 1 from a stress along 2 (a data sheet's ratio for a stress along 1 is u12 e1 / e2), \
+                 and u12 squared must be below e2 / e1",
+            );
+        }
+        None
+    }
 }
 
 /// Material type.
@@ -332,6 +482,25 @@ impl Material {
             (Some(nu), _) => nu,
             (None, Some(g)) => self.e / (2.0 * g) - 1.0,
             (None, None) => 0.0,
+        }
+    }
+
+    /// The elastic material a shell element takes, in its local axes (the material axes).
+    pub fn shell(&self) -> crate::elements::shell::ShellMaterial {
+        use crate::elements::shell::ShellMaterial;
+        match &self.orthotropic {
+            Some(o) => ShellMaterial::Orthotropic {
+                e1: o.e[0],
+                e2: o.e[1],
+                u12: o.nu[0],
+                g12: o.g[0],
+                g13: o.g[1],
+                g23: o.g[2],
+            },
+            None => ShellMaterial::Isotropic {
+                e: self.e,
+                nu: self.poisson(),
+            },
         }
     }
 }
@@ -378,6 +547,11 @@ pub struct AreaSection {
     /// rib depth), for display: its weight and in-plane stiffness come from here (see [`Deck`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck: Option<Deck>,
+    /// *Include automatic stiff zone* (wall sections): the mesh step adds a Stiff area in the floor along
+    /// the top edge of each wall with this section, the wall's length by its thickness
+    /// (docs/elements/STIFF_ZONE.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stiff_zone: bool,
 }
 
 /// Property type of an area section.
@@ -569,6 +743,13 @@ pub struct Area {
     /// Spandrel label (one of `spandrel_labels`); used on vertical walls only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spandrel: Option<Id>,
+    /// Consider in cracked load cases: `false` keeps this floor at its full stiffness there; missing =
+    /// yes for every floor that can crack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cracking: Option<bool>,
+    /// Shell load set (one of `shell_load_sets`): its loads act on this area, downward, in their patterns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_set: Option<Id>,
 }
 
 /// Which face of a shell lies on the plane of its joints (its cardinal point).
@@ -736,6 +917,20 @@ pub struct AreaLoad {
     pub q: f64,
 }
 
+/// A shell load set: a downward pressure (force / area) for each of its load patterns.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShellLoadSet {
+    pub id: Id,
+    pub loads: Vec<SetLoad>,
+}
+
+/// One pattern's pressure in a shell load set (downward: along -Z).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetLoad {
+    pub pattern: Id,
+    pub q: f64,
+}
+
 /// Section properties, with the usual names: I33 = bending about local 3 (major for a beam),
 /// I22 = bending about local 2, I23 = product of inertia (∫ x2 x3 dA, 0 for a section symmetric about
 /// either axis), As2/As3 = shear areas (0 or missing = no shear deformation). A section with a `shape`
@@ -785,6 +980,73 @@ pub struct Section {
     /// numbers above from it. The solver itself reads only the numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<serde_json::Value>,
+    /// *Include automatic stiff zone* (column sections): the mesh step adds a Stiff area in the floor at
+    /// the top of each vertical frame with this section, the section's box (docs/elements/STIFF_ZONE.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stiff_zone: bool,
+    /// Bars of a concrete beam in cracked load cases (with the cracking settings' `crack_beams`): the
+    /// depths of the top and bottom bars' centres from their faces and their areas; missing = none (the
+    /// settings' `beam_cover` at both faces and the least tension bars only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_bars: Option<crate::cracked::BeamBars>,
+    /// A nonprismatic section: its segments (it then has no A, I, J or shear areas of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonprismatic: Option<Nonprismatic>,
+}
+
+/// A nonprismatic frame section (docs/phases/NONPRISMATIC_SECTIONS_NOTE.md): segments along the clear
+/// length, each from a start section (nearer joint i) to an end section, both ordinary sections. It has
+/// no properties of its own (its own modifiers have no effect; the start and end sections' do).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Nonprismatic {
+    pub segments: Vec<NonprismaticSegment>,
+}
+
+/// One segment: its sections at its two ends, its length (`length`: absolute; `var_length`: a share of
+/// the clear length left by the absolute ones) and how the bending stiffness varies along it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NonprismaticSegment {
+    pub start: Id,
+    pub end: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var_length: Option<f64>,
+    #[serde(default)]
+    pub ei33: Variation,
+    #[serde(default)]
+    pub ei22: Variation,
+}
+
+/// How a bending stiffness varies along a segment: its 1st, 2nd or 3rd root varies linearly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variation {
+    #[default]
+    Linear,
+    Parabolic,
+    Cubic,
+}
+
+impl Variation {
+    pub fn power(self) -> u8 {
+        match self {
+            Variation::Linear => 1,
+            Variation::Parabolic => 2,
+            Variation::Cubic => 3,
+        }
+    }
+}
+
+/// The part of a nonprismatic object's variation a piece of it carries (the mesh step's split): from
+/// `from` (at its joint i) to `to` (at joint j), shares of the object's clear length `length` (0: this
+/// frame's own clear length); `from` > `to` runs the variation backwards (a frame reversed to the end
+/// order). A frame without it carries the whole variation over its own clear length.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NonprismaticPart {
+    pub from: f64,
+    pub to: f64,
+    pub length: f64,
 }
 
 fn one() -> f64 {
@@ -1041,6 +1303,45 @@ pub enum FrameKind {
     Truss,
 }
 
+/// Output stations along each element of a frame: its clear part's two ends and that part divided into
+/// equal pieces, no longer than `max_spacing` or into at least `min_number` stations (2 at least: the ends).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStations {
+    MaxSpacing(f64),
+    MinNumber(usize),
+}
+
+impl OutputStations {
+    /// The stations from `start` to `end` along an element (its clear part), in order, the ends included.
+    pub fn stations(&self, start: f64, end: f64) -> Vec<f64> {
+        let len = end - start;
+        let parts = match *self {
+            OutputStations::MaxSpacing(s) => ((len / s) - 1e-9).ceil().max(1.0) as usize,
+            OutputStations::MinNumber(n) => n.max(2) - 1,
+        };
+        (0..=parts)
+            .map(|k| {
+                if k == parts {
+                    end
+                } else {
+                    start + len * k as f64 / parts as f64
+                }
+            })
+            .collect()
+    }
+
+    fn problem(self) -> Option<&'static str> {
+        match self {
+            OutputStations::MaxSpacing(s) if !(s.is_finite() && s > 0.0) => {
+                Some("the largest spacing must be a number > 0")
+            }
+            OutputStations::MinNumber(0) => Some("the least number must be 1 or more"),
+            _ => None,
+        }
+    }
+}
+
 /// A frame object: a frame or truss member between two joints. A frame with no
 /// section is a null frame (section "None"): no stiffness, no element; the mesh step uses it as a
 /// floor meshing line and passes its loads to the floor along it.
@@ -1076,6 +1377,11 @@ pub struct Frame {
     /// shear. The default is 0 (offsets then only move the output stations and the self-weight).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rigid_zone: f64,
+    /// Output stations of each of the frame's elements ([`OutputStations`]), independent of the mesh. Used
+    /// for now only where a cracked case designs and cracks a concrete beam element partly inside an end
+    /// offset; missing: the middle of its clear part, as everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_stations: Option<OutputStations>,
     /// Set by the mesh step on the pieces of a frame it split: the frame object. A frame
     /// object's mass (and the mass of its loads) at the object's own two ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1093,6 +1399,14 @@ pub struct Frame {
     /// Spandrel label (one of `spandrel_labels`); used on horizontal frames only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spandrel: Option<Id>,
+    /// Consider in cracked load cases (a concrete beam, with the cracking settings' `crack_beams`): false
+    /// keeps this frame at its full stiffness there. Missing = yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cracking: Option<bool>,
+    /// A piece of a nonprismatic object (the mesh step's split): the part of the object's variation it
+    /// carries. Missing: the whole variation over this frame's own clear length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonprismatic_part: Option<NonprismaticPart>,
 }
 
 fn centroid_point() -> u8 {
@@ -1111,10 +1425,12 @@ fn is_zero3(v: &[f64; 3]) -> bool {
 pub struct FrameInsertion {
     #[serde(default = "centroid_point")]
     pub point: u8,
-    /// The section mirrored about its local 2 axis (the local-3 side of the offset flips).
+    /// The section mirrored about its local 2 axis: the local-3 side of the offset flips, and so does the sign
+    /// of the section's product of inertia I23 (an angle's legs turn with it).
     #[serde(default, skip_serializing_if = "is_false")]
     pub mirror2: bool,
-    /// The section mirrored about its local 3 axis (the local-2 side of the offset flips).
+    /// The section mirrored about its local 3 axis: the local-2 side of the offset flips, and so does the sign
+    /// of I23 (mirrored about both axes, I23 keeps its sign).
     #[serde(default, skip_serializing_if = "is_false")]
     pub mirror3: bool,
     /// Joint offsets at end i and end j: from the joint to the cardinal point.
@@ -1599,9 +1915,11 @@ impl Model {
         self.spectrum_cases.iter().any(|c| &c.id == id)
     }
 
-    /// The model as it runs: the cases set not to run left out, combinations with no load cases in them
-    /// left out, and every combination that uses one (or a combination left out); the modal case stays
-    /// while a spectrum case runs. With a note saying what was left out.
+    /// The model as it runs: the cases set not to run (and those solved apart, `run_apart`) left out,
+    /// combinations with no load cases in them left out, and every combination that uses one (or a
+    /// combination left out); the modal case stays while a spectrum case runs. With a note saying what was
+    /// left out without results: the cases solved apart, and combinations left out only because of them,
+    /// are not named.
     pub fn for_run(&self) -> Result<(std::borrow::Cow<'_, Model>, Option<String>), Error> {
         let empty: Vec<String> = self
             .load_combinations
@@ -1609,12 +1927,14 @@ impl Model {
             .filter(|c| c.items.is_empty())
             .map(|c| c.id.to_string())
             .collect();
-        if self.not_run.is_empty() && empty.is_empty() {
+        if self.not_run.is_empty() && self.run_apart.is_empty() && empty.is_empty() {
             return Ok((std::borrow::Cow::Borrowed(self), None));
         }
-        let off: std::collections::HashSet<&Id> = self.not_run.iter().collect();
+        let off: std::collections::HashSet<&Id> =
+            self.not_run.iter().chain(&self.run_apart).collect();
         let mut m = self.clone();
         m.not_run.clear();
+        m.run_apart.clear();
         m.load_combinations.retain(|c| !c.items.is_empty());
         m.load_cases.retain(|c| !off.contains(&c.id));
         m.spectrum_cases.retain(|c| !off.contains(&c.id));
@@ -1653,7 +1973,28 @@ impl Model {
                 "not_run: every case is set not to run".into(),
             ));
         }
+        // Combinations left out only because they use a case solved apart have results.
+        if !self.run_apart.is_empty() {
+            let mut alone = self.clone();
+            alone.run_apart.clear();
+            let without: std::collections::HashSet<String> = match alone.for_run() {
+                Ok((std::borrow::Cow::Owned(a), _)) => {
+                    let kept: std::collections::HashSet<&Id> =
+                        a.load_combinations.iter().map(|c| &c.id).collect();
+                    self.load_combinations
+                        .iter()
+                        .filter(|c| !c.items.is_empty() && !kept.contains(&c.id))
+                        .map(|c| c.id.to_string())
+                        .collect()
+                }
+                _ => Default::default(),
+            };
+            dropped.retain(|id| without.contains(id));
+        }
         let ids: Vec<String> = self.not_run.iter().map(|id| id.to_string()).collect();
+        if ids.is_empty() && empty.is_empty() && dropped.is_empty() {
+            return Ok((std::borrow::Cow::Owned(m), None));
+        }
         let mut parts = Vec::new();
         if !ids.is_empty() {
             parts.push(format!("Cases not run (no results): {}", ids.join(", ")));
@@ -1751,6 +2092,9 @@ impl Spring {
 pub enum LinkKind {
     /// The two joints move as one rigid body (all six DOFs).
     Rigid,
+    /// Six internal springs in the link's local axes (its `property`): each direction fixed (zero
+    /// deformation, an exact constraint), a linear spring, or free.
+    Linear,
 }
 
 /// A link between two joints. End i/j follow the same end-order rule as frames.
@@ -1760,6 +2104,49 @@ pub struct Link {
     #[serde(rename = "type")]
     pub kind: LinkKind,
     pub nodes: [Id; 2],
+    /// The link property of a linear link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<Id>,
+    /// Rotation of local axes 2 and 3 about 1 (degrees), as for frames.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: f64,
+}
+
+/// The six internal deformations of a link, in its local axes.
+pub const LINK_DIRECTIONS: [&str; 6] = ["U1", "U2", "U3", "R1", "R2", "R3"];
+
+/// A linear link property. Each direction (`U1`, `U2`, `U3`, `R1`, `R2`, `R3`) is fixed (listed in
+/// `fixed`), a spring (`stiffness`), or free (neither). The shear deformations U2 and U3 are measured
+/// at `dj2` and `dj3` from end j.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkProperty {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stiffness: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dj2: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dj3: f64,
+}
+
+impl LinkProperty {
+    /// Fixed directions and spring stiffnesses (0 when free), in the order U1, U2, U3, R1, R2, R3.
+    pub fn directions(&self) -> ([bool; 6], [f64; 6]) {
+        let at = |name: &str| LINK_DIRECTIONS.iter().position(|d| *d == name);
+        let mut fixed = [false; 6];
+        for d in self.fixed.iter().filter_map(|n| at(n)) {
+            fixed[d] = true;
+        }
+        let mut k = [0.0; 6];
+        for (n, v) in &self.stiffness {
+            if let Some(d) = at(n) {
+                k[d] = *v;
+            }
+        }
+        (fixed, k)
+    }
 }
 
 pub const DOF_NAMES: [&str; 6] = ["ux", "uy", "uz", "rx", "ry", "rz"];
@@ -1813,13 +2200,41 @@ pub enum PatternType {
     Other,
 }
 
-/// Loads a pattern makes by itself from its settings (automatic lateral loads). Only user wind loads
-/// for now.
+/// Loads a pattern makes by itself from its settings (automatic lateral loads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AutoLoad {
     /// Story forces given per story and diaphragm (`wind_loads`), e.g. from a wind tunnel.
     UserWind,
+    /// Story forces given per story and diaphragm (`wind_loads`) on a Seismic pattern, each with an
+    /// eccentricity ratio when it acts at the centre of mass.
+    UserSeismic,
+    /// ASCE 7-16: on a Seismic pattern the equivalent lateral forces (`seismic`; [`crate::seismic`]), on a
+    /// Wind pattern the wind loads (`wind`; [`crate::wind`]).
+    #[serde(rename = "asce7-16")]
+    Asce716,
+    /// ASCE 7-22: on a Wind pattern the wind loads (`wind`; [`crate::wind`]), on a Seismic pattern the
+    /// equivalent lateral forces (`seismic_spectrum`; [`crate::seismic::SpectrumSeismic`]).
+    #[serde(rename = "asce7-22")]
+    Asce722,
+    /// KDS 41 17 00:2022 on a Seismic pattern (`seismic_spectrum`).
+    #[serde(rename = "kds41-17-00")]
+    Kds,
+    /// KDS 41 12 00:2022 on a Wind pattern (`wind`: V0 in m/s as `speed`, the terrain A to D as `exposure`,
+    /// `kd`, `kzt`, `importance`; [`crate::wind`]).
+    #[serde(rename = "kds41-12-00")]
+    KdsWind,
+}
+
+impl AutoLoad {
+    /// The wind code edition of a Wind pattern's `auto`.
+    pub fn wind_standard(self) -> crate::wind::WindStandard {
+        match self {
+            AutoLoad::Asce722 => crate::wind::WindStandard::Asce722,
+            AutoLoad::KdsWind => crate::wind::WindStandard::Kds41,
+            _ => crate::wind::WindStandard::Asce716,
+        }
+    }
 }
 
 /// Where a user wind load acts.
@@ -1844,6 +2259,10 @@ pub enum WindSemiRigid {
     Mass,
     /// Tied in plane to the diaphragm's joint object nearest its centre of mass.
     NearestJoint,
+    /// Spread over the diaphragm's joints at that story by mass, the moment about the centre of mass as
+    /// joint moments in proportion to each joint's share of the force (as automatic seismic loads reach a
+    /// semi-rigid floor).
+    MassMoments,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -1873,6 +2292,17 @@ pub struct WindLoad {
     /// Set from the pattern's `wind_semi_rigid` when its loads go into a case.
     #[serde(default, skip_serializing_if = "is_default")]
     pub semi_rigid: WindSemiRigid,
+    /// A user seismic load at the centre of mass: the eccentricity as a ratio of the diaphragm's width at
+    /// right angles to each force (+: towards +Y for Fx, +X for Fy).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ecc_ratio: f64,
+    /// The load set (1, 2, ...; missing = 1): a pattern with several sets has one step per set.
+    #[serde(default, skip_serializing_if = "is_one_u")]
+    pub set: usize,
+}
+
+fn is_one_u(v: &usize) -> bool {
+    *v <= 1
 }
 
 /// A load pattern: joint, frame and area loads and a self-weight multiplier, under one name.
@@ -1893,6 +2323,15 @@ pub struct LoadPattern {
     /// How the user wind loads reach a semi-rigid diaphragm (missing = into the floor).
     #[serde(default, skip_serializing_if = "is_default")]
     pub wind_semi_rigid: WindSemiRigid,
+    /// The settings of `"auto": "asce7-16"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seismic: Option<crate::seismic::SeismicCode>,
+    /// The settings of `"auto": "asce7-16"`, `"asce7-22"` or `"kds41-12-00"` on a Wind pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::wind::WindCode>,
+    /// The settings of `"auto": "asce7-22"` or `"kds41-17-00"` on a Seismic pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seismic_spectrum: Option<crate::seismic::SpectrumSeismic>,
     /// Whether the loads may act reversed (kept for automatic combinations; no effect now).
     #[serde(default, skip_serializing_if = "is_false")]
     pub reversible: bool,
@@ -1905,19 +2344,84 @@ pub struct LoadPattern {
     pub frame_loads: Vec<FrameLoad>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub area_loads: Vec<AreaLoad>,
+    /// A notional load: `ratio` times the vertical part of another pattern's loads (its self-weight too), in
+    /// global X or Y at the same places, added to this pattern's own loads; missing = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notional: Option<Notional>,
+}
+
+/// The notional load of a pattern ([`LoadPattern::notional`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Notional {
+    /// The pattern whose loads it follows (not a notional one).
+    pub pattern: Id,
+    pub ratio: f64,
+    /// X or Y.
+    pub dir: LoadDir,
 }
 
 impl LoadPattern {
-    /// The pattern's loads as a load case of the same name.
+    /// The number of steps (docs/phases/MULTISTEP_DESIGN.md): a seismic pattern's directions, a wind
+    /// pattern's twelve cases (`all_cases`), or a user load pattern's sets; 1 for any other pattern.
+    pub fn steps(&self) -> usize {
+        let sets = self
+            .wind_loads
+            .iter()
+            .map(|w| w.set.max(1))
+            .max()
+            .unwrap_or(1);
+        let sets = sets.max(self.node_loads.iter().map(|l| l.step).max().unwrap_or(1));
+        let dirs = self.seismic.as_ref().map_or(1, |c| c.steps());
+        let spectrum = self.seismic_spectrum.as_ref().map_or(1, |c| c.steps());
+        let winds = self.wind_code().map_or(1, |c| c.steps());
+        sets.max(dirs).max(spectrum).max(winds)
+    }
+
+    /// The pattern's wind settings with their edition (from `auto`).
+    fn wind_code(&self) -> Option<crate::wind::WindCode> {
+        self.wind.as_ref().map(|code| crate::wind::WindCode {
+            standard: self
+                .auto
+                .map_or(Default::default(), AutoLoad::wind_standard),
+            ..code.clone()
+        })
+    }
+
+    /// The pattern's loads as a load case of the same name (its first step).
     pub fn as_case(&self) -> LoadCase {
+        self.as_case_step(0)
+    }
+
+    /// The loads of step `k` (0-based) as a load case of the same name. A step past the pattern's last
+    /// keeps its last step's loads (a shorter pattern in a load case goes on with its last step); a
+    /// one-step pattern gives the same loads for every `k`.
+    pub fn as_case_step(&self, k: usize) -> LoadCase {
+        let k = k.min(self.steps() - 1);
+        let sets = self
+            .wind_loads
+            .iter()
+            .map(|w| w.set.max(1))
+            .max()
+            .unwrap_or(1);
+        let set = (k + 1).min(sets);
         LoadCase {
             id: self.id.clone(),
-            node_loads: self.node_loads.clone(),
+            // A joint load of one step goes into that step only (as a plain load of the case).
+            node_loads: self
+                .node_loads
+                .iter()
+                .filter(|l| l.step == 0 || l.step == k + 1)
+                .map(|l| NodeLoad {
+                    step: 0,
+                    ..l.clone()
+                })
+                .collect(),
             frame_loads: self.frame_loads.clone(),
             area_loads: self.area_loads.clone(),
             wind_loads: self
                 .wind_loads
                 .iter()
+                .filter(|w| w.set.max(1) == set)
                 .map(|w| WindLoad {
                     point: self.wind_point,
                     semi_rigid: self.wind_semi_rigid,
@@ -1925,6 +2429,46 @@ impl LoadPattern {
                 })
                 .collect(),
             self_weight: self.self_weight,
+            seismic_loads: self
+                .seismic
+                .iter()
+                .map(|code| crate::seismic::SeismicLoad {
+                    pattern: self.id.clone(),
+                    code: Some(code.clone()),
+                    spectrum: None,
+                    scale: 1.0,
+                    step: k.min(code.steps() - 1),
+                })
+                .chain(
+                    self.seismic_spectrum
+                        .iter()
+                        .map(|sp| crate::seismic::SeismicLoad {
+                            pattern: self.id.clone(),
+                            code: None,
+                            spectrum: Some(crate::seismic::SpectrumSeismic {
+                                code: if self.auto == Some(AutoLoad::Kds) {
+                                    crate::seismic::SpectrumCode::Kds
+                                } else {
+                                    crate::seismic::SpectrumCode::Asce722
+                                },
+                                ..sp.clone()
+                            }),
+                            scale: 1.0,
+                            step: k.min(sp.steps() - 1),
+                        }),
+                )
+                .collect(),
+            auto_wind: self
+                .wind_code()
+                .into_iter()
+                .map(|code| crate::wind::WindAutoLoad {
+                    pattern: self.id.clone(),
+                    step: k.min(code.steps() - 1),
+                    code,
+                    scale: 1.0,
+                    corners: Vec::new(),
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -1957,6 +2501,12 @@ pub struct LoadCase {
     /// User wind loads (from the case's patterns).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wind_loads: Vec<WindLoad>,
+    /// Automatic seismic loads (from the case's patterns).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seismic_loads: Vec<crate::seismic::SeismicLoad>,
+    /// Automatic wind loads (from the case's patterns).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_wind: Vec<crate::wind::WindAutoLoad>,
     /// Self-weight multiplier of the load case (usually 1 for Dead); missing = 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_weight: f64,
@@ -1965,6 +2515,9 @@ pub struct LoadCase {
     /// transfer to the beams (probe 8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_loads: Option<Box<LoadCase>>,
+    /// Short-term cracked floors (see [`crate::cracked`]); missing = a linear case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cracked: Option<crate::cracked::CrackedCase>,
 }
 
 /// Load combination types in common use (Absolute Add and Range Add are left out).
@@ -1998,6 +2551,282 @@ pub struct LoadCombination {
     pub items: Vec<ComboItem>,
 }
 
+impl Model {
+    /// Frame loads that start before or end past their frame by no more than the joining distance (rounding
+    /// in a converted model) cut to the frame, and a note naming them; larger overruns are left for the check
+    /// to refuse.
+    pub fn with_fitted_frame_loads(&self) -> (std::borrow::Cow<'_, Model>, Option<String>) {
+        let nodes: HashMap<&Id, &Node> = self.nodes.iter().map(|n| (&n.id, n)).collect();
+        let lengths: HashMap<&Id, f64> = self
+            .frames
+            .iter()
+            .filter_map(|f| {
+                Some((
+                    &f.id,
+                    length(nodes.get(&f.nodes[0])?, nodes.get(&f.nodes[1])?),
+                ))
+            })
+            .collect();
+        let join = self.units.frame_join();
+        // The load's range cut to the frame, when it lies past the frame by more than rounding but no more
+        // than `join`.
+        let fit = |l: &FrameLoad| -> Option<FrameLoad> {
+            let len = *lengths.get(l.frame())?;
+            let tol = 1e-9 * len;
+            let clip = |x: f64| -> Option<f64> {
+                if x < -tol && x >= -join {
+                    Some(0.0)
+                } else if x > len + tol && x <= len + join {
+                    Some(len)
+                } else {
+                    None
+                }
+            };
+            let mut l2 = l.clone();
+            let changed = match &mut l2 {
+                FrameLoad::Uniform { from, to, .. } | FrameLoad::Trapezoidal { from, to, .. } => {
+                    let mut c = false;
+                    for v in [from, to].into_iter().flatten() {
+                        if let Some(x) = clip(*v) {
+                            *v = x;
+                            c = true;
+                        }
+                    }
+                    c
+                }
+                FrameLoad::Point { at, .. } => match clip(*at) {
+                    Some(x) => {
+                        *at = x;
+                        true
+                    }
+                    None => false,
+                },
+            };
+            changed.then_some(l2)
+        };
+        let any = self
+            .load_cases
+            .iter()
+            .flat_map(|c| &c.frame_loads)
+            .chain(self.load_patterns.iter().flat_map(|p| &p.frame_loads))
+            .any(|l| fit(l).is_some());
+        if !any {
+            return (std::borrow::Cow::Borrowed(self), None);
+        }
+        let mut m = self.clone();
+        let mut cut: Vec<String> = Vec::new();
+        // A load lying wholly past the frame's end (both ends cut to the same point) has no length left: dropped.
+        let no_length = |l: &FrameLoad| match l {
+            FrameLoad::Uniform { from, to, .. } | FrameLoad::Trapezoidal { from, to, .. } => {
+                matches!((from, to), (Some(a), Some(b)) if a >= b)
+            }
+            FrameLoad::Point { .. } => false,
+        };
+        let mut fit_all = |loads: &mut Vec<FrameLoad>, owner: &Id| {
+            let mut kept = Vec::with_capacity(loads.len());
+            for l in loads.drain(..) {
+                match fit(&l) {
+                    Some(l2) => {
+                        cut.push(format!("{} ({owner})", l.frame()));
+                        if !no_length(&l2) {
+                            kept.push(l2);
+                        }
+                    }
+                    None => kept.push(l),
+                }
+            }
+            *loads = kept;
+        };
+        for c in &mut m.load_cases {
+            fit_all(&mut c.frame_loads, &c.id.clone());
+        }
+        for p in &mut m.load_patterns {
+            fit_all(&mut p.frame_loads, &p.id.clone());
+        }
+        cut.sort();
+        cut.dedup();
+        let note = format!(
+            "Frame loads ending past their frame by no more than the joining distance (rounding) cut at the frame's end: {}",
+            cut.join(", ")
+        );
+        (std::borrow::Cow::Owned(m), Some(note))
+    }
+}
+
+/// Marks a step of a multi-step case or combination in the id it runs under (`step_id`), and a combination
+/// made only to work others out (never handed on).
+pub const STEP_MARK: char = '\u{1f}';
+
+/// The id step `n` (1-based) of a multi-step case or combination runs under.
+pub fn step_id(id: &Id, n: usize) -> Id {
+    Id(format!("{}{STEP_MARK}{n}", id.0))
+}
+
+/// The id and step a result is shown with: (`id`, None) for an id with no step; None for a combination
+/// made only to work others out.
+pub fn shown_id(id: &Id) -> Option<(Id, Option<usize>)> {
+    if id.0.starts_with(STEP_MARK) {
+        return None;
+    }
+    match id.0.rsplit_once(STEP_MARK) {
+        Some((base, n)) => Some((Id(base.to_string()), n.parse().ok())),
+        None => Some((id.clone(), None)),
+    }
+}
+
+/// The combinations with multi-step cases (`steps`: the multi-step cases and their step counts) as they run
+/// (docs/phases/MULTISTEP_DESIGN.md, measured): a Linear Add of multi-step items becomes one combination per
+/// step (single-valued items in every step, a shorter multi-step item in none after its last); an Envelope
+/// takes every step of a multi-step item; an SRSS takes, per value, the largest size over a multi-step item's
+/// steps (a hidden envelope of them, `STEP_MARK` + "env" + the item).
+fn combinations_by_step(
+    combos: &[LoadCombination],
+    steps: &HashMap<Id, usize>,
+) -> Result<Vec<LoadCombination>, Error> {
+    if steps.is_empty() {
+        return Ok(combos.to_vec());
+    }
+    let by_id: HashMap<&Id, &LoadCombination> = combos.iter().map(|c| (&c.id, c)).collect();
+    // Steps of a combination: a Linear Add's largest item's; one with a maximum and a minimum has one value.
+    fn count(
+        c: &LoadCombination,
+        by_id: &HashMap<&Id, &LoadCombination>,
+        steps: &HashMap<Id, usize>,
+        seen: &mut Vec<Id>,
+    ) -> usize {
+        if c.kind != ComboType::LinearAdd || seen.contains(&c.id) {
+            return 1;
+        }
+        seen.push(c.id.clone());
+        let n = c
+            .items
+            .iter()
+            .map(|it| match (&it.case, &it.combo) {
+                (Some(id), _) => steps.get(id).copied().unwrap_or(1),
+                (None, Some(id)) => by_id
+                    .get(id)
+                    .map_or(1, |sub| count(sub, by_id, steps, seen)),
+                (None, None) => 1,
+            })
+            .max()
+            .unwrap_or(1);
+        seen.pop();
+        n
+    }
+    let n_of = |id: &Id, is_case: bool| -> usize {
+        if is_case {
+            steps.get(id).copied().unwrap_or(1)
+        } else {
+            by_id
+                .get(id)
+                .map_or(1, |c| count(c, &by_id, steps, &mut Vec::new()))
+        }
+    };
+    let item_of = |id: &Id, is_case: bool, scale: f64| ComboItem {
+        case: is_case.then(|| id.clone()),
+        combo: (!is_case).then(|| id.clone()),
+        scale,
+    };
+    let mut out = Vec::with_capacity(combos.len());
+    let mut hidden: Vec<LoadCombination> = Vec::new();
+    for c in combos {
+        let n = n_of(&c.id, false);
+        let items: Vec<(Id, bool, f64, usize)> = c
+            .items
+            .iter()
+            .filter_map(|it| match (&it.case, &it.combo) {
+                (Some(id), _) => Some((id.clone(), true, it.scale, n_of(id, true))),
+                (None, Some(id)) => Some((id.clone(), false, it.scale, n_of(id, false))),
+                (None, None) => None,
+            })
+            .collect();
+        if items.iter().all(|i| i.3 == 1) {
+            out.push(c.clone());
+            continue;
+        }
+        match c.kind {
+            ComboType::LinearAdd => {
+                let bounded = items.iter().any(|(id, is_case, ..)| {
+                    !is_case
+                        && by_id
+                            .get(id)
+                            .is_some_and(|sub| sub.kind != ComboType::LinearAdd)
+                });
+                if bounded {
+                    return Err(Error::Invalid(format!(
+                        "load combination {}: a Linear Add of a multi-step case and a combination with a                          maximum and a minimum is not supported",
+                        c.id
+                    )));
+                }
+                for j in 0..n {
+                    let mut step = LoadCombination {
+                        id: step_id(&c.id, j + 1),
+                        kind: ComboType::LinearAdd,
+                        items: Vec::new(),
+                    };
+                    for (id, is_case, scale, m) in &items {
+                        if *m == 1 {
+                            step.items.push(item_of(id, *is_case, *scale));
+                        } else if j < *m {
+                            step.items
+                                .push(item_of(&step_id(id, j + 1), *is_case, *scale));
+                        }
+                    }
+                    out.push(step);
+                }
+            }
+            ComboType::Envelope => {
+                let mut e = LoadCombination {
+                    id: c.id.clone(),
+                    kind: c.kind,
+                    items: Vec::new(),
+                };
+                for (id, is_case, scale, m) in &items {
+                    if *m == 1 {
+                        e.items.push(item_of(id, *is_case, *scale));
+                    } else {
+                        for j in 0..*m {
+                            e.items.push(item_of(&step_id(id, j + 1), *is_case, *scale));
+                        }
+                    }
+                }
+                out.push(e);
+            }
+            ComboType::Srss => {
+                let mut r = LoadCombination {
+                    id: c.id.clone(),
+                    kind: c.kind,
+                    items: Vec::new(),
+                };
+                for (id, is_case, scale, m) in &items {
+                    if *m == 1 {
+                        r.items.push(item_of(id, *is_case, *scale));
+                        continue;
+                    }
+                    let env = Id(format!(
+                        "{STEP_MARK}env{}{}",
+                        if *is_case { "c" } else { "k" },
+                        id.0
+                    ));
+                    if !hidden.iter().any(|h| h.id == env) {
+                        hidden.push(LoadCombination {
+                            id: env.clone(),
+                            kind: ComboType::Envelope,
+                            items: (0..*m)
+                                .map(|j| item_of(&step_id(id, j + 1), *is_case, 1.0))
+                                .collect(),
+                        });
+                    }
+                    r.items.push(item_of(&env, false, *scale));
+                }
+                out.push(r);
+            }
+        }
+    }
+    out.extend(hidden);
+    Ok(out)
+}
+
 impl LoadCase {
     /// The same loads times `s`.
     pub fn scaled(&self, s: f64) -> LoadCase {
@@ -2028,6 +2857,12 @@ impl LoadCase {
             l.fy *= s;
             l.mz *= s;
         }
+        for l in &mut c.seismic_loads {
+            l.scale *= s;
+        }
+        for l in &mut c.auto_wind {
+            l.scale *= s;
+        }
         c
     }
 
@@ -2038,6 +2873,8 @@ impl LoadCase {
         self.frame_loads.extend(part.frame_loads);
         self.area_loads.extend(part.area_loads);
         self.wind_loads.extend(part.wind_loads);
+        self.seismic_loads.extend(part.seismic_loads);
+        self.auto_wind.extend(part.auto_wind);
         self.self_weight += part.self_weight;
     }
 }
@@ -2057,6 +2894,14 @@ pub struct NodeLoad {
     pub my: f64,
     #[serde(default)]
     pub mz: f64,
+    /// On a load pattern with several steps: the one step (1, 2, ...) this load belongs to; missing (0) = every
+    /// step.
+    #[serde(default, skip_serializing_if = "is_zero_u")]
+    pub step: usize,
+}
+
+fn is_zero_u(v: &usize) -> bool {
+    *v == 0
 }
 
 impl NodeLoad {
@@ -2173,11 +3018,178 @@ impl Model {
         Ok(model)
     }
 
+    /// Writes each pattern's notional load ([`Notional`]) into its own loads and clears it: the base pattern's
+    /// joint, frame and area loads along global Z, and its self-weight (as [`Model::with_self_weight`] writes it),
+    /// times `-ratio` along X or Y at the same places (a load down gives one along +X or +Y). Loads in other
+    /// directions have no vertical part to follow (local and projected directions included: none of the
+    /// program's gravity loads use them).
+    fn apply_notional(&mut self) -> Result<(), Error> {
+        let mut out = Vec::new();
+        for (i, p) in self.load_patterns.iter().enumerate() {
+            let Some(n) = &p.notional else { continue };
+            let what = format!("load pattern {}", p.id);
+            if !matches!(n.dir, LoadDir::X | LoadDir::Y) {
+                return Err(Error::Invalid(format!(
+                    "{what}: a notional load acts along X or Y"
+                )));
+            }
+            if !n.ratio.is_finite() {
+                return Err(Error::Invalid(format!(
+                    "{what}: the notional ratio must be a number"
+                )));
+            }
+            let base = self
+                .load_patterns
+                .iter()
+                .find(|b| b.id == n.pattern)
+                .ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "{what}: notional load of unknown pattern {}",
+                        n.pattern
+                    ))
+                })?;
+            if base.notional.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{what}: a notional load follows pattern {}, which is notional itself",
+                    n.pattern
+                )));
+            }
+            let c = self.with_self_weight(&base.as_case());
+            let r = -n.ratio;
+            let (mut nodes, mut frames, mut areas) = (Vec::new(), Vec::new(), Vec::new());
+            for l in c.node_loads.iter().filter(|l| l.fz != 0.0) {
+                let (fx, fy) = if n.dir == LoadDir::X {
+                    (r * l.fz, 0.0)
+                } else {
+                    (0.0, r * l.fz)
+                };
+                nodes.push(NodeLoad {
+                    node: l.node.clone(),
+                    fx,
+                    fy,
+                    ..Default::default()
+                });
+            }
+            for l in &c.frame_loads {
+                let turned = match l.clone() {
+                    FrameLoad::Uniform {
+                        frame,
+                        dir: LoadDir::Z,
+                        w,
+                        from,
+                        to,
+                    } => FrameLoad::Uniform {
+                        frame,
+                        dir: n.dir,
+                        w: r * w,
+                        from,
+                        to,
+                    },
+                    FrameLoad::Trapezoidal {
+                        frame,
+                        dir: LoadDir::Z,
+                        w1,
+                        w2,
+                        from,
+                        to,
+                    } => FrameLoad::Trapezoidal {
+                        frame,
+                        dir: n.dir,
+                        w1: r * w1,
+                        w2: r * w2,
+                        from,
+                        to,
+                    },
+                    FrameLoad::Point {
+                        frame,
+                        dir: LoadDir::Z,
+                        p,
+                        at,
+                    } => FrameLoad::Point {
+                        frame,
+                        dir: n.dir,
+                        p: r * p,
+                        at,
+                    },
+                    _ => continue,
+                };
+                frames.push(turned);
+            }
+            for l in c.area_loads.iter().filter(|l| l.dir == LoadDir::Z) {
+                areas.push(AreaLoad {
+                    area: l.area.clone(),
+                    dir: n.dir,
+                    q: r * l.q,
+                });
+            }
+            out.push((i, nodes, frames, areas));
+        }
+        for (i, nodes, frames, areas) in out {
+            let p = &mut self.load_patterns[i];
+            p.node_loads.extend(nodes);
+            p.frame_loads.extend(frames);
+            p.area_loads.extend(areas);
+            p.notional = None;
+        }
+        Ok(())
+    }
+
+    /// Writes the areas' shell load sets into their patterns' area loads (downward, `-q` along Z) and
+    /// clears the assignments.
+    fn apply_load_sets(&mut self) -> Result<(), Error> {
+        let sets = unique(
+            "shell load set",
+            self.shell_load_sets.iter().map(|s| (&s.id, s)),
+        )?;
+        let mut extra: HashMap<Id, Vec<AreaLoad>> = HashMap::new();
+        for a in &mut self.areas {
+            let Some(id) = a.load_set.take() else {
+                continue;
+            };
+            if a.opening {
+                continue;
+            }
+            let set = sets.get(&id).ok_or_else(|| {
+                Error::Invalid(format!("area {}: unknown shell load set {id}", a.id))
+            })?;
+            for l in &set.loads {
+                extra.entry(l.pattern.clone()).or_default().push(AreaLoad {
+                    area: a.id.clone(),
+                    dir: LoadDir::Z,
+                    q: -l.q,
+                });
+            }
+        }
+        for (pattern, loads) in extra {
+            let p = self
+                .load_patterns
+                .iter_mut()
+                .find(|p| p.id == pattern)
+                .ok_or_else(|| {
+                    Error::Invalid(format!("shell load set: unknown load pattern {pattern}"))
+                })?;
+            p.area_loads.extend(loads);
+        }
+        Ok(())
+    }
+
     /// The model with its load patterns written into the load cases: each case gets its own loads plus
     /// every pattern in its `loads` times the scale (self-weight multipliers add the same way), and the
     /// mass source's patterns carry their loads (`MassLoad::loads`). The result has no patterns, so a
     /// second call changes nothing; a model without patterns comes back as it is.
     pub fn with_patterns(&self) -> Result<std::borrow::Cow<'_, Model>, Error> {
+        // Shell load sets: each area's set adds its pressures to their patterns' area loads, downward.
+        if self.areas.iter().any(|a| a.load_set.is_some()) {
+            let mut m = self.clone();
+            m.apply_load_sets()?;
+            return Ok(std::borrow::Cow::Owned(m.with_patterns()?.into_owned()));
+        }
+        // Notional loads: written out as the patterns' own loads (after the load sets: their pressures count).
+        if self.load_patterns.iter().any(|p| p.notional.is_some()) {
+            let mut m = self.clone();
+            m.apply_notional()?;
+            return Ok(std::borrow::Cow::Owned(m.with_patterns()?.into_owned()));
+        }
         let mass_patterns = self
             .mass_source
             .iter()
@@ -2195,6 +3207,17 @@ impl Model {
         {
             return Ok(std::borrow::Cow::Borrowed(self));
         }
+        if self
+            .load_cases
+            .iter()
+            .map(|c| &c.id)
+            .chain(self.load_combinations.iter().map(|c| &c.id))
+            .any(|id| id.0.contains(STEP_MARK))
+        {
+            return Err(Error::Invalid(
+                "a load case or combination name holds the character U+001F".into(),
+            ));
+        }
         let patterns = unique(
             "load pattern",
             self.load_patterns.iter().map(|p| (&p.id, p)),
@@ -2206,14 +3229,42 @@ impl Model {
                 .ok_or_else(|| Error::Invalid(format!("{what}: unknown load pattern {id}")))
         };
         let mut m = self.clone();
-        for c in &mut m.load_cases {
-            for l in std::mem::take(&mut c.loads) {
-                c.add(
-                    &pattern(&l.pattern, &format!("load case {}", c.id))?,
-                    l.scale,
-                );
+        // Cracked cases that design their beams: each design combination's live part as a case of its own, made
+        // here while the patterns' types are known (run by the beam design only).
+        m.load_cases.extend(crate::cracked::live_part_cases(self));
+        // A case whose patterns have several steps becomes one case per step (`step_id`), at its place: step j
+        // takes every pattern's step j (a shorter pattern keeps its last step) and the case's own loads.
+        let mut cases = Vec::with_capacity(m.load_cases.len());
+        let mut steps: HashMap<Id, usize> = HashMap::new();
+        for mut c in std::mem::take(&mut m.load_cases) {
+            let what = format!("load case {}", c.id);
+            let n = c
+                .loads
+                .iter()
+                .map(|l| patterns.get(&l.pattern).map_or(1, |p| p.steps()))
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let loads = std::mem::take(&mut c.loads);
+            for j in 0..n {
+                let mut step = c.clone();
+                if n > 1 {
+                    step.id = step_id(&c.id, j + 1);
+                }
+                for l in &loads {
+                    let p = patterns.get(&l.pattern).ok_or_else(|| {
+                        Error::Invalid(format!("{what}: unknown load pattern {}", l.pattern))
+                    })?;
+                    step.add(&p.as_case_step(j), l.scale);
+                }
+                cases.push(step);
+            }
+            if n > 1 {
+                steps.insert(c.id.clone(), n);
             }
         }
+        m.load_cases = cases;
+        m.load_combinations = combinations_by_step(&m.load_combinations, &steps)?;
         if let Some(src) = &mut m.mass_source {
             for l in &mut src.loads {
                 if let (None, Some(id)) = (&l.loads, &l.pattern) {
@@ -2233,6 +3284,23 @@ impl Model {
             for st in &mut mc.starts {
                 if let (None, Some(id)) = (&st.loads, &st.pattern) {
                     st.loads = Some(Box::new(pattern(id, &what)?));
+                }
+            }
+        }
+        // Wind on areas: each area's corner forces, from the area objects here (the mesh step replaces them
+        // by their elements).
+        for c in m.load_sets_mut() {
+            for aw in &mut c.auto_wind {
+                crate::wind::resolve_areas(self, aw)?;
+            }
+            // Wind on frames (KDS 41 12 00 exposure from frames): distributed loads of the case.
+            for aw in &c.auto_wind {
+                for mut l in crate::wind::frame_loads(self, aw)? {
+                    if let FrameLoad::Trapezoidal { w1, w2, .. } = &mut l {
+                        *w1 *= aw.scale;
+                        *w2 *= aw.scale;
+                    }
+                    c.frame_loads.push(l);
                 }
             }
         }
@@ -2326,6 +3394,12 @@ impl Model {
         }
     }
 
+    /// How far off an area edge a joint may lie and still be tied to it, whatever the edge's length: a
+    /// tenth of the merge tolerance (0.1 mm when the model has none), in the model's length unit.
+    pub fn edge_tie(&self) -> f64 {
+        self.merge_tolerance.unwrap_or(1e-3 / self.units.metres()) / 10.0
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         self.check_format()?;
         let bad = |msg: String| Err(Error::Invalid(msg));
@@ -2335,6 +3409,16 @@ impl Model {
                 "angle_limits: column and beam_floor must be > 0 degrees and add up to 90 or less"
                     .into(),
             );
+        }
+        if let Some(k) = self.beam_torsion_factor {
+            if !(k > 0.0 && k.is_finite()) {
+                return bad(format!("beam_torsion_factor must be > 0 (it is {k})"));
+            }
+        }
+        if let Some(t) = self.merge_tolerance {
+            if !(t > 0.0 && t.is_finite()) {
+                return bad(format!("merge_tolerance must be > 0 (it is {t})"));
+            }
         }
         let nodes = unique("node", self.nodes.iter().map(|n| (&n.id, n)))?;
         let frames = unique("frame", self.frames.iter().map(|e| (&e.id, e)))?;
@@ -2362,13 +3446,136 @@ impl Model {
             }
         }
         for p in &self.load_patterns {
-            if !p.wind_loads.is_empty()
-                && (p.kind != PatternType::Wind || p.auto != Some(AutoLoad::UserWind))
-            {
+            let user = matches!(
+                (p.kind, p.auto),
+                (PatternType::Wind, Some(AutoLoad::UserWind))
+                    | (PatternType::Seismic, Some(AutoLoad::UserSeismic))
+            );
+            if !p.wind_loads.is_empty() && !user {
                 return bad(format!(
-                    "load pattern {}: user wind loads need a Wind pattern with \"auto\": \"user-wind\"",
+                    "load pattern {}: user story loads need a Wind pattern with \"auto\": \"user-wind\" or a \
+                     Seismic pattern with \"auto\": \"user-seismic\"",
                     p.id
                 ));
+            }
+            if p.wind_loads
+                .iter()
+                .any(|w| !(w.ecc_ratio.is_finite() && w.ecc_ratio >= 0.0))
+            {
+                return bad(format!(
+                    "load pattern {}: an eccentricity ratio must be 0 or more",
+                    p.id
+                ));
+            }
+            let wind_code = matches!(
+                p.auto,
+                Some(AutoLoad::Asce716 | AutoLoad::Asce722 | AutoLoad::KdsWind)
+            );
+            if p.auto == Some(AutoLoad::KdsWind) && p.kind != PatternType::Wind {
+                return bad(format!(
+                    "load pattern {}: \"kds41-12-00\" wind loads need a Wind pattern",
+                    p.id
+                ));
+            }
+            match (p.auto, &p.wind) {
+                (Some(auto), Some(code)) if wind_code && p.kind == PatternType::Wind => {
+                    if p.seismic.is_some() {
+                        return bad(format!(
+                            "load pattern {}: a Wind pattern takes \"wind\" settings, not \"seismic\"",
+                            p.id
+                        ));
+                    }
+                    crate::wind::WindCode {
+                        standard: auto.wind_standard(),
+                        ..code.clone()
+                    }
+                    .check(self, &format!("load pattern {}", p.id))
+                    .map_err(Error::Invalid)?;
+                }
+                (_, None) if wind_code && p.kind == PatternType::Wind => {
+                    return bad(format!(
+                        "load pattern {}: automatic wind loads need their \"wind\" settings",
+                        p.id
+                    ))
+                }
+                (_, Some(_)) => {
+                    return bad(format!(
+                        "load pattern {}: \"wind\" settings need a Wind pattern with \"auto\": \"asce7-16\", \
+                         \"asce7-22\" or \"kds41-12-00\"",
+                        p.id
+                    ))
+                }
+                _ => {}
+            }
+            let code_wind = p.kind == PatternType::Wind && wind_code;
+            let spectrum_auto =
+                !code_wind && matches!(p.auto, Some(AutoLoad::Asce722 | AutoLoad::Kds));
+            match (spectrum_auto, &p.seismic_spectrum) {
+                (true, Some(sp)) => {
+                    if p.kind != PatternType::Seismic {
+                        return bad(format!(
+                            "load pattern {}: \"asce7-22\" and \"kds41-17-00\" seismic loads need a Seismic \
+                             pattern",
+                            p.id
+                        ));
+                    }
+                    if p.seismic.is_some() {
+                        return bad(format!(
+                            "load pattern {}: these loads take \"seismic_spectrum\" settings, not \"seismic\"",
+                            p.id
+                        ));
+                    }
+                    let sp = crate::seismic::SpectrumSeismic {
+                        code: if p.auto == Some(AutoLoad::Kds) {
+                            crate::seismic::SpectrumCode::Kds
+                        } else {
+                            crate::seismic::SpectrumCode::Asce722
+                        },
+                        ..sp.clone()
+                    };
+                    sp.check(self, &format!("load pattern {}", p.id))
+                        .map_err(Error::Invalid)?;
+                }
+                (true, None) => {
+                    return bad(format!(
+                        "load pattern {}: these seismic loads need their \"seismic_spectrum\" settings",
+                        p.id
+                    ))
+                }
+                (false, Some(_)) => {
+                    return bad(format!(
+                        "load pattern {}: \"seismic_spectrum\" settings need a Seismic pattern with \"auto\": \
+                         \"asce7-22\" or \"kds41-17-00\"",
+                        p.id
+                    ))
+                }
+                _ => {}
+            }
+            match (p.auto, &p.seismic) {
+                _ if code_wind || spectrum_auto => {}
+                (Some(AutoLoad::Asce716), Some(code)) => {
+                    if p.kind != PatternType::Seismic {
+                        return bad(format!(
+                            "load pattern {}: \"asce7-16\" loads need a Seismic pattern",
+                            p.id
+                        ));
+                    }
+                    code.check(self, &format!("load pattern {}", p.id))
+                        .map_err(Error::Invalid)?;
+                }
+                (Some(AutoLoad::Asce716), None) => {
+                    return bad(format!(
+                        "load pattern {}: \"asce7-16\" needs its \"seismic\" settings",
+                        p.id
+                    ))
+                }
+                (_, Some(_)) => {
+                    return bad(format!(
+                        "load pattern {}: \"seismic\" settings need \"auto\": \"asce7-16\"",
+                        p.id
+                    ))
+                }
+                _ => {}
             }
             if !p.self_weight.is_finite() {
                 return bad(format!(
@@ -2493,8 +3700,29 @@ impl Model {
             if !(m.weight.is_finite() && m.weight >= 0.0) {
                 return bad(format!("material {}: weight must be a number >= 0", m.id));
             }
+            if let Some(o) = &m.orthotropic {
+                if let Some(p) = o.problem() {
+                    return bad(format!("material {}: {p}", m.id));
+                }
+                let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+                if !same(m.e, o.e[0])
+                    || m.g.is_some_and(|g| !same(g, o.g[0]))
+                    || m.nu.is_some_and(|nu| !same(nu, o.nu[0]))
+                {
+                    return bad(format!(
+                        "material {}: E, G and nu of an orthotropic material are its e1, g12 and u12 (give them equal, or leave them out)",
+                        m.id
+                    ));
+                }
+            }
         }
         for s in &self.sections {
+            if let Some(np) = &s.nonprismatic {
+                if let Some(why) = self.nonprismatic_problem(np) {
+                    return bad(format!("section {}: {why}", s.id));
+                }
+                continue;
+            }
             if !(s.A > 0.0) {
                 return bad(format!("section {}: A must be > 0", s.id));
             }
@@ -2548,7 +3776,27 @@ impl Model {
             let Some(sec) = sections.get(&e.section) else {
                 return bad(format!("frame {}: unknown section {}", e.id, e.section));
             };
-            if e.kind == FrameKind::Frame && !(sec.I22 > 0.0 && sec.I33 > 0.0 && sec.J > 0.0) {
+            if sec.nonprismatic.is_some() && e.kind != FrameKind::Frame {
+                return bad(format!(
+                    "frame {}: a truss cannot have the nonprismatic section {}",
+                    e.id, e.section
+                ));
+            }
+            if let Some(p) = &e.nonprismatic_part {
+                let ok = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
+                if sec.nonprismatic.is_none()
+                    || !(ok(p.from) && ok(p.to) && p.length.is_finite() && p.length >= 0.0)
+                {
+                    return bad(format!(
+                        "frame {}: nonprismatic_part needs a nonprismatic section, from and to between 0 and 1 and a length >= 0",
+                        e.id
+                    ));
+                }
+            }
+            if e.kind == FrameKind::Frame
+                && sec.nonprismatic.is_none()
+                && !(sec.I22 > 0.0 && sec.I33 > 0.0 && sec.J > 0.0)
+            {
                 return bad(format!(
                     "frame {}: frame sections need I22, I33 and J > 0",
                     e.id
@@ -2574,6 +3822,9 @@ impl Model {
             if let Some(p) = e.modifiers.problem() {
                 return bad(format!("frame {}: {p}", e.id));
             }
+            if let Some(p) = e.output_stations.and_then(OutputStations::problem) {
+                return bad(format!("frame {}: output stations: {p}", e.id));
+            }
             if !(0.0..=1.0).contains(&e.rigid_zone) {
                 return bad(format!(
                     "frame {}: the rigid-zone factor must be between 0 and 1",
@@ -2591,16 +3842,14 @@ impl Model {
                     ));
                 }
             }
-            if !e.releases.is_none() {
-                if e.kind == FrameKind::Truss {
-                    return bad(format!(
-                        "frame {}: a truss is already pinned; releases are for frames",
-                        e.id
-                    ));
-                }
-                if let Some(why) = e.releases.instability() {
-                    return bad(format!("frame {}: unstable end releases ({why})", e.id));
-                }
+            // Releases that leave the member a mechanism of its own (`Releases::instability`) are taken: the member
+            // carries nothing in that component (the element's condensation), as the reference program does; a
+            // joint that nothing else holds then is the structure's instability, found as such.
+            if !e.releases.is_none() && e.kind == FrameKind::Truss {
+                return bad(format!(
+                    "frame {}: a truss is already pinned; releases are for frames",
+                    e.id
+                ));
             }
         }
         for s in &self.supports {
@@ -2663,9 +3912,61 @@ impl Model {
             }
         }
         unique("link", self.links.iter().map(|l| (&l.id, l)))?;
+        let link_props = unique(
+            "link property",
+            self.link_properties.iter().map(|p| (&p.id, p)),
+        )?;
+        for p in &self.link_properties {
+            for name in p.fixed.iter().chain(p.stiffness.keys()) {
+                if !LINK_DIRECTIONS.contains(&name.as_str()) {
+                    return bad(format!(
+                        "link property {}: unknown direction {name} (use U1, U2, U3, R1, R2 or R3)",
+                        p.id
+                    ));
+                }
+            }
+            for (name, k) in &p.stiffness {
+                if p.fixed.contains(name) {
+                    return bad(format!(
+                        "link property {}: {name} is fixed and has a stiffness",
+                        p.id
+                    ));
+                }
+                if !k.is_finite() || *k < 0.0 {
+                    return bad(format!(
+                        "link property {}: stiffness {name} must be zero or more",
+                        p.id
+                    ));
+                }
+            }
+            if !(p.dj2.is_finite() && p.dj3.is_finite()) {
+                return bad(format!(
+                    "link property {}: dj2 and dj3 must be numbers",
+                    p.id
+                ));
+            }
+        }
         for l in &self.links {
             if frames.contains_key(&l.id) {
                 return bad(format!("link {}: a frame already has this id", l.id));
+            }
+            match (l.kind, &l.property) {
+                (LinkKind::Linear, None) => {
+                    return bad(format!("link {}: a linear link needs a property", l.id));
+                }
+                (LinkKind::Linear, Some(p)) if !link_props.contains_key(p) => {
+                    return bad(format!("link {}: unknown link property {p}", l.id));
+                }
+                (LinkKind::Rigid, Some(_)) => {
+                    return bad(format!(
+                        "link {}: a rigid link has no property (use type \"linear\")",
+                        l.id
+                    ));
+                }
+                _ => {}
+            }
+            if !l.angle.is_finite() {
+                return bad(format!("link {}: the angle must be a number", l.id));
             }
             let (Some(ni), Some(nj)) = (nodes.get(&l.nodes[0]), nodes.get(&l.nodes[1])) else {
                 return bad(format!("link {}: unknown node", l.id));
@@ -2709,8 +4010,17 @@ impl Model {
                 return bad(format!("area section {}: thickness must be > 0", s.id));
             }
             let mat = materials[s.analysed().0];
+            if let Some(d) = &s.deck {
+                let ortho = |id: &Id| materials.get(id).is_some_and(|m| m.orthotropic.is_some());
+                if ortho(&s.material) || ortho(&d.steel) {
+                    return bad(format!(
+                        "area section {}: a deck's materials cannot be orthotropic",
+                        s.id
+                    ));
+                }
+            }
             let nu = mat.poisson();
-            if !(nu > -1.0 && nu < 0.5) {
+            if mat.orthotropic.is_none() && !(nu > -1.0 && nu < 0.5) {
                 return bad(format!(
                     "area section {}: material {} needs a Poisson's ratio between -1 and 0.5 (give nu)",
                     s.id, mat.id
@@ -2799,8 +4109,7 @@ impl Model {
             let len2 = crate::axes::dot(d, d);
             let f = crate::axes::dot(crate::axes::sub(pm, pa), d) / len2;
             let off = crate::axes::sub(pm, crate::axes::add(pa, crate::axes::scale(d, f)));
-            if !(f > 1e-9 && f < 1.0 - 1e-9)
-                || crate::axes::dot(off, off).sqrt() > self.units.edge_tie()
+            if !(f > 1e-9 && f < 1.0 - 1e-9) || crate::axes::dot(off, off).sqrt() > self.edge_tie()
             {
                 return bad(format!(
                     "edge constraint on area {}: joint {} does not lie inside the edge {}-{}",
@@ -2932,6 +4241,16 @@ impl Model {
             }
         }
         unique("diaphragm", self.diaphragms.iter().map(|d| (&d.id, d)))?;
+        if self
+            .diaphragms
+            .iter()
+            .any(|d| d.id.0 == crate::diaphragm::NO_DIAPHRAGM)
+        {
+            return bad(format!(
+                "a diaphragm may not be called \"{}\": a joint's \"diaphragm\": \"{0}\" keeps it out of every diaphragm",
+                crate::diaphragm::NO_DIAPHRAGM
+            ));
+        }
         unique("story", self.stories.iter().map(|s| (&s.id, s)))?;
         self.check_groups()?;
         self.check_labels()?;
@@ -3162,9 +4481,16 @@ impl Model {
                                 .get(joint)
                                 .into_iter()
                                 .flatten()
-                                .map(|&c| &self.frames[c])
-                                .map(|c| {
-                                    let (t3, t2) = dims(c);
+                                .map(|&c| (&self.frames[c], info[c].1))
+                                .map(|(c, up)| {
+                                    let (t3, t2) = if self
+                                        .section(&c.section)
+                                        .is_some_and(|s| s.nonprismatic.is_some())
+                                    {
+                                        self.section_dims_at(c, up)
+                                    } else {
+                                        dims(c)
+                                    };
                                     let k = cos2(d, c);
                                     t3 / 2.0 * k + t2 / 2.0 * (1.0 - k)
                                 })
@@ -3185,6 +4511,315 @@ impl Model {
                 })
             })
             .collect()
+    }
+
+    /// Why a nonprismatic section's segments cannot be used, if they cannot.
+    fn nonprismatic_problem(&self, np: &Nonprismatic) -> Option<String> {
+        if np.segments.is_empty() {
+            return Some("a nonprismatic section needs at least one segment".into());
+        }
+        for (k, g) in np.segments.iter().enumerate() {
+            for id in [&g.start, &g.end] {
+                match self.section(id) {
+                    None => return Some(format!("segment {}: unknown section {id}", k + 1)),
+                    Some(s) if s.nonprismatic.is_some() => {
+                        return Some(format!(
+                            "segment {}: section {id} is nonprismatic itself (give ordinary sections)",
+                            k + 1
+                        ))
+                    }
+                    Some(s) if s.I23 != 0.0 => {
+                        return Some(format!(
+                            "segment {}: section {id} has a product of inertia (I23), not allowed in a nonprismatic section",
+                            k + 1
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+            let bad = |v: Option<f64>| v.is_some_and(|v| !(v.is_finite() && v >= 0.0));
+            if bad(g.length) || bad(g.var_length) || (g.length.is_some() && g.var_length.is_some())
+            {
+                return Some(format!(
+                    "segment {}: give length (absolute) or var_length (a share), a number >= 0",
+                    k + 1
+                ));
+            }
+        }
+        // All lengths 0 would leave the segments no extent along the frame.
+        let total: f64 = np
+            .segments
+            .iter()
+            .map(|g| g.length.or(g.var_length).unwrap_or(1.0))
+            .sum();
+        if !(total > 0.0) {
+            return Some(
+                "the segments' lengths are all 0 (give at least one a length or var_length greater than 0)"
+                    .into(),
+            );
+        }
+        None
+    }
+
+    /// A nonprismatic section's segments over a clear length `total`: (start section, end section, from,
+    /// to, n33, n22), from and to along the clear length. Absolute lengths as given (scaled down in
+    /// proportion when they exceed it); the rest shared by the variable lengths (a segment with neither
+    /// is variable with 1). Without variable segments the absolute ones are scaled to fill it.
+    pub fn nonprismatic_segments(
+        &self,
+        np: &Nonprismatic,
+        total: f64,
+    ) -> Vec<(&Section, &Section, f64, f64, u8, u8)> {
+        let var = |g: &NonprismaticSegment| match (g.length, g.var_length) {
+            (Some(_), _) => None,
+            (None, v) => Some(v.unwrap_or(1.0)),
+        };
+        let abs: f64 = np.segments.iter().filter_map(|g| g.length).sum();
+        let vars: f64 = np.segments.iter().filter_map(var).sum();
+        let (abs_scale, left) = if abs > total || (vars <= 0.0 && abs > 0.0) {
+            (total / abs, 0.0)
+        } else {
+            (1.0, total - abs)
+        };
+        let mut x = 0.0;
+        np.segments
+            .iter()
+            .filter_map(|g| {
+                let len = match var(g) {
+                    None => g.length.unwrap_or(0.0) * abs_scale,
+                    Some(v) if vars > 0.0 => left * v / vars,
+                    Some(_) => 0.0,
+                };
+                let (s, e) = (self.section(&g.start)?, self.section(&g.end)?);
+                let out = (s, e, x, x + len, g.ei33.power(), g.ei22.power());
+                x += len;
+                Some(out)
+            })
+            .collect()
+    }
+
+    /// A nonprismatic frame's rigidities along its element (length `l`, end length offsets `off`): the
+    /// segments over the clear length (or the frame's part of its object's), constant inside the offsets
+    /// (the first segment's start section at i, the last's end section at j). Each section's own
+    /// modifiers times the frame's `m`; E and G the material's. None for a prismatic section.
+    pub fn nonprismatic_profile(
+        &self,
+        f: &Frame,
+        l: f64,
+        off: [f64; 2],
+        m: &FrameModifiers,
+        e: f64,
+        g: f64,
+    ) -> Option<crate::elements::profile::Profile> {
+        use crate::elements::profile::{Profile, Rigidity, Stretch};
+        let np = self.section(&f.section)?.nonprismatic.as_ref()?;
+        let clear = (l - off[0] - off[1]).max(0.0);
+        let part = self.nonprismatic_part(f, clear);
+        let segs = self.nonprismatic_segments(np, part.length);
+        let rig = |s: &Section| {
+            let k = s.modifiers.times(m);
+            Rigidity {
+                ea: e * s.A * k.A,
+                gj: g * s.J * k.J,
+                ei33: e * s.I33 * k.I33,
+                ei22: e * s.I22 * k.I22,
+                gas2: g * s.As2 * k.As2,
+                gas3: g * s.As3 * k.As3,
+            }
+        };
+        // The object's variation along its clear length (xi from 0 to part.length).
+        let object: Vec<Stretch> = segs
+            .iter()
+            .map(|&(s, en, a, b, n33, n22)| Stretch {
+                x0: a,
+                x1: b,
+                r0: rig(s),
+                r1: rig(en),
+                n33,
+                n22,
+            })
+            .collect();
+        let whole = Profile { stretches: object };
+        let (xi0, xi1) = (part.from * part.length, part.to * part.length);
+        let at = |xi: f64| whole.at(xi);
+        let flat = |x0: f64, x1: f64, r: Rigidity| Stretch {
+            x0,
+            x1,
+            r0: r,
+            r1: r,
+            n33: 1,
+            n22: 1,
+        };
+        let mut out = Vec::new();
+        if off[0] > 0.0 {
+            out.push(flat(0.0, off[0], at(xi0)));
+        }
+        if clear > 0.0 && xi1 != xi0 {
+            // xi to x on the element: x = off[0] + (xi - xi0) / (xi1 - xi0) clear (backwards when xi1 < xi0).
+            let to_x = |xi: f64| off[0] + (xi - xi0) / (xi1 - xi0) * clear;
+            let (lo, hi) = (xi0.min(xi1), xi0.max(xi1));
+            let mut mid = Vec::new();
+            for s in &whole.stretches {
+                let (a, b) = (s.x0.max(lo), s.x1.min(hi));
+                if b > a {
+                    let (xa, xb) = (to_x(a), to_x(b));
+                    let (x0, x1, r0, r1) = if xa <= xb {
+                        (xa, xb, s.at(a), s.at(b))
+                    } else {
+                        (xb, xa, s.at(b), s.at(a))
+                    };
+                    mid.push(Stretch {
+                        x0,
+                        x1,
+                        r0,
+                        r1,
+                        n33: s.n33,
+                        n22: s.n22,
+                    });
+                }
+            }
+            mid.sort_by(|p, q| p.x0.total_cmp(&q.x0));
+            out.extend(mid);
+        } else if clear > 0.0 {
+            out.push(flat(off[0], l - off[1], at(xi0)));
+        }
+        if off[1] > 0.0 {
+            out.push(flat(l - off[1], l, at(xi1)));
+        }
+        if out.is_empty() {
+            out.push(flat(0.0, l, at(xi0)));
+        }
+        Some(Profile { stretches: out })
+    }
+
+    /// A nonprismatic frame's weight (or mass times g, with `mass`) per length along it, as stretches
+    /// (from, to, value at from, value at to) along the drawn frame: linear in each segment (the end
+    /// sections' weight per length: their own `self_weight`, else the material's weight times A, times
+    /// their weight or mass modifiers), constant inside the end offsets; times the frame's own modifier.
+    /// None for a prismatic section.
+    fn nonprismatic_weights(
+        &self,
+        f: &Frame,
+        l: f64,
+        off: [f64; 2],
+        mass: bool,
+    ) -> Option<Vec<(f64, f64, f64, f64)>> {
+        let np = self.section(&f.section)?.nonprismatic.as_ref()?;
+        let mat = self.material(&f.material)?;
+        let clear = (l - off[0] - off[1]).max(0.0);
+        let part = self.nonprismatic_part(f, clear);
+        let own = if mass {
+            f.modifiers.mass
+        } else {
+            f.modifiers.weight
+        };
+        let per = |s: &Section| {
+            s.self_weight.unwrap_or(mat.weight * s.A)
+                * if mass {
+                    s.modifiers.mass
+                } else {
+                    s.modifiers.weight
+                }
+                * own
+        };
+        let segs = self.nonprismatic_segments(np, part.length);
+        let at = |xi: f64| -> f64 {
+            let s = segs
+                .iter()
+                .find(|s| xi < s.3)
+                .or(segs.last())
+                .expect("segments");
+            let t = if s.3 > s.2 {
+                ((xi - s.2) / (s.3 - s.2)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            per(s.0) + t * (per(s.1) - per(s.0))
+        };
+        let (xi0, xi1) = (part.from * part.length, part.to * part.length);
+        let mut out = Vec::new();
+        if off[0] > 0.0 {
+            out.push((0.0, off[0], at(xi0), at(xi0)));
+        }
+        if clear > 0.0 && xi1 != xi0 {
+            let to_x = |xi: f64| off[0] + (xi - xi0) / (xi1 - xi0) * clear;
+            let (lo, hi) = (xi0.min(xi1), xi0.max(xi1));
+            let mut mid = Vec::new();
+            for s in &segs {
+                let (a, b) = (s.2.max(lo), s.3.min(hi));
+                if b > a {
+                    let t = |xi: f64| {
+                        if s.3 > s.2 {
+                            (xi - s.2) / (s.3 - s.2)
+                        } else {
+                            0.0
+                        }
+                    };
+                    let w = |xi: f64| per(s.0) + t(xi) * (per(s.1) - per(s.0));
+                    let (xa, xb) = (to_x(a), to_x(b));
+                    mid.push(if xa <= xb {
+                        (xa, xb, w(a), w(b))
+                    } else {
+                        (xb, xa, w(b), w(a))
+                    });
+                }
+            }
+            mid.sort_by(|p, q| p.0.total_cmp(&q.0));
+            out.extend(mid);
+        } else if clear > 0.0 {
+            out.push((off[0], l - off[1], at(xi0), at(xi0)));
+        }
+        if off[1] > 0.0 {
+            out.push((l - off[1], l, at(xi1), at(xi1)));
+        }
+        Some(out)
+    }
+
+    /// The depth and width of a frame's section at its end `end` (0: joint i, 1: joint j): a nonprismatic
+    /// section's first segment's start section at i, its last segment's end section at j.
+    pub fn section_dims_at(&self, f: &Frame, end: usize) -> (f64, f64) {
+        let Some(sec) = self.section(&f.section) else {
+            return (0.0, 0.0);
+        };
+        let dims = |s: &Section| (s.depth.unwrap_or(0.0), s.width.unwrap_or(0.0));
+        let Some(np) = &sec.nonprismatic else {
+            return dims(sec);
+        };
+        let first = np
+            .segments
+            .first()
+            .and_then(|g| self.section(&g.start))
+            .map(dims);
+        let last = np
+            .segments
+            .last()
+            .and_then(|g| self.section(&g.end))
+            .map(dims);
+        let (Some(i), Some(j)) = (first, last) else {
+            return (0.0, 0.0);
+        };
+        // The share of the variation at this end (a piece's ends on the line between the object's ends;
+        // a reversed frame's joint i at the object's end j).
+        let p = f.nonprismatic_part;
+        let t = match end {
+            0 => p.map_or(0.0, |p| p.from),
+            _ => p.map_or(1.0, |p| p.to),
+        };
+        (i.0 + t * (j.0 - i.0), i.1 + t * (j.1 - i.1))
+    }
+
+    /// A nonprismatic frame's part of its variation (missing: the whole of it), its length 0 read as the
+    /// frame's own clear length `clear`.
+    fn nonprismatic_part(&self, f: &Frame, clear: f64) -> NonprismaticPart {
+        let p = f.nonprismatic_part.unwrap_or(NonprismaticPart {
+            from: 0.0,
+            to: 1.0,
+            length: clear,
+        });
+        NonprismaticPart {
+            length: if p.length > 0.0 { p.length } else { clear },
+            ..p
+        }
     }
 
     /// Whether a frame is a beam by the model's angle limits (sloping less than the floor limit).
@@ -3251,6 +4886,34 @@ impl Model {
         let nodes: HashMap<&Id, &Node> = self.nodes.iter().map(|n| (&n.id, n)).collect();
         let offsets = self.end_offsets();
         for (f, off) in self.frames.iter().zip(&offsets) {
+            let (a, b) = (nodes[&f.nodes[0]], nodes[&f.nodes[1]]);
+            if let Some(parts) = self.nonprismatic_weights(f, length(a, b), *off, mass) {
+                // Beams weigh over their clear length, columns and braces over the whole (as prismatic);
+                // their mass is over the clear length for every nonprismatic frame (measured: a column
+                // with an automatic top offset).
+                let clear = (mass || self.is_beam_between(a, b)) && (off[0] > 0.0 || off[1] > 0.0);
+                let (lo, hi) = (off[0], length(a, b) - off[1]);
+                for (x0, x1, w0, w1) in parts {
+                    let (x0c, x1c) = if clear {
+                        (x0.max(lo), x1.min(hi))
+                    } else {
+                        (x0, x1)
+                    };
+                    if x1c <= x0c || (w0 == 0.0 && w1 == 0.0) {
+                        continue;
+                    }
+                    let at = |x: f64| w0 + (w1 - w0) * (x - x0) / (x1 - x0);
+                    c.frame_loads.push(FrameLoad::Trapezoidal {
+                        frame: f.id.clone(),
+                        dir: LoadDir::Z,
+                        w1: -s * at(x0c),
+                        w2: -s * at(x1c),
+                        from: Some(x0c),
+                        to: Some(x1c),
+                    });
+                }
+                continue;
+            }
             let w = s * if mass {
                 self.frame_mass_weight(f)
             } else {
@@ -3324,13 +4987,19 @@ impl Model {
         let sec = self.section(&f.section)?;
         let ax = crate::axes::local_axes(a, b, f.angle);
         let centroid = sec.centroid_offset.unwrap_or([0.0; 2]);
-        let [d2, d3] = ins.centroid_from_point(
-            sec.depth.unwrap_or(0.0),
-            sec.width.unwrap_or(0.0),
-            centroid,
-            sec.shear_centre_offset.unwrap_or(centroid),
-        );
-        let arm = |o: [f64; 3]| -> [f64; 3] {
+        // The cardinal point's offset from the centroid at each end: a nonprismatic section's end
+        // sections at its two ends (a piece of one: on the line between them, by its part).
+        let d_at = |end: usize| {
+            let (depth, width) = self.section_dims_at(f, end);
+            ins.centroid_from_point(
+                depth,
+                width,
+                centroid,
+                sec.shear_centre_offset.unwrap_or(centroid),
+            )
+        };
+        let arm = |o: [f64; 3], end: usize| -> [f64; 3] {
+            let [d2, d3] = d_at(end);
             let joint = if ins.global {
                 o
             } else {
@@ -3338,7 +5007,7 @@ impl Model {
             };
             std::array::from_fn(|k| joint[k] + d2 * ax[1][k] + d3 * ax[2][k])
         };
-        let arms = [arm(ins.offset_i), arm(ins.offset_j)];
+        let arms = [arm(ins.offset_i, 0), arm(ins.offset_j, 1)];
         arms.iter().flatten().any(|v| *v != 0.0).then_some(arms)
     }
 
@@ -3358,8 +5027,62 @@ impl Model {
     /// The property modifiers a frame is analysed with: its section's times its own.
     pub fn frame_modifiers(&self, f: &Frame) -> FrameModifiers {
         self.section(&f.section)
+            .filter(|s| s.nonprismatic.is_none())
             .map_or(FrameModifiers::default(), |s| s.modifiers)
             .times(&f.modifiers)
+    }
+
+    /// The property modifiers a frame's stiffness is analysed with: [`Self::frame_modifiers`]; with the model's
+    /// `beam_torsion_factor`, a concrete beam whose section's torsion modifier is 1 takes that factor times its
+    /// own torsion modifier.
+    pub fn stiffness_modifiers(&self, f: &Frame) -> FrameModifiers {
+        let mut m = self.frame_modifiers(f);
+        if let Some(k) = self.beam_torsion_factor {
+            let section_j = self.section(&f.section).map_or(1.0, |s| s.modifiers.J);
+            let concrete = self
+                .material(&f.material)
+                .is_some_and(|x| x.kind == Some(MaterialType::Concrete));
+            if section_j == 1.0 && concrete && self.is_beam(f) {
+                m.J = k * f.modifiers.J;
+            }
+        }
+        m
+    }
+
+    /// The run's notes on the beam torsion factor, when the model has one: how many beams take it, and a warning
+    /// naming the materials without a type whose beams keep their torsion as given.
+    pub fn beam_torsion_notes(&self) -> Vec<String> {
+        let Some(k) = self.beam_torsion_factor else {
+            return Vec::new();
+        };
+        let (mut taking, mut untyped_beams) = (0usize, 0usize);
+        let mut untyped: Vec<&str> = Vec::new();
+        for f in &self.frames {
+            let section_j = self.section(&f.section).map_or(1.0, |s| s.modifiers.J);
+            if section_j != 1.0 || !self.is_beam(f) {
+                continue;
+            }
+            match self.material(&f.material).map(|m| m.kind) {
+                Some(Some(MaterialType::Concrete)) => taking += 1,
+                Some(None) => {
+                    untyped_beams += 1;
+                    if !untyped.contains(&f.material.0.as_str()) {
+                        untyped.push(f.material.0.as_str());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut notes = vec![format!(
+            "Beam torsion factor {k}: taken by {taking} concrete beams (section torsion modifier 1)"
+        )];
+        if untyped_beams > 0 {
+            notes.push(format!(
+                "Warning: beam torsion factor: {untyped_beams} beams of materials without a type keep their torsion as given ({}); give the material the type concrete for the factor",
+                untyped.join(", ")
+            ));
+        }
+        notes
     }
 
     /// The property modifiers an area is analysed with: its section's (fixed values for a Stiff
@@ -3374,6 +5097,21 @@ impl Model {
     }
     pub fn link(&self, id: &Id) -> Option<&Link> {
         self.links.iter().find(|l| &l.id == id)
+    }
+
+    pub fn link_property(&self, id: &Id) -> Option<&LinkProperty> {
+        self.link_properties.iter().find(|p| &p.id == id)
+    }
+
+    /// Fixed directions and spring stiffnesses of a link (a rigid link: all six fixed).
+    pub fn link_directions(&self, l: &Link) -> ([bool; 6], [f64; 6]) {
+        match (
+            l.kind,
+            l.property.as_ref().and_then(|p| self.link_property(p)),
+        ) {
+            (LinkKind::Linear, Some(p)) => p.directions(),
+            _ => ([true; 6], [0.0; 6]),
+        }
     }
 
     /// Applies the end-order rule (see [`draw_order_reversed`]) to every frame and link. A reversed
@@ -3400,12 +5138,29 @@ impl Model {
                 if let Some(ins) = &mut e.insertion {
                     *ins = ins.reversed();
                 }
+                // A nonprismatic frame's variation stays where it was: its part runs backwards.
+                if self
+                    .section(&e.section)
+                    .is_some_and(|s| s.nonprismatic.is_some())
+                {
+                    let p = e.nonprismatic_part.unwrap_or(NonprismaticPart {
+                        from: 0.0,
+                        to: 1.0,
+                        length: 0.0,
+                    });
+                    e.nonprismatic_part = Some(NonprismaticPart {
+                        from: p.to,
+                        to: p.from,
+                        length: p.length,
+                    });
+                }
                 reversed.push(e.id.clone());
                 lengths.insert(e.id.clone(), length(a, b));
             }
         }
-        // Links carry no loads or angle, so reversing one changes nothing but which end is i.
-        for l in &mut m.links {
+        // A rigid link carries no loads or angle, so reversing it changes nothing but which end is i. A
+        // linear link keeps the ends as drawn (its local axes, angle and dj2, dj3 depend on them).
+        for l in m.links.iter_mut().filter(|l| l.kind == LinkKind::Rigid) {
             if let (Some(a), Some(b)) = (nodes.get(&l.nodes[0]), nodes.get(&l.nodes[1])) {
                 if draw_order_reversed(a, b) {
                     l.nodes.swap(0, 1);
@@ -3524,5 +5279,34 @@ mod tests {
         let new = serde_json::to_value(&m).unwrap();
         assert!(new.get("elements").is_none() && new["frames"].is_array());
         assert_eq!(new["load_cases"][0]["frame_loads"][0]["frame"], "1");
+    }
+
+    #[test]
+    fn nonprismatic_lengths_all_zero_refused() {
+        // A nonprismatic section whose segments' lengths and shares are all 0 has no extent along its frames.
+        let file = |segments: &str| {
+            format!(
+                r#"{{"materials": [{{"id": "m", "E": 1, "nu": 0.3}}],
+                "sections": [{{"id": "R", "A": 1, "I22": 1, "I33": 1, "J": 1}},
+                             {{"id": "NP", "nonprismatic": {{"segments": {segments}}}}}],
+                "nodes": [{{"id": "1"}}, {{"id": "2", "x": 1}}],
+                "frames": [{{"id": "1", "type": "frame", "nodes": ["1", "2"], "material": "m", "section": "NP"}}],
+                "load_cases": []}}"#
+            )
+        };
+        let zero = r#"[{"start": "R", "end": "R", "length": 0}, {"start": "R", "end": "R", "var_length": 0}]"#;
+        let err = Model::from_json(&file(zero)).unwrap_err().to_string();
+        assert!(
+            err.contains("section NP: the segments' lengths are all 0"),
+            "{err}"
+        );
+        // One length or share above 0 (a segment with neither is a share of 1) is enough.
+        for ok in [
+            r#"[{"start": "R", "end": "R", "length": 0}, {"start": "R", "end": "R", "var_length": 0.5}]"#,
+            r#"[{"start": "R", "end": "R", "length": 0}, {"start": "R", "end": "R"}]"#,
+            r#"[{"start": "R", "end": "R", "length": 2}]"#,
+        ] {
+            assert!(Model::from_json(&file(ok)).is_ok(), "{ok}");
+        }
     }
 }

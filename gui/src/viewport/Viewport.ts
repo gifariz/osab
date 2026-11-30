@@ -34,8 +34,16 @@ export interface ViewportEvents {
   box: (e: BoxEvent) => void;
   /** Point under the mouse: the snap point, or the point on the view plane (plan/elevation). */
   cursor: (p: Vec3 | null, snapped: boolean) => void;
-  /** Right click without dragging (ends a Draw Frame chain). */
-  finish: () => void;
+  /** Right click without dragging: the object under the mouse and the page position, for a right-click menu. */
+  context: (e: ContextEvent) => void;
+}
+
+export interface ContextEvent {
+  /** Object under the mouse (as for a click). */
+  pick: PickRef | null;
+  /** Page position of the mouse (CSS pixels from the window's top left). */
+  clientX: number;
+  clientY: number;
 }
 
 export interface Interaction {
@@ -51,7 +59,26 @@ export interface Interaction {
   rubber: Vec3[];
   /** Close the rubber band back to its first point (drawing an area). */
   rubberClosed: boolean;
+  /** Mark only snap points (no free points on the view plane), e.g. joints of the deformed shape. */
+  snapOnly?: boolean;
 }
+
+/**
+ * Sizes on screen, CSS pixels (Preferences): texts at their smallest at the zoom to fit, growing with the zoom up
+ * to their largest; a joint dot; the line of a member; symbols (supports, springs, links). Other lines and dots
+ * keep their proportions to these.
+ */
+export interface DrawSizes {
+  text: [number, number];
+  joint: number;
+  line: number;
+  symbol: number;
+}
+
+export const DEFAULT_DRAW_SIZES: DrawSizes = { text: [8, 12], joint: 3, line: 1, symbol: 20 };
+/** The width the drawing data gives a member's line, and the size of a joint dot (the sizes above scale them). */
+export const FRAME_LINE_PX = 3;
+export const JOINT_DOT_PX = 6;
 
 export interface Viewport {
   /**
@@ -66,12 +93,18 @@ export interface Viewport {
   setSwing(swing: number): void;
   /** Background colour and the colour of hover highlights, snap marker and rubber band. */
   setColors(background: string, hover: string): void;
+  /** Sizes of texts, joint dots, lines and symbols. */
+  setSizes(sizes: DrawSizes): void;
   /** The 3D view in parallel projection (no perspective) or not; plan and elevation views always are. */
   setParallel(on: boolean): void;
   setView(view: ViewSpec, bounds: Bounds, fit: boolean): void;
   setSnapPoints(points: Vec3[]): void;
   setInteraction(i: Interaction): void;
   zoomToFit(): void;
+  /** Shows the view `factor` times larger (below 1: smaller) about its middle. */
+  zoomBy(factor: number): void;
+  /** The object at a screen point (CSS pixels, relative to the viewport), as a click would pick it. */
+  objectAt(x: number, y: number): PickRef | null;
   /** Screen position (CSS pixels, relative to the viewport) of a world point, or null if hidden. */
   project(p: Vec3): { x: number; y: number } | null;
   on<K extends keyof ViewportEvents>(event: K, handler: ViewportEvents[K]): () => void;
