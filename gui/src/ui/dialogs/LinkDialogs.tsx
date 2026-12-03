@@ -6,7 +6,7 @@ import { t, tn } from "../../i18n";
 import { deleteLinkProperty, upsertLinkProperty } from "../../model/ops";
 import { LINK_DIRS, type Id, type LinkDir, type LinkProperty } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { useWindowItem, Dialog, NumberField } from "../Dialog";
 import { ListPicker } from "./DefineDialogs";

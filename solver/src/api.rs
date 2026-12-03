@@ -169,6 +169,21 @@ pub fn spectrum_value(function: serde_json::Value) -> Result<SpectrumPoints, Err
     })
 }
 
+/// `{"ok": value}` or `{"error": report}` as JSON text.
+pub fn reply<T: Serialize>(result: Result<T, ErrorReport>) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Reply<T> {
+        Ok(T),
+        Error(ErrorReport),
+    }
+    let r = match result {
+        Ok(v) => Reply::Ok(v),
+        Err(e) => Reply::Error(e),
+    };
+    serde_json::to_string(&r).expect("reply serializes")
+}
+
 /// The model as the app saves it (pretty JSON).
 pub fn model_to_json(model: &Model) -> String {
     serde_json::to_string_pretty(model).expect("model serializes")

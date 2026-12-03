@@ -2,9 +2,10 @@
 
 import { useEffect, useState, type MouseEvent } from "react";
 
-import { LANGUAGES, t, type Key, type Lang } from "../../i18n";
+import { messageText, LANGUAGES, t, type Key, type Lang } from "../../i18n";
 
 import { deleteCaseResults, moveJoint, runAnalysis } from "../../actions";
+import { setRunFlags, setUnitSystem } from "../../commands/settings";
 import { checkModel } from "../../model/check";
 import { BackendError, backend, type MemoryEstimate } from "../../ipc/backend";
 import { addNode, combosNotRun, finishedCases, nodeById, runCaseIds, setDimension,
@@ -13,7 +14,7 @@ import { refusedIssue, usableGb } from "../../model/runChecks";
 import type { Dimension, SolverError } from "../../model/types";
 import { DEFAULT_PREFS, SIZE_LIMITS, checkSizes, usePrefs, type ThemeChoice } from "../../state/prefs";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { UNIT_SYSTEMS, unitSystemOf, type UnitSystem } from "../../units/units";
 import { VERSION } from "../../version";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
@@ -152,7 +153,7 @@ export function CheckDialog() {
         <ul className="issues">
           {issues.map((i, k) => (
             <li key={k} className={i.level}>
-              <b>{i.level === "error" ? t("md2.error") : i.level === "warning" ? t("md2.warning") : t("md2.note")}:</b> {i.message}
+              <b>{i.level === "error" ? t("md2.error") : i.level === "warning" ? t("md2.warning") : t("md2.note")}:</b> {messageText(i.message)}
             </li>
           ))}
         </ul>
@@ -268,7 +269,7 @@ export function RunCasesDialog() {
   const spectrumRuns = (model.spectrum_cases ?? []).some((c) => !off.includes(c.id));
   const modalAnyway = model.modal !== undefined && off.includes(model.modal.id) && spectrumRuns;
   const combos = combosNotRun(model, off);
-  const keep = () => useStore.getState().setRunFlags(off);
+  const keep = () => setRunFlags(off);
   const ok = () => {
     if (keep()) close();
   };
@@ -357,7 +358,7 @@ export function PreferencesDialog() {
     const L = SIZE_LIMITS;
     if (!drawSizes) return setError(t("md2.sizesError", { t0: L.text[0], t1: L.text[1], j0: L.joint[0], j1: L.joint[1], l0: L.line[0], l1: L.line[1], s0: L.symbol[0], s1: L.symbol[1] }));
     usePrefs.getState().set({ snapMm: v, lang, theme, sizes: drawSizes, storeDerived });
-    useStore.getState().setUnitSystem(units);
+    setUnitSystem(units);
     close();
   };
   return (

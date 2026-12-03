@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::import::Ctx;
 use super::rules::{FRAME_MODIFIERS, SHELL_MODIFIERS};
+use crate::core::import_ctx::factors;
 use crate::rules::{RowReader, Status};
 
 /// Standard gravity in m/s²: a weight per volume over it is a mass per volume (kN, m: t/m³).
@@ -298,7 +299,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, row: &mut RowReader) {
             Some(&name),
         );
     }
-    if let Some(m) = ctx.factors(row, &FRAME_MODIFIERS) {
+    if let Some(m) = factors(row, &ctx.units, &mut ctx.report, &FRAME_MODIFIERS) {
         s.modifiers = FrameModifiers::from_array(m);
     }
     ctx.section_material.insert(name.clone(), material);
@@ -376,7 +377,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, row: &mut RowReader) {
             ));
         }
     }
-    if let Some(m) = ctx.factors(row, &SHELL_MODIFIERS) {
+    if let Some(m) = factors(row, &ctx.units, &mut ctx.report, &SHELL_MODIFIERS) {
         s.modifiers = AreaModifiers::from_array(m);
     }
     // A Stiff slab: OSAB uses its fixed stiff factors in place of the section's modifiers; the file writes
@@ -452,7 +453,7 @@ pub(super) fn deck(ctx: &mut Ctx, row: &mut RowReader) {
     }))
     .expect("a deck section");
     s.deck = Some(d);
-    if let Some(m) = ctx.factors(row, &SHELL_MODIFIERS) {
+    if let Some(m) = factors(row, &ctx.units, &mut ctx.report, &SHELL_MODIFIERS) {
         s.modifiers = AreaModifiers::from_array(m);
     }
     ctx.area_sections

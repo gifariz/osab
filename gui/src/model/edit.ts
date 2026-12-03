@@ -10,8 +10,8 @@
 //   joint loads) are copied for selected joints only. "Delete original objects" deletes the selection
 //   afterwards, with the joints it leaves alone (not special ones).
 
-import { t } from "../i18n";
 import { shapeProblem } from "./area";
+import { message } from "./messages";
 import { storedOrder } from "./areaOps";
 import { add, drawOrderReversed, norm, pos, sub } from "./geometry";
 import { angleLimitsOf, lineType } from "./objectTypes";
@@ -58,18 +58,18 @@ function checkShapes(m: Model, changed: Set<Id>) {
   for (const o of [...m.frames, ...m.links]) {
     if (!o.nodes.some((n) => changed.has(n))) continue;
     const [a, b] = o.nodes.map((n) => nodeById(m, n)!);
-    if (o.nodes[0] === o.nodes[1] || norm(sub(pos(a), pos(b))) <= SAME_POINT) throw new EditError(t("err.zeroLength", { id: o.id }));
+    if (o.nodes[0] === o.nodes[1] || norm(sub(pos(a), pos(b))) <= SAME_POINT) throw new EditError("err.zeroLength", { id: o.id });
   }
   for (const a of m.areas) {
     if (!a.nodes.some((n) => changed.has(n))) continue;
-    const problem = new Set(a.nodes).size < a.nodes.length ? t("err.areaCollapsed") : shapeProblem(a.nodes.map((x) => pos(nodeById(m, x)!)), !oneElement(m, a));
-    if (problem) throw new EditError(t("err.areaShape", { problem }));
+    const problem = new Set(a.nodes).size < a.nodes.length ? message("err.areaCollapsed") : shapeProblem(a.nodes.map((x) => pos(nodeById(m, x)!)), !oneElement(m, a));
+    if (problem) throw new EditError("err.areaShape", { problem });
   }
 }
 
 /** Edit > Move: moves the selection by `d` (rules at the top of this file). One edit. */
 export function moveObjects(m: Model, sel: ObjectSet, d: Vec3): MoveResult {
-  if (norm(d) <= SAME_POINT) throw new EditError(t("err.moveZero"));
+  if (norm(d) <= SAME_POINT) throw new EditError("err.moveZero");
   const [frames, links, areas] = [new Set(sel.frames), new Set(sel.links), new Set(sel.areas)];
   const usedMoving = new Set<Id>();
   const usedStaying = new Set<Id>();
@@ -80,7 +80,7 @@ export function moveObjects(m: Model, sel: ObjectSet, d: Vec3): MoveResult {
   const moving = new Set(sel.nodes);
   for (const n of usedMoving) if (!usedStaying.has(n)) moving.add(n);
   const shared = [...usedMoving].filter((n) => !moving.has(n));
-  if (!moving.size && !shared.length) throw new EditError(t("err.moveNothing"));
+  if (!moving.size && !shared.length) throw new EditError("err.moveNothing");
 
   let model = clone(m);
   const lengths = new Map(model.frames.map((f) => [f.id, memberLength(model, f.id)]));
@@ -171,18 +171,18 @@ interface Placement {
 
 function placements(m: Model, spec: ReplicateSpec): Placement[] {
   const many = (n: number) => {
-    if (!Number.isInteger(n) || n < 1 || n > 1000) throw new EditError(t("err.copies"));
+    if (!Number.isInteger(n) || n < 1 || n > 1000) throw new EditError("err.copies");
     return Array.from({ length: n }, (_, i) => i + 1);
   };
   if (spec.kind === "linear") {
-    if (norm(spec.offset) <= SAME_POINT) throw new EditError(t("err.moveZero"));
+    if (norm(spec.offset) <= SAME_POINT) throw new EditError("err.moveZero");
     return many(spec.copies).map((k) => {
       const f = (p: Vec3) => add(p, spec.offset.map((v) => v * k) as Vec3);
       return { place: f, rigid: f, turn: 0, mirrored: false };
     });
   }
   if (spec.kind === "radial") {
-    if (!(Math.abs(spec.angle) > 1e-9)) throw new EditError(t("err.radialAngle"));
+    if (!(Math.abs(spec.angle) > 1e-9)) throw new EditError("err.radialAngle");
     const [cx, cy] = spec.center;
     return many(spec.copies).map((k) => {
       const a = (spec.angle * k * Math.PI) / 180;
@@ -195,7 +195,7 @@ function placements(m: Model, spec: ReplicateSpec): Placement[] {
     const [ax, ay] = spec.a;
     const [dx, dy] = [spec.b[0] - ax, spec.b[1] - ay];
     const len2 = dx * dx + dy * dy;
-    if (len2 <= SAME_POINT * SAME_POINT) throw new EditError(t("err.mirrorLine"));
+    if (len2 <= SAME_POINT * SAME_POINT) throw new EditError("err.mirrorLine");
     const f = (p: Vec3): Vec3 => {
       const s = ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2;
       const [fx, fy] = [ax + s * dx, ay + s * dy];
@@ -204,10 +204,10 @@ function placements(m: Model, spec: ReplicateSpec): Placement[] {
     return [{ place: f, rigid: f, turn: 0, mirrored: true }];
   }
   const levels = storyLevels(m);
-  if (!spec.stories.length) throw new EditError(t("err.storyPick"));
+  if (!spec.stories.length) throw new EditError("err.storyPick");
   return spec.stories.map((id) => {
     const target = levels.findIndex((s) => s.id === id);
-    if (target < 0) throw new EditError(t("err.storyUnknown", { story: id }));
+    if (target < 0) throw new EditError("err.storyUnknown", { story: id });
     return {
       // `story`: the index of the object's own story; each joint goes `target - story` stories up.
       place: (p: Vec3, story: number) => {
@@ -245,7 +245,7 @@ const sameSet = (a: Id[], b: Id[]) => a.length === b.length && a.every((x) => b.
 
 /** Edit > Replicate: copies of the selection (rules at the top of this file). One edit. */
 export function replicateObjects(m: Model, sel: ObjectSet, spec: ReplicateSpec, opts: ReplicateOptions = DEFAULT_REPLICATE_OPTIONS): ReplicateResult {
-  if (!sel.nodes.length && !sel.frames.length && !sel.links.length && !sel.areas.length) throw new EditError(t("err.moveNothing"));
+  if (!sel.nodes.length && !sel.frames.length && !sel.links.length && !sel.areas.length) throw new EditError("err.moveNothing");
   const copies = placements(m, spec);
   const levels = storyLevels(m);
   const storyOf = (ids: Id[]) => (levels.length ? Math.max(...ids.map((id) => storyIndexAt(levels, nodeById(m, id)!.z))) : 0);

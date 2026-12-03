@@ -3,7 +3,7 @@
 import { openExample } from "../../actions";
 import { LANGUAGES, t, type Lang } from "../../i18n";
 import { BROWSER_MAX_JOINTS } from "../../ipc/backend";
-import { EXAMPLES } from "../../model/examples";
+import { EXAMPLES } from "../../examples/examples";
 import { usePrefs } from "../../state/prefs";
 import { useStore } from "../../state/store";
 import { Dialog } from "../Dialog";

@@ -7,6 +7,9 @@ import type { GeneralLine, Grid, GridLine, GridSystem, Vec3 } from "./types";
 /** A grid bubble's diameter when the file gives none (model length, m). */
 export const DEFAULT_BUBBLE = 1.25;
 
+/** Initial grid spacing and general line end coordinates in metres. */
+export const DEFAULT_GRID_SPACING = 6;
+
 /** The main grid as a system (global axes, every story). */
 export function mainSystem(g: Grid): GridSystem {
   return { name: g.name ?? "G1", x: g.x, y: g.y, ...(g.general?.length ? { general: g.general } : {}) };
@@ -15,6 +18,25 @@ export function mainSystem(g: Grid): GridSystem {
 /** Every grid system: the main grid first, then the others. */
 export function allSystems(g: Grid): GridSystem[] {
   return [mainSystem(g), ...(g.systems ?? [])];
+}
+
+/**
+ * Carry each range end by its original story name, clearing ends on deleted stories. `names` maps a story's
+ * original name to its name now: a name missing from the map leaves the range end as it is (the story was not
+ * touched); a name mapped to `undefined` means the story was deleted, so the range end is cleared.
+ */
+export function updateGridStoryRanges(systems: GridSystem[], names: ReadonlyMap<string, string | undefined>): GridSystem[] {
+  return systems.map((s) => {
+    const next = { ...s };
+    for (const end of ["bottom", "top"] as const) {
+      const name = s[end];
+      if (name === undefined || !names.has(name)) continue;
+      const edited = names.get(name);
+      if (edited === undefined) delete next[end];
+      else next[end] = edited;
+    }
+    return next;
+  });
 }
 
 /** A point of a system (its own x, y) in the model's coordinates. */

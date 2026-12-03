@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { t, type Key } from "../../i18n";
+import { errorText } from "../../i18n/editError";
 
 import { deleteMaterial, deleteSection, upsertMaterial, upsertSection } from "../../model/ops";
 import type { SectionProps } from "../../model/sections";
@@ -10,9 +11,9 @@ import { OPTIONAL_LENGTHS, SHAPES, defaultShape, sectionShape, type FlagKey, typ
 import { backend, type ShapeProps } from "../../ipc/backend";
 import { type BeamBars, FRAME_MODIFIERS, type FrameModifiers, type Material, type MaterialType, type Model, type Section } from "../../model/types";
 import { MATERIAL_TYPES, STRENGTHS, materialType } from "../../model/materials";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { SectionModifiers, modifierTexts, readModifierTexts } from "./ModifierDialogs";
@@ -319,7 +320,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
   const [listName, setListName] = useState(initialShape?.type === "aisc" ? (initialShape.name ?? "") : "");
   useEffect(() => {
     if (mode !== "aisc" || list) return;
-    backend.sectionList().then(setList, (e) => setError(e instanceof Error ? e.message : String(e)));
+    backend.sectionList().then(setList, (e) => setError(errorText(e)));
   }, [mode, list]);
   const [stiffZone, setStiffZone] = useState(section?.stiff_zone ?? false);
   // Beam bars for cracked load cases (rectangles): depths of the bar centres and areas, as typed.
@@ -411,7 +412,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
     const timer = setTimeout(() => {
       backend.section(current, materials, model.units?.length).then(
         (p) => !stale && setComputed({ key, props: p }),
-        (e) => !stale && setComputed({ key, error: e instanceof Error ? e.message : String(e) }),
+        (e) => !stale && setComputed({ key, error: errorText(e) }),
       );
     }, 150);
     return () => {
@@ -456,7 +457,7 @@ function SectionForm({ section, onSaved }: { section?: Section; onSaved(id: stri
     try {
       p = shown?.props ?? (await backend.section(current, materials, model.units?.length));
     } catch (e) {
-      return alive.current ? setError(e instanceof Error ? e.message : String(e)) : undefined;
+      return alive.current ? setError(errorText(e)) : undefined;
     }
     const sec: Section = {
       id: id.trim(),

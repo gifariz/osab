@@ -3,8 +3,8 @@
 // into a window and saved again (lateralForms.test.ts). Lengths are typed in display units; everything else as
 // the model format has it (wind speed in mph for ASCE 7, V0 in m/s for KDS 41 12 00).
 
-import type { Key } from "../i18n";
-import { inputNumber } from "../scene/format";
+import type { Key } from "./messages";
+import { inputNumber } from "../units/numbers";
 import type { UnitFormat } from "../units/display";
 import type { Asce716Seismic, Asce716Wind, AreaCp, EccOverride, SeismicDirection, SeismicSpectrum, WindWidth } from "./types";
 
@@ -74,7 +74,7 @@ const SEISMIC_DEFAULTS: Record<SeismicKind, Partial<Record<SeismicNum, number>>>
 };
 
 /** The numbers that keep their default in the window when a pattern's settings leave them out. */
-const SEISMIC_FILLED: readonly SeismicNum[] = ["ecc_ratio", "ct", "x", "ss", "s1", "tl", "r", "omega", "cd", "ie"];
+const SEISMIC_FILLED: readonly SeismicNum[] = ["ecc_ratio", "ct", "x", "ss", "s1", "tl", "r", "omega", "cd"];
 
 type AnySeismic = Partial<Omit<Asce716Seismic, "site">> & Partial<Omit<SeismicSpectrum, "site">> & { site?: string };
 
@@ -110,6 +110,8 @@ export function seismicState(kind: SeismicKind, spec: Asce716Seismic | SeismicSp
 export function seismicSpec(kind: SeismicKind, st: SeismicState, u: UnitFormat): FormResult<Asce716Seismic | SeismicSpectrum> {
   const v = readNumbers(st.num, SEISMIC_NUMS);
   if (!v) return { error: "al.numbers" };
+  // A missing Ie gets the R message on purpose: its text asks for both R and Ie.
+  if (v.ie === undefined) return { error: "err.seismicR" };
   const common: AnySeismic = {};
   if (st.dirs.length === 1) {
     common.dir = st.dirs[0].dir;
@@ -129,7 +131,7 @@ export function seismicSpec(kind: SeismicKind, st: SeismicState, u: UnitFormat):
   if (st.period === "user") common.t = v.t ?? NaN;
   // The period from the modes is at most Cu Ta: it needs Ct and x as the approximate one does.
   else Object.assign(common, { ct: v.ct ?? NaN, x: v.x ?? NaN });
-  const tail: AnySeismic = {};
+  const tail: AnySeismic = { r: v.r ?? NaN, ie: v.ie };
   for (const k of ["omega", "cd"] as const) if (v[k] !== undefined) tail[k] = v[k];
   if (st.top) tail.top_story = st.top;
   if (st.bottom) tail.bottom_story = st.bottom;
@@ -139,8 +141,6 @@ export function seismicSpec(kind: SeismicKind, st: SeismicState, u: UnitFormat):
     if (st.site) spec.site = st.site as Asce716Seismic["site"];
     else if (v.fa === undefined || v.fv === undefined) return { error: "al.faFv" };
     else Object.assign(spec, { fa: v.fa, fv: v.fv });
-    spec.r = v.r ?? NaN;
-    if (v.ie !== undefined) spec.ie = v.ie;
     return { spec: { ...spec, ...tail } as Asce716Seismic };
   }
   const spec: AnySeismic = { ...common };
@@ -169,8 +169,6 @@ export function seismicSpec(kind: SeismicKind, st: SeismicState, u: UnitFormat):
     }
     spec.tl = v.tl ?? NaN;
   }
-  spec.r = v.r ?? NaN;
-  spec.ie = v.ie ?? NaN;
   return { spec: { ...spec, ...tail } as SeismicSpectrum };
 }
 

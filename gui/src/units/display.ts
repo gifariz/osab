@@ -1,7 +1,7 @@
 // Values on screen in a model's display units: input boxes, labels and tables. Model values are in
 // the base units (kN, m, °C, t, s); `show` and `fmt` convert them for display, `read` converts typed text back.
 
-import { fmt as fmtNumber, inputNumber } from "../scene/format";
+import { fmt as fmtNumber, inputNumber } from "./numbers";
 import type { Component, Model, ShellView } from "../model/types";
 import { fromDisplay, toDisplay, unitLabel, unitSystemOf, type Quantity, type UnitSystem } from "./units";
 

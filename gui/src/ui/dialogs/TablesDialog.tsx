@@ -11,7 +11,7 @@ import { hasKind, kindsOfCase, withKind } from "../../ipc/resultCases";
 import type { CaseResult, Id } from "../../model/types";
 import { resultKey, resultLabel } from "../../scene/buildResultsScene";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog } from "../Dialog";
 import { viewRows, type Cell, type SortBy } from "../tables/grid";
 import { workbook } from "../tables/xlsx";

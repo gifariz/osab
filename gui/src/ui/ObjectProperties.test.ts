@@ -147,6 +147,33 @@ describe("properties of one object", () => {
 });
 
 describe("properties of several objects", () => {
+  it("sets a shared or varying coordinate on every selected joint in one undo step", () => {
+    useStore.getState().load(normalizeModel(b05), "b05.json", null);
+    const original = useStore.getState().model;
+    const selected = ["1", "3"];
+    for (const [axis, label] of [["x", "X"], ["y", "Y"]] as const) {
+      const field = multiProps(original, "node", selected).flatMap((g) => g.rows).find((p) => p.label === label)!;
+      expect(field.value).toBe(axis === "x" ? "Varies" : "0 m");
+      if (field.edit?.kind === "number") field.edit.apply(2);
+      expect(useStore.getState().model.nodes).toEqual(
+        original.nodes.map((n) => selected.includes(n.id) ? { ...n, [axis]: 2 } : n),
+      );
+      expect(useStore.getState().past).toHaveLength(1);
+      useStore.getState().undo();
+      expect(useStore.getState().model.nodes).toEqual(original.nodes);
+    }
+  });
+
+  it("moves all four corners of a planar area before checking its shape", () => {
+    const model = normalizeModel(b05);
+    const corners = ["1", "2", "3", "4"];
+    model.areas = [{ id: "A1", nodes: corners, section: "wall" }];
+    useStore.getState().load(model, "wall.json", null);
+    const field = multiProps(model, "node", corners).flatMap((g) => g.rows).find((p) => p.label === "Y")!;
+    if (field.edit?.kind === "number") field.edit.apply(2);
+    expect(useStore.getState().model.nodes.map((n) => n.y)).toEqual([2, 2, 2, 2]);
+  });
+
   it("show a shared value or Varies, and an edit changes them all", () => {
     useStore.getState().load(normalizeModel(b05), "b05.json", null);
     const m = useStore.getState().model;

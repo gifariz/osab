@@ -5,6 +5,7 @@
 
 pub mod edge;
 pub mod frame;
+pub mod link;
 pub mod profile;
 pub mod shell;
 pub mod shell_thick;

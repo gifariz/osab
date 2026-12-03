@@ -7,19 +7,19 @@
 //! in the [`Report`] as unknown, whatever OSAB cannot hold as not converted (or, on export, not written).
 
 pub mod api;
+mod core;
 pub mod etabs;
-pub mod extra;
-mod notes;
-pub mod report;
-pub mod rules;
+mod format;
 pub mod safe;
-pub mod text;
-pub mod units;
 
 use std::fmt;
 
 use osab_solver::Model;
 
+use crate::core::notes;
+pub use crate::core::{report, rules, text, units};
+pub use etabs::extra;
+use format::{TextFormat, FORMATS};
 pub use report::Report;
 
 /// A text model format.
@@ -34,33 +34,42 @@ pub enum Format {
 impl Format {
     /// From a command-line name: `etabs` or `safe`.
     pub fn named(name: &str) -> Option<Format> {
-        match name.to_ascii_lowercase().as_str() {
-            "etabs" | "e2k" => Some(Format::Etabs),
-            "safe" | "f2k" => Some(Format::Safe),
-            _ => None,
-        }
+        FORMATS
+            .iter()
+            .find(|format| {
+                format
+                    .names()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+            })
+            .map(|format| format.kind())
     }
 
     /// The extension of exported files.
     pub fn extension(self) -> &'static str {
-        match self {
-            Format::Etabs => "e2k",
-            Format::Safe => "f2k",
-        }
+        self.implementation().extension()
+    }
+
+    fn implementation(self) -> &'static dyn TextFormat {
+        FORMATS
+            .iter()
+            .copied()
+            .find(|format| format.kind() == self)
+            .expect("every Format has a text format implementation")
     }
 }
 
 /// The layout of a text, from its first section or table line (the file name plays no part).
 pub fn detect(text: &str) -> Option<Format> {
+    detect_format(text).map(|format| format.kind())
+}
+
+fn detect_format(text: &str) -> Option<&'static dyn TextFormat> {
+    // The first decisive line wins, even if a later line matches an earlier format.
     for line in text.lines() {
-        let t = line.trim_start();
-        if t.starts_with("TABLE:") {
-            return Some(Format::Safe);
-        }
-        if let Some(rest) = t.strip_prefix('$') {
-            if !rest.trim_start().starts_with("File ") {
-                return Some(Format::Etabs);
-            }
+        let line = line.trim_start();
+        if let Some(format) = FORMATS.iter().copied().find(|f| f.recognizes_line(line)) {
+            return Some(format);
         }
     }
     None
@@ -133,14 +142,8 @@ fn import_decoded(
     encoding: text::Encoding,
     opts: &ImportOptions,
 ) -> Result<Imported, ImportError> {
-    let (model, mut report) = match detect(text).ok_or(ImportError::NotATextModel)? {
-        Format::Etabs => etabs::import::import_full(
-            &text::keyword::parse(text),
-            opts.crack_setup,
-            opts.extra.as_ref(),
-        )?,
-        Format::Safe => safe::import::import(&text::table::parse(text))?,
-    };
+    let format = detect_format(text).ok_or(ImportError::NotATextModel)?;
+    let (model, mut report) = format.import(text, opts)?;
     report.source.encoding = encoding.name().into();
     if opts.crack_setup && report.source.format == "safe-text" {
         report.note(
@@ -165,7 +168,8 @@ fn import_decoded(
 
 #[derive(Debug, Clone, Default)]
 pub struct ExportOptions {
-    /// SAFE: the stories to write (empty: a model of one level).
+    /// Stories to include in SAFE text. An empty list writes all stories. ETABS text exports report a
+    /// nonempty selection as ignored.
     pub stories: Vec<String>,
     /// Anything not written stops the export ([`ExportError::Strict`]).
     pub strict: bool,
@@ -182,7 +186,7 @@ pub struct Exported {
 
 #[derive(Debug)]
 pub enum ExportError {
-    /// A chosen story the model does not have.
+    /// A story selected for SAFE text export does not exist.
     Story(String),
     /// `strict` and something not written; the result is kept for the report.
     Strict(Box<Exported>),
@@ -209,17 +213,7 @@ pub fn export(
     format: Format,
     opts: &ExportOptions,
 ) -> Result<Exported, ExportError> {
-    if let Some(s) = opts
-        .stories
-        .iter()
-        .find(|s| !model.stories.iter().any(|m| &m.id.0 == *s))
-    {
-        return Err(ExportError::Story(s.clone()));
-    }
-    let (text, report) = match format {
-        Format::Etabs => etabs::export::export(model, opts),
-        Format::Safe => safe::export::export(model, opts),
-    };
+    let (text, report) = format.implementation().export(model, opts)?;
     let exported = Exported { text, report };
     if opts.strict && !exported.report.not_written.is_empty() {
         return Err(ExportError::Strict(Box::new(exported)));

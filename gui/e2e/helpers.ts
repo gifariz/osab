@@ -8,7 +8,7 @@ import { expect, type Page } from "@playwright/test";
 
 import { referenceChecks, type IdMap, type RefValue } from "./compare";
 import { normalizeModel } from "../src/model/ops";
-import type { Model } from "../src/model/types";
+import type { Model, ResultKind } from "../src/model/types";
 import { namesByKind } from "../src/model/relabel";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
@@ -153,7 +153,10 @@ export type { IdMap, RefValue } from "./compare";
  * Returns how many were compared.
  */
 export async function compareResults(page: Page, refs: RefValue[], ids: IdMap = {}) {
-  const results = (await page.evaluate(() => window.__osab!.allResults()))!;
+  // Only the result kinds these values need (a building's shells alone are millions of numbers).
+  const of: Record<string, ResultKind> = { force: "frames", shell: "shells", joint_drift: "stories", story_drift: "stories", story_force: "stories", pier: "piers", spandrel: "piers" };
+  const only = { kinds: [...new Set<ResultKind>(["primary", ...refs.map((v) => of[v.kind] ?? "primary")])], shapes: refs.some((v) => v.kind === "mode_shape") };
+  const results = (await page.evaluate((o) => window.__osab!.allResults(o), only))!;
   const checks = referenceChecks(results, refs, ids);
   const off = checks.filter((c) => !(Math.abs(c.got - c.want) <= c.tolerance)).map((c) => `${c.label}: ${c.got} vs ${c.want} (± ${c.tolerance})`);
   expect(off.slice(0, 10)).toEqual([]);

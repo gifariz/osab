@@ -6,9 +6,9 @@ import { useState } from "react";
 import { t, tn } from "../../i18n";
 import { EditError, setFrameOffsets } from "../../model/ops";
 import type { EndOffsets, Frame } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
@@ -34,12 +34,12 @@ export function OffsetsDialog() {
   const apply = (ok: boolean) => {
     const done = useStore.getState().edit((m) => {
       const factor = parseNumber(rz, true);
-      if (factor === null) throw new EditError(t("err.rigidZone"));
+      if (factor === null) throw new EditError("err.rigidZone");
       let offsets: EndOffsets | null = null;
       if (mode === "auto") offsets = "auto";
       if (mode === "lengths") {
         const [i, j] = [U.read(li, "distance", true), U.read(lj, "distance", true)];
-        if (i === null || j === null) throw new EditError(t("err.offsetNegative"));
+        if (i === null || j === null) throw new EditError("err.offsetNegative");
         offsets = { i, j };
       }
       return setFrameOffsets(m, frames, offsets, factor);

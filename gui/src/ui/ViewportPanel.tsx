@@ -12,7 +12,7 @@ import { sameLabel } from "../model/labels";
 import { dist, pos } from "../model/geometry";
 import { modelUnits } from "../units/display";
 import { SAME_POINT, addFrame, addLink, addNode, nodeById, normalizeModel } from "../model/ops";
-import type { Disp, Results, Vec3 } from "../model/types";
+import type { Disp, Results, ResultKind, Vec3 } from "../model/types";
 import { CONTOUR_BANDS, CONTOUR_COLORS } from "../scene/areas";
 import { fmt } from "../scene/format";
 import { MAX_TEXTS, buildModelScene, modelStyles, type StiffZone } from "../scene/buildModelScene";
@@ -29,7 +29,8 @@ import { PROPERTY_MIME, assignProperty, type PropertyDrag } from "./assignProper
 import { busy } from "../state/busy";
 import type { ClickEvent, Viewport } from "../viewport/Viewport";
 import { ThreeViewport } from "../viewport/three/ThreeViewport";
-import { shellQuantity, useUnits } from "../units/format";
+import { shellQuantity } from "../units/format";
+import { useUnits } from "../units/useUnits";
 
 declare global {
   interface Window {
@@ -39,8 +40,11 @@ declare global {
       state: typeof useStore.getState;
       prefs: typeof usePrefs.getState;
       open(raw: unknown, name: string): void;
-      /** The current results with every case's values (results on demand fetches them all). */
-      allResults(): Promise<Results | null>;
+      /**
+       * The current results with every case's values (results on demand fetches them all), or only the result
+       * kinds named (and mode shapes when `shapes`): a building's every kind is far more than a test compares.
+       */
+      allResults(only?: { kinds: ResultKind[]; shapes: boolean }): Promise<Results | null>;
     };
   }
 }
@@ -218,15 +222,17 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       state: useStore.getState,
       prefs: usePrefs.getState,
       open: (raw, name) => useStore.getState().load(normalizeModel(raw), name, null),
-      allResults: async () => {
+      allResults: async (only) => {
         const r = useStore.getState().results;
         if (!r) return null;
-        const modal = r.modal && { ...r.modal, modes: await Promise.all(r.modal.modes.map(async (m, i) => (m.pending ? { ...m, shape: await backend.modeShape(i), pending: false } : m))) };
-        // Every kind of every case (tests compare all of them).
+        const shapes = only?.shapes ?? true;
+        const modal = r.modal && { ...r.modal, modes: await Promise.all(r.modal.modes.map(async (m, i) => (m.pending && shapes ? { ...m, shape: await backend.modeShape(i), pending: false } : m))) };
+        // Every kind of every case (tests compare all of them), or the kinds asked for.
         const cases = await Promise.all(
           r.cases.map(async (c, i) => {
             let out = c;
-            for (const kind of kindsOfCase(r, c)) if (!hasKind(out, kind)) out = withKind(out, kind, await backend.resultKind(i, kind));
+            for (const kind of kindsOfCase(r, c))
+              if (!hasKind(out, kind) && (!only || only.kinds.includes(kind))) out = withKind(out, kind, await backend.resultKind(i, kind));
             return out;
           }),
         );

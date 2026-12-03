@@ -3,7 +3,7 @@
 // centre), braces at 10 (centroid), floors at their top, walls at their middle, all without the stiffness
 // transform, so they move the drawing only (docs/phases/INSERTION_POINT_PLAN.md).
 
-import { t, type Key } from "../i18n";
+import { message, type Text } from "./messages";
 import { areaAxes, isFloor } from "./area";
 import { add, localAxes, pos, scale } from "./geometry";
 import { angleLimitsOf, lineType } from "./objectTypes";
@@ -84,7 +84,7 @@ export function frameCentroidOffsets(m: Model, f: Frame, drawn?: { v: [number, n
   const [d, w] = [sec?.depth ?? eqDepth, sec?.width ?? (eqDepth > 0 ? sec!.A / eqDepth : 0)];
   const [c2, c3] = sec?.centroid_offset ?? [0, 0];
   // Row 0 = bottom (-2 face), column 0 = left (-3 side): the box's middle lies towards +2, +3, and the
-  // centroid `centroid_offset` from it. Point 10 (and 11: no shear centre kept) is the centroid.
+  // centroid `centroid_offset` from it. The extruded view uses the centroid for points 10 and 11.
   const p = ins.point - 1;
   const box = ins.point >= 1 && ins.point <= 9;
   let d2 = box ? ((1 - Math.floor(p / 3)) * d) / 2 + c2 : 0;
@@ -117,9 +117,9 @@ export function areaMidPlaneOffset(m: Model, a: Area, corners: Vec3[]): Vec3 {
  * Short text of an insertion point for the view and tables: the cardinal point with M2 / M3 for the
  * mirrors, + for joint offsets and T when the stiffness is transformed ("8", "8 M2 T", "Top T"…).
  */
-export function insertionText(i: FrameInsertion | AreaInsertion | undefined, area: boolean): string {
-  if (!i) return area ? t("ins.middle") : "10";
-  if (typeof i.point === "string") return t(`ins.${i.point}` as Key) + (i.transform ? " T" : "");
+export function insertionText(i: FrameInsertion | AreaInsertion | undefined, area: boolean): Text {
+  if (!i) return area ? message("ins.middle") : "10";
+  if (typeof i.point === "string") return { parts: [message(`ins.${i.point}`), i.transform ? " T" : ""] };
   const f = i as FrameInsertion;
   const offsets = (f.offset_i ?? []).some((v) => v) || (f.offset_j ?? []).some((v) => v);
   return [String(f.point), f.mirror2 ? "M2" : "", f.mirror3 ? "M3" : "", offsets ? "+" : "", f.transform ? "T" : ""].filter(Boolean).join(" ");

@@ -8,7 +8,7 @@ import { EditError } from "../../model/ops";
 import { SPRING_KEYS, assignAreaSpring, assignLineSpring, deleteSpringProp, springUsers, upsertSpringProp, type SpringKind } from "../../model/springs";
 import type { Id } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { useWindowItem, Dialog, NumberField } from "../Dialog";
 import { ListPicker } from "./DefineDialogs";
@@ -86,7 +86,7 @@ export function AssignSpringDialog({ kind }: { kind: SpringKind }) {
   const [value, setValue] = useState(own[0] || list[0]?.id || "");
   const apply = (ok: boolean) => {
     const done = useStore.getState().edit((m) => {
-      if (value && !list.some((p) => p.id === value)) throw new EditError(t("spr.errUnknown", { id: value }));
+      if (value && !list.some((p) => p.id === value)) throw new EditError("spr.errUnknown", { id: value });
       return kind === "line" ? assignLineSpring(m, sel, value || null) : assignAreaSpring(m, sel, value || null);
     });
     if (done && ok) close();

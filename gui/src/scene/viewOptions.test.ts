@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { savedFile } from "../model/test/savedFile";
 
 import { withViewOptions } from "../actions";
 import { addAreaAt } from "../model/areaOps";
@@ -47,7 +48,7 @@ describe("view options", () => {
     const saved = withViewOptions(m, o);
     expect(saved.gui?.viewOptions).toEqual(o);
     expect(saved.gui?.grid).toEqual(m.gui?.grid);
-    expect(viewOptionsOf(JSON.parse(JSON.stringify(saved)).gui.viewOptions)).toEqual(o);
+    expect(viewOptionsOf(savedFile(saved).gui?.viewOptions)).toEqual(o);
     expect(withViewOptions(saved, D()).gui).not.toHaveProperty("viewOptions");
   });
 

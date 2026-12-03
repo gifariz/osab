@@ -5,6 +5,7 @@
 import { useState } from "react";
 
 import { t, type Key } from "../../i18n";
+import { errorText } from "../../i18n/editError";
 import { createModelFrom } from "../../actions";
 import { backend } from "../../ipc/backend";
 import { parseSpacings } from "../../model/grid";
@@ -139,7 +140,7 @@ export function NewModelDialog() {
     try {
       if (await createModelFrom(applyTemplate(base, template, options))) close();
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
+      setError(errorText(e));
     }
   };
 

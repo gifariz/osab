@@ -8,7 +8,7 @@ import { t, tn, type Key } from "../../i18n";
 import { assignFrame, restraintsOf, setFrameLoads, setNodeLoads, setRestraints, setSprings, springsOf, type LoadMode, type FrameLoadSpec } from "../../model/ops";
 import { FORCES, type LoadDir } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 

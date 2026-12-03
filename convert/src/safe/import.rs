@@ -9,34 +9,25 @@
 //! each in its table's order), areas `A1, ...` (floors, then walls); the report's name table gives each
 //! object's unique name in the file.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use osab_solver::model::MODEL_FORMAT;
 use osab_solver::Model;
 
 use super::{assigns, cases, cracking, loads, objects, options, rules, sections};
+use crate::core::import_ctx::{drive, report_bad_lines, Held, RuleGroup, RuleRecord};
 use crate::report::Report;
-use crate::rules::{RowReader, Status};
-use crate::text::table::TableFile;
+use crate::rules::{RowReader, TableRule};
+use crate::text::table::{Row, TableFile};
 use crate::units::Units;
 use crate::ImportError;
-
-/// A definition left out (a material, section or slab property OSAB cannot hold): reported as not
-/// converted with the objects that use it, or as ignored when none does.
-pub(super) struct Held {
-    pub rule: String,
-    pub what: String,
-    pub effect: String,
-    pub used: bool,
-}
 
 /// What the handlers build.
 pub(super) struct Ctx {
     pub units: Units,
     pub report: Report,
     pub model: Model,
-    /// Definitions left out, by kind ("material", "frame section", "area section") and name.
-    pub held: BTreeMap<(&'static str, String), Held>,
+    pub held: Held,
     pub materials: HashMap<String, usize>,
     pub sections: HashMap<String, usize>,
     /// Frame section -> its material.
@@ -61,21 +52,20 @@ impl Ctx {
         what: String,
         effect: String,
     ) {
-        self.held.entry((kind, name.to_string())).or_insert(Held {
-            rule: rule.to_string(),
-            what,
-            effect,
-            used: false,
-        });
+        self.held.hold(kind, name, rule, what, effect);
     }
 
     pub fn is_held(&self, kind: &'static str, name: &str) -> bool {
-        self.held.contains_key(&(kind, name.to_string()))
+        self.held.is_held(kind, name)
     }
 
     /// Holds a definition because its material is held; `true` when it is.
     pub fn hold_with_material(&mut self, kind: &'static str, name: &str, material: &str) -> bool {
-        let Some(h) = self.held.get(&("material", material.to_string())) else {
+        let Some(h) = self
+            .held
+            .definitions
+            .get(&("material", material.to_string()))
+        else {
             return false;
         };
         let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
@@ -86,30 +76,7 @@ impl Ctx {
     /// An object uses a definition: when the definition is held, the object is reported with it and
     /// `true` comes back (the caller leaves the object out).
     pub fn uses_held(&mut self, kind: &'static str, name: &str, object: &str) -> bool {
-        let Some(h) = self.held.get_mut(&(kind, name.to_string())) else {
-            return false;
-        };
-        h.used = true;
-        let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
-        self.report.drop(&rule, &what, &effect, Some(object));
-        true
-    }
-
-    /// Reads factor fields into an array (1 where a field is missing); `None` when none is there.
-    pub fn factors<const N: usize>(
-        &mut self,
-        row: &mut RowReader,
-        fields: &[&str; N],
-    ) -> Option<[f64; N]> {
-        let mut out = [1.0; N];
-        let mut any = false;
-        for (k, f) in fields.iter().enumerate() {
-            if let Some(v) = row.take_number(f, &self.units, &mut self.report) {
-                out[k] = v;
-                any = true;
-            }
-        }
-        any.then_some(out)
+        self.held.uses_held(kind, name, object, &mut self.report)
     }
 
     /// A named thing the row refers to that the file does not define: reported, the row's purpose left out.
@@ -144,7 +111,7 @@ pub fn import(file: &TableFile) -> Result<(Model, Report), ImportError> {
         report: Report::default(),
         model: crate::empty_model(),
         units,
-        held: BTreeMap::new(),
+        held: Held::new(false),
         materials: HashMap::new(),
         sections: HashMap::new(),
         section_material: HashMap::new(),
@@ -167,54 +134,22 @@ pub fn import(file: &TableFile) -> Result<(Model, Report), ImportError> {
     let mut order: Vec<_> = file.tables.iter().collect();
     order.sort_by_key(|t| rules::rank(&t.name));
     let objects_rank = rules::rank("WALL OBJECT CONNECTIVITY");
-    for t in order {
+    drive::<RowReader<'_>, _, _>(&mut ctx, order, |ctx, t| {
         if rules::rank(&t.name) > objects_rank && !ctx.geo.built {
-            objects::build(&mut ctx);
+            objects::build(ctx);
         }
-        let Some(rule) = rules::table(&t.name) else {
-            let effect = format!("its {} rows left out", t.rows.len());
-            ctx.report
-                .unknown(t.line, "table", &t.name, "", "", "", &effect);
-            continue;
-        };
-        match rule.status {
-            Status::Ignore(reason) => ctx.report.ignore(rule.id, reason, t.rows.len().max(1)),
-            Status::Drop(_) | Status::Later(_) => {
-                let effect = rule.status.effect().unwrap_or_default();
-                for _ in 0..t.rows.len().max(1) {
-                    ctx.report.drop(rule.id, &t.name, &effect, None);
-                }
-                if rule.id == "safe.case.nonlinear" {
-                    for r in &t.rows {
-                        if let Some(n) = r.get("Name") {
-                            ctx.cases.left.insert(n.to_string());
-                        }
-                    }
-                }
-            }
-            Status::Map => {
-                for r in &t.rows {
-                    let mut row = RowReader::new(r, &t.name, rule, rules::COMMON);
-                    handle(&mut ctx, &mut row);
-                    row.finish(&mut ctx.report);
-                }
-            }
+        RuleGroup {
+            name: &t.name,
+            line: t.line,
+            entries: &t.rows,
+            free_text_count: 0,
+            rule: rules::table(&t.name).map(|rule| (rule.id, rule.status, rule)),
         }
-    }
+    });
     if !ctx.geo.built {
         objects::build(&mut ctx);
     }
-    for b in &file.bad_lines {
-        ctx.report.unknown(
-            b.line,
-            "line",
-            &b.text,
-            "",
-            "",
-            "",
-            &format!("{}: left out", b.message),
-        );
-    }
+    report_bad_lines(&mut ctx.report, &file.bad_lines);
     if !file.end {
         ctx.report
             .note("the file has no END TABLE DATA line: it may be cut short");
@@ -234,6 +169,49 @@ pub fn import(file: &TableFile) -> Result<(Model, Report), ImportError> {
     let mut model = ctx.model;
     model.version = Some(MODEL_FORMAT);
     Ok((model, ctx.report))
+}
+
+impl<'a> RuleRecord<'a, Ctx> for RowReader<'a> {
+    type Entry = Row;
+    type GroupRule = &'static TableRule;
+
+    const GROUP_KIND: &'static str = "table";
+    const ENTRY_PLURAL: &'static str = "rows";
+
+    fn report(ctx: &mut Ctx) -> &mut Report {
+        &mut ctx.report
+    }
+
+    fn read(
+        _: &mut Report,
+        table: &'a str,
+        rule: &'static TableRule,
+        row: &'a Row,
+    ) -> Option<Self> {
+        Some(RowReader::new(row, table, rule, rules::COMMON))
+    }
+
+    fn handle(&mut self, ctx: &mut Ctx) {
+        handle(ctx, self);
+    }
+
+    fn finish(self, report: &mut Report) {
+        RowReader::finish(self, report);
+    }
+
+    fn take_number(&mut self, field: &str, units: &Units, report: &mut Report) -> Option<f64> {
+        RowReader::take_number(self, field, units, report)
+    }
+
+    fn after_drop(ctx: &mut Ctx, id: &str, rows: &[Row]) {
+        if id == "safe.case.nonlinear" {
+            for row in rows {
+                if let Some(n) = row.get("Name") {
+                    ctx.cases.left.insert(n.to_string());
+                }
+            }
+        }
+    }
 }
 
 /// The handlers, by table rule id.
@@ -331,6 +309,7 @@ fn finish(ctx: &mut Ctx) {
     }
     let held_materials: HashSet<String> = ctx
         .held
+        .definitions
         .keys()
         .filter(|(k, _)| *k == "material")
         .map(|(_, n)| n.clone())
@@ -340,6 +319,7 @@ fn finish(ctx: &mut Ctx) {
         .retain(|m| !held_materials.contains(&m.id.0));
     let unused: Vec<String> = ctx
         .held
+        .definitions
         .values()
         .filter(|h| !h.used)
         .map(|h| h.rule.clone())

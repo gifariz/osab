@@ -35,8 +35,29 @@ fn run(model: &Model) -> (String, Option<String>) {
     (serde_json::to_string(&r).unwrap(), note)
 }
 
+/// A beam on two rollers has an equation for its free translation. Only factorizing reveals the mechanism.
+fn estimate_before_factorization() {
+    let mut beam: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/benchmarks/b01_cantilever_tip_load/model.json"
+    ))
+    .unwrap();
+    beam["supports"] = serde_json::json!([
+        {"node": "1", "fix": ["uz"]}, {"node": "2", "fix": ["uz"]}
+    ]);
+    beam["on_instability"] = serde_json::json!("stop");
+    let model: Model = serde_json::from_value(beam).unwrap();
+    let estimate = osab_solver::estimate(&model).unwrap();
+    assert!(estimate.equations > 0);
+    assert!(matches!(
+        analyze(&model),
+        Err(osab_solver::Error::Unstable { dof: "ux", .. })
+    ));
+}
+
 #[test]
 fn results_are_the_same_whatever_the_plan() {
+    memory::set_available(Some(1 << 40));
+    estimate_before_factorization();
     let models = models_with_combinations();
     assert!(models.len() >= 8, "benchmark models with combinations");
     for (name, model, method) in models.iter().flat_map(|(n, m)| {

@@ -2,7 +2,7 @@
 // findings 2a): given lengths, or the automatic ones from the connected columns and beams. Used to draw
 // the offsets and list them in the tables; the analysis uses the solver's own copy of the rule.
 
-import { t } from "../i18n";
+import { message, type Text } from "./messages";
 import { pos, sub } from "./geometry";
 import { sectionDimsAt } from "./nonprismatic";
 import { angleLimitsOf } from "./objectTypes";
@@ -84,9 +84,12 @@ export function endOffsets(m: Model): Map<Id, [number, number]> {
 }
 
 /** A frame's end offsets for the tables: "Auto: 0.25 / 0.25, RZ 0.5", "0.4 / 0.4" or ""; `show` turns a length into display units. */
-export function offsetText(f: Frame, lengths: [number, number] | undefined, show: (v: number) => number = (v) => v): string {
+export function offsetText(f: Frame, lengths: [number, number] | undefined, show: (v: number) => number = (v) => v): Text {
   if (!f.end_offsets) return "";
   const [i, j] = (lengths ?? [0, 0]).map((v) => +show(v).toFixed(6));
-  const rz = f.rigid_zone ? `, ${t("off.rz")} ${f.rigid_zone}` : "";
-  return `${f.end_offsets === "auto" ? `${t("off.auto")}: ` : ""}${i} / ${j}${rz}`;
+  const parts: Text[] = [];
+  if (f.end_offsets === "auto") parts.push(message("off.auto"), ": ");
+  parts.push(`${i} / ${j}`);
+  if (f.rigid_zone) parts.push(", ", message("off.rz"), ` ${f.rigid_zone}`);
+  return { parts };
 }

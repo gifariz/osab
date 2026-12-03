@@ -2,7 +2,7 @@
 // it stays fixed whatever the mesh settings; the mesh step uses it as it is (mesh/src/stored.rs) and
 // lines its neighbours up with it. The checks here are the mesh step's.
 
-import { t } from "../i18n";
+import { message, type Message } from "./messages";
 import { areaAxes, insidePolygon, isFloor } from "./area";
 import { dist, dot, pos, sub } from "./geometry";
 import { angleLimitsOf } from "./objectTypes";
@@ -82,29 +82,29 @@ export function removeStoredMeshes(m: Model, ids: Id[]): Model {
 }
 
 /** How an area is meshed, in words: stored (n elements), no mesh, its own size or the model's settings. */
-export function areaMeshText(a: Area): string {
-  if (a.user_mesh) return t("amesh.storedShort", { n: a.user_mesh.elements.length });
-  if (a.mesh === "none") return t("amesh.noneShort");
-  return a.mesh ? t("amesh.sizeShort", { size: a.mesh.size }) : t("amesh.defaultShort");
+export function areaMeshText(a: Area): Message {
+  if (a.user_mesh) return message("amesh.storedShort", { n: a.user_mesh.elements.length });
+  if (a.mesh === "none") return message("amesh.noneShort");
+  return a.mesh ? message("amesh.sizeShort", { size: a.mesh.size }) : message("amesh.defaultShort");
 }
 
 /** Why an area's stored mesh cannot be used (the mesh step's checks), or null. */
-export function storedMeshProblem(m: Model, a: Area, tol = modelTol(m)): string | null {
+export function storedMeshProblem(m: Model, a: Area, tol = modelTol(m)): Message | null {
   const um = a.user_mesh;
   if (!um) return null;
   const p = corners(m, a);
   if (!p) return null;
-  if (!canStoreMesh(m, a)) return t("stored.noElements");
+  if (!canStoreMesh(m, a)) return message("stored.noElements");
   const axes = areaAxes(p, a.angle ?? 0);
   const to2 = (q: Vec3): [number, number] => [dot(sub(q, p[0]), axes[0]), dot(sub(q, p[0]), axes[1])];
   const poly = p.map(to2);
-  if (um.joints.some((q) => Math.abs(dot(sub(q, p[0]), axes[2])) > tol || !insidePolygon(to2(q), poly, tol))) return t("stored.outside");
+  if (um.joints.some((q) => Math.abs(dot(sub(q, p[0]), axes[2])) > tol || !insidePolygon(to2(q), poly, tol))) return message("stored.outside");
   // A joint at every corner that no opening covers (where one does, the mesh goes round the opening).
   const inPlane = (h: Vec3[] | null): h is Vec3[] => !!h && h.every((q) => Math.abs(dot(sub(q, p[0]), axes[2])) <= tol);
   const holes = m.areas.filter((o) => o.opening).map((o) => corners(m, o)).filter(inPlane).map((h) => h.map(to2));
-  if (p.some((c) => !um.joints.some((q) => dist(q, c) <= tol) && !holes.some((h) => insidePolygon(to2(c), h, tol)))) return t("stored.cornerMoved");
+  if (p.some((c) => !um.joints.some((q) => dist(q, c) <= tol) && !holes.some((h) => insidePolygon(to2(c), h, tol)))) return message("stored.cornerMoved");
   if (um.elements.some((e) => e.length < 3 || e.length > 4 || new Set(e).size !== e.length || e.some((k) => !(k >= 0 && k < um.joints.length)))) {
-    return t("stored.badElement");
+    return message("stored.badElement");
   }
   return null;
 }

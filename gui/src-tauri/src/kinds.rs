@@ -1,7 +1,7 @@
 //! One kind of a case's results as the window asks for it (docs/phases/RESULTS_DESIGN.md, *The app's
 //! interface*): `primary` (displacements, reactions), `frames` (frames then links), `shells`, `stories`
-//! (story forces and drifts, joint drifts, the diaphragms' motion at their centres of mass) or `piers` (pier and spandrel forces), made from the kind as the
-//! results folder keeps it (JSON with exact numbers) and the summary's geometry.
+//! (story forces and drifts, joint drifts, the diaphragms' motion at their centres of mass) or `piers`
+//! (pier and spandrel forces), made from the results folder's fields and the summary's geometry.
 //!
 //! Bytes: `OWK1`, the kind's number (1 primary, 2 frames, 3 shells, 4 stories, 5 piers) and 3 zero bytes; a
 //! little-endian u64 length and that many bytes of JSON (the kind's small tables: a cracked case's `cracked`

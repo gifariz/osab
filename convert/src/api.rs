@@ -3,11 +3,9 @@
 //! file is no text model this crate reads), "import" (another program's text, units it cannot read), "export"
 //! (a story the model lacks, an unknown format) and "json" (the model could not be read).
 
-use osab_solver::api::ErrorReport;
+use osab_solver::api::{reply, ErrorReport};
 use osab_solver::Model;
 use serde::{Deserialize, Serialize};
-
-use osab_mesh::api::reply;
 
 use crate::{ExportError, ExportOptions, Format, ImportError, ImportOptions, Report};
 

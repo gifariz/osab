@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { savedFile } from "./test/savedFile";
 
 import { EditError, deleteLoadPattern, newModel, normalizeModel, setPDelta, upsertLoadPattern } from "./ops";
 
@@ -17,12 +18,12 @@ describe("P-Delta options in the app", () => {
     m = setPDelta(m, { method: "loads", loads: [{ pattern: "Dead", scale: 1.2 }, { pattern: "SDL", scale: 0.5 }] });
     expect(m.p_delta).toEqual({ method: "loads", loads: [{ pattern: "Dead", scale: 1.2 }, { pattern: "SDL", scale: 0.5 }] });
     // Read back from a file; files without patterns name load cases.
-    expect(normalizeModel(JSON.parse(JSON.stringify(m))).p_delta).toEqual(m.p_delta);
-    expect(normalizeModel({ ...JSON.parse(JSON.stringify(m)), p_delta: { method: "loads", loads: [{ case: "SDL", scale: 1 }] } }).p_delta).toEqual({
+    expect(normalizeModel(savedFile(m)).p_delta).toEqual(m.p_delta);
+    expect(normalizeModel({ ...savedFile(m), p_delta: { method: "loads", loads: [{ case: "SDL", scale: 1 }] } }).p_delta).toEqual({
       method: "loads",
       loads: [{ pattern: "SDL", scale: 1 }],
     });
-    expect(normalizeModel({ ...JSON.parse(JSON.stringify(m)), p_delta: { method: "none" } }).p_delta).toBeUndefined();
+    expect(normalizeModel({ ...savedFile(m), p_delta: { method: "none" } }).p_delta).toBeUndefined();
   });
 
   it("refuses a load method without loads, unknown patterns and factors that are not numbers", () => {

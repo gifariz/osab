@@ -2,7 +2,7 @@
 // concrete f'c, none for other materials); the analysis uses E, G or ν and the unit weight only, so the type
 // and strengths change no result. They are kept for exchanging models and picking sensible defaults.
 
-import type { Key } from "../i18n";
+import type { Key } from "./messages";
 import type { Material, MaterialType, Model } from "./types";
 
 export const MATERIAL_TYPES: [MaterialType, Key][] = [

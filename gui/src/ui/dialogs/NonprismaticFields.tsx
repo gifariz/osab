@@ -3,7 +3,7 @@
 
 import { t, type Key } from "../../i18n";
 import type { Id, Model, Nonprismatic, Section } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import type { UnitFormat } from "../../units/display";
 import { parseNumber } from "../Dialog";
 

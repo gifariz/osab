@@ -60,7 +60,7 @@ fn a_distributed_load_over_no_length_carries_nothing() {
         .expect("counted");
     assert_eq!(ignored.count, 2);
     // The model runs, and carries the one load: 10 kN/m over 6 m.
-    let r = osab_mesh::run(&i.model).unwrap_or_else(|e| panic!("{e}"));
+    let r = osab_engine::run(&i.model).unwrap_or_else(|e| panic!("{e}"));
     let fz = r.cases[0].base_reaction.unwrap()[2];
     assert!((fz - 60.0).abs() < 1e-9, "{fz}");
 }
@@ -93,7 +93,7 @@ fn a_load_the_model_holds_over_no_length_is_left_out() {
     let without = import(&text, &ImportOptions::default()).unwrap();
     // Without the file: the whole-span loads 10, 7 and 3 (the 0.5-0.5 one carries nothing).
     let fz = |i: &osab_convert::Imported| {
-        osab_mesh::run(&i.model).unwrap().cases[0]
+        osab_engine::run(&i.model).unwrap().cases[0]
             .base_reaction
             .unwrap()[2]
     };

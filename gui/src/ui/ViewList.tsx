@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { planLevels } from "../model/grid";
 import { gridOf } from "../model/ops";
 import { useStore, type ViewKind } from "../state/store";
-import { useUnits } from "../units/format";
+import { useUnits } from "../units/useUnits";
 import { setViewKind } from "./commands";
 
 const SAME = 1e-6;

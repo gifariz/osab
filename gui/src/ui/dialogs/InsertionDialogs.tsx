@@ -8,7 +8,7 @@ import { setAreaInsertion, setFrameInsertion } from "../../model/insertion";
 import { EditError } from "../../model/ops";
 import type { AreaInsertion, FrameInsertion, Vec3 } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
@@ -48,7 +48,7 @@ export function FrameInsertionDialog() {
     const done = useStore.getState().edit((m) => {
       const read = (v: string[]) => v.map((x) => U.read(x, "distance", true));
       const [i, j] = [read(oi), read(oj)];
-      if ([...i, ...j].some((x) => x === null)) throw new EditError(t("ins.numbers"));
+      if ([...i, ...j].some((x) => x === null)) throw new EditError("ins.numbers");
       return setFrameInsertion(m, frames, { point, mirror2, mirror3, offset_i: i as Vec3, offset_j: j as Vec3, global, transform });
     });
     if (done && ok) close();

@@ -9,7 +9,7 @@ import { storyLevels } from "../../model/stories";
 import type { Vec3 } from "../../model/types";
 import type { PickRef } from "../../scene/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);

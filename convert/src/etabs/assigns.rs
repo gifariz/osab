@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use super::import::Ctx;
 use super::objects::{is_floor, no_object, story_of};
 use super::rules::{AREA_MODIFIER_KEYS, LINE_MODIFIER_KEYS};
-use super::sections::factors;
+use crate::core::import_ctx::factors;
 use crate::rules::{Rec, Status};
 use crate::units::{Dim, Units};
 
@@ -222,7 +222,7 @@ pub(super) fn line(ctx: &mut Ctx, rec: &mut Rec) {
     if let Some(rz) = rz {
         f.rigid_zone = rz;
     }
-    if let Some(m) = factors(ctx, rec, &LINE_MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &LINE_MODIFIER_KEYS) {
         ctx.model.frames[fi].modifiers = FrameModifiers::from_array(m);
     }
     insertion(ctx, rec, fi);
@@ -397,7 +397,7 @@ pub(super) fn area(ctx: &mut Ctx, rec: &mut Rec) {
             rec.unknown_value("SPRINGPROP", s, &mut ctx.report);
         }
     }
-    if let Some(m) = factors(ctx, rec, &AREA_MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &AREA_MODIFIER_KEYS) {
         ctx.model.areas[ai].modifiers = AreaModifiers::from_array(m);
     }
 }

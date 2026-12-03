@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OWN = {"osab-solver", "osab-mesh", "osab-cli", "osab-web", "osab-gui"}
+OWN = {"osab-solver", "osab-mesh", "osab-engine", "osab-design", "osab-convert", "osab-cli", "osab-web", "osab-gui"}
 
 
 def rust():

@@ -7,12 +7,12 @@
 import { DEFAULT_BUBBLE, mainSystem, planLines, systemAt } from "../model/gridSystems";
 import { areaAxes, centroid, labelPoint } from "../model/area";
 import { add, localAxes, pos, scale, sub, unit } from "../model/geometry";
-import { t } from "../i18n";
+import { messageText, t } from "../i18n";
 import { objectTypes } from "../model/objectTypes";
 import { areaMidPlaneOffset, insertionText } from "../model/insertion";
 import { endOffsets } from "../model/offsets";
 import { gridOf, restraintsOf, springsOf, withStories } from "../model/ops";
-import { DOFS, FORCES, type Area, type Frame, type Id, type Link, type LoadDir, type MeshInfo, type Model, type ModelNode, type Vec3 } from "../model/types";
+import { DOFS, FORCES, type Area, type Frame, type Id, type Link, type LoadDir, type MeshInfo, type Model, type ModelNode, type StiffZone, type Vec3 } from "../model/types";
 import { frameOf, nodeOf } from "./lookup";
 import { filteredOut, meshEdges, storedEdges } from "./mesh";
 import type { Selection, ViewSpec } from "../state/store";
@@ -25,6 +25,7 @@ import { storyBelowEdges } from "./storyBelow";
 import { boundsSize, inView, modelBounds } from "./view";
 
 export { COLORS };
+export type { StiffZone } from "../model/types";
 
 /** Most object texts drawn in one view; beyond it the rest are left out, so the view stays fast. */
 export const MAX_TEXTS = 2000;
@@ -51,12 +52,6 @@ export interface ModelSceneOptions {
   loadTypes?: "all" | "point" | "frame" | "area";
   /** The automatic stiff zones (`stiff_zone` on sections), drawn dashed over their columns and walls. */
   stiffZones?: StiffZone[];
-}
-
-/** An automatic stiff zone: the column or wall it sits on and its corners (from the mesh step). */
-export interface StiffZone {
-  of: Id;
-  corners: Vec3[];
 }
 
 export interface ModelScene {
@@ -259,7 +254,7 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
     const f = vo.frame;
     addText(
       mid,
-      [f.labels && (e.label ?? e.id), f.ids && e.id, f.sections && (e.section || t("obj.noSection")), f.modifiers && modified(e.modifiers) && modTag, f.insertion && !isNull && t("vo.insTag", { p: insertionText(e.insertion, false) }),
+      [f.labels && (e.label ?? e.id), f.ids && e.id, f.sections && (e.section || t("obj.noSection")), f.modifiers && modified(e.modifiers) && modTag, f.insertion && !isNull && t("vo.insTag", { p: messageText(insertionText(e.insertion, false)) }),
         f.springs && !!e.line_spring && t("vo.springTag", { id: e.line_spring }),
         f.piers && !!e.pier && t("vo.pierTag", { id: e.pier }),
         f.spandrels && !!e.spandrel && t("vo.spandrelTag", { id: e.spandrel }),
@@ -324,7 +319,7 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
         ar.ids && a.id,
         ar.sections && !a.opening && (a.section || t("obj.noSection")),
         ar.modifiers && modified(a.modifiers) && modTag,
-        ar.insertion && !!a.section && t("vo.insTag", { p: insertionText(a.insertion, true) }),
+        ar.insertion && !!a.section && t("vo.insTag", { p: messageText(insertionText(a.insertion, true)) }),
         ar.springs && !!a.area_spring && t("vo.springTag", { id: a.area_spring }),
         ar.piers && !!a.pier && t("vo.pierTag", { id: a.pier }),
         ar.spandrels && !!a.spandrel && t("vo.spandrelTag", { id: a.spandrel }),

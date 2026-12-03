@@ -8,12 +8,13 @@
 //! section 5): the plan objects and their story assignments are numbered once, before the first
 //! assignment is read ([`objects::number`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use osab_solver::model::{Story, MODEL_FORMAT};
 use osab_solver::{Id, Model};
 
 use super::{assigns, cases, cracking, loads, objects, options, rules, sections};
+use crate::core::import_ctx::{drive, report_bad_lines, Held, RuleGroup, RuleRecord};
 use crate::extra::Extra;
 use crate::report::Report;
 use crate::rules::{Rec, Status};
@@ -28,18 +29,6 @@ pub(super) struct RawStory {
     pub elev: Option<f64>,
 }
 
-/// A definition left out (a section of a shape OSAB lacks, a deck, an auto select list, a layered shell, a
-/// material it cannot hold): reported as not converted with the objects that use it, or as ignored when
-/// none does.
-pub(super) struct Held {
-    pub rule: String,
-    pub what: String,
-    pub effect: String,
-    pub used: bool,
-    /// The objects left out with it.
-    pub objects: usize,
-}
-
 /// What the handlers build.
 pub(super) struct Ctx {
     pub units: Units,
@@ -51,8 +40,7 @@ pub(super) struct Ctx {
     pub story_index: HashMap<String, usize>,
     pub stories_built: bool,
     pub geo: objects::Geometry,
-    /// Definitions left out, by kind ("material", "frame section", "area section") and name.
-    pub held: BTreeMap<(&'static str, String), Held>,
+    pub held: Held,
     /// Frame section -> its material.
     pub section_material: HashMap<String, String>,
     pub sections: HashMap<String, usize>,
@@ -93,30 +81,17 @@ impl Ctx {
         what: String,
         effect: String,
     ) {
-        self.held.entry((kind, name.to_string())).or_insert(Held {
-            rule: rule.to_string(),
-            what,
-            effect,
-            used: false,
-            objects: 0,
-        });
+        self.held.hold(kind, name, rule, what, effect);
     }
 
     pub fn is_held(&self, kind: &'static str, name: &str) -> bool {
-        self.held.contains_key(&(kind, name.to_string()))
+        self.held.is_held(kind, name)
     }
 
     /// An object uses a definition: when the definition is held, the object is reported with it and
     /// `true` comes back (the caller leaves the object out).
     pub fn uses_held(&mut self, kind: &'static str, name: &str, object: &str) -> bool {
-        let Some(h) = self.held.get_mut(&(kind, name.to_string())) else {
-            return false;
-        };
-        h.used = true;
-        h.objects += 1;
-        let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
-        self.report.drop(&rule, &what, &effect, Some(object));
-        true
+        self.held.uses_held(kind, name, object, &mut self.report)
     }
 }
 
@@ -177,7 +152,7 @@ pub fn import_full(
         story_index: HashMap::new(),
         stories_built: false,
         geo: objects::Geometry::default(),
-        held: BTreeMap::new(),
+        held: Held::new(true),
         section_material: HashMap::new(),
         sections: HashMap::new(),
         area_sections: HashMap::new(),
@@ -226,56 +201,29 @@ pub fn import_full(
     // Objects are numbered before the first section that names them by label and story (groups come
     // before the assignments); numbering reads the file itself.
     let assigns_rank = rules::rank("GROUPS");
-    for s in order {
+    drive::<Rec<'_>, _, _>(&mut ctx, order, |ctx, s| {
         let rank = rules::rank(&s.name);
         if rank > stories_rank && !ctx.stories_built {
-            build_stories(&mut ctx);
+            build_stories(ctx);
         }
         if rank >= assigns_rank && !ctx.geo.numbered {
-            objects::number(&mut ctx, file);
+            objects::number(ctx, file);
         }
-        let Some(rule) = rules::section(&s.name) else {
-            let effect = format!("its {} records left out", s.records.len());
-            ctx.report
-                .unknown(s.line, "section", &s.name, "", "", "", &effect);
-            continue;
-        };
-        match rule.status {
-            Status::Ignore(reason) => ctx.report.ignore(
-                rule.id,
-                reason,
-                (s.records.len() + s.free_text.len()).max(1),
-            ),
-            Status::Drop(_) | Status::Later(_) => {
-                let effect = rule.status.effect().unwrap_or_default();
-                for _ in 0..s.records.len().max(1) {
-                    ctx.report.drop(rule.id, &s.name, &effect, None);
-                }
-            }
-            Status::Map => {
-                for r in &s.records {
-                    record(&mut ctx, &s.name, r);
-                }
-            }
+        RuleGroup {
+            name: &s.name,
+            line: s.line,
+            entries: &s.records,
+            free_text_count: s.free_text.len(),
+            rule: rules::section(&s.name).map(|rule| (rule.id, rule.status, ())),
         }
-    }
+    });
     if !ctx.stories_built {
         build_stories(&mut ctx);
     }
     if !ctx.geo.numbered {
         objects::number(&mut ctx, file);
     }
-    for b in &file.bad_lines {
-        ctx.report.unknown(
-            b.line,
-            "line",
-            &b.text,
-            "",
-            "",
-            "",
-            &format!("{}: left out", b.message),
-        );
-    }
+    report_bad_lines(&mut ctx.report, &file.bad_lines);
     cracking::finish(&mut ctx, file);
     finish(&mut ctx);
     if crack_setup {
@@ -288,31 +236,52 @@ pub fn import_full(
     Ok((model, ctx.report))
 }
 
-/// One record of a `Map` section: by its keyword rule.
-fn record(ctx: &mut Ctx, section: &str, r: &Record) {
-    let Some(rule) = rules::keyword(section, &r.keyword) else {
-        ctx.report.unknown(
-            r.line,
-            "keyword",
-            section,
-            &r.keyword,
-            "",
-            "",
-            "record left out",
-        );
-        return;
-    };
-    match rule.status {
-        Status::Ignore(reason) => ctx.report.ignore(rule.id, reason, 1),
-        Status::Drop(_) | Status::Later(_) => {
-            let effect = rule.status.effect().unwrap_or_default();
-            ctx.report.drop(rule.id, &r.keyword, &effect, None)
+impl<'a> RuleRecord<'a, Ctx> for Rec<'a> {
+    type Entry = Record;
+    type GroupRule = ();
+
+    const GROUP_KIND: &'static str = "section";
+    const ENTRY_PLURAL: &'static str = "records";
+
+    fn report(ctx: &mut Ctx) -> &mut Report {
+        &mut ctx.report
+    }
+
+    /// One record of a `Map` section, by its keyword rule.
+    fn read(report: &mut Report, section: &'a str, _: (), r: &'a Record) -> Option<Self> {
+        let Some(rule) = rules::keyword(section, &r.keyword) else {
+            report.unknown(
+                r.line,
+                "keyword",
+                section,
+                &r.keyword,
+                "",
+                "",
+                "record left out",
+            );
+            return None;
+        };
+        match rule.status {
+            Status::Ignore(reason) => report.ignore(rule.id, reason, 1),
+            Status::Drop(_) | Status::Later(_) => {
+                let effect = rule.status.effect().unwrap_or_default();
+                report.drop(rule.id, &r.keyword, &effect, None);
+            }
+            Status::Map => return Some(Rec::new(r, section, rule)),
         }
-        Status::Map => {
-            let mut rec = Rec::new(r, section, rule);
-            handle(ctx, &mut rec);
-            rec.finish(&mut ctx.report);
-        }
+        None
+    }
+
+    fn handle(&mut self, ctx: &mut Ctx) {
+        handle(ctx, self);
+    }
+
+    fn finish(self, report: &mut Report) {
+        Rec::finish(self, report);
+    }
+
+    fn take_number(&mut self, key: &str, units: &Units, report: &mut Report) -> Option<f64> {
+        Rec::take_number(self, key, units, report)
     }
 }
 
@@ -444,6 +413,7 @@ fn finish(ctx: &mut Ctx) {
     // section of its kind together).
     let sections: Vec<String> = ctx
         .held
+        .definitions
         .iter()
         .filter(|((kind, _), h)| *kind == "frame section" && h.objects > 0)
         .map(|((_, name), h)| {
@@ -484,6 +454,7 @@ fn finish(ctx: &mut Ctx) {
     }
     let held_materials: HashSet<String> = ctx
         .held
+        .definitions
         .keys()
         .filter(|(k, _)| *k == "material")
         .map(|(_, n)| n.clone())
@@ -493,6 +464,7 @@ fn finish(ctx: &mut Ctx) {
         .retain(|m| !held_materials.contains(&m.id.0));
     let unused: Vec<String> = ctx
         .held
+        .definitions
         .values()
         .filter(|h| !h.used)
         .map(|h| h.rule.clone())

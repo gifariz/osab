@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { savedFile } from "./test/savedFile";
 
 import { firstOfType, guessMaterialType } from "./materials";
 import { EditError, deleteMaterial, newModel, normalizeModel, upsertMaterial } from "./ops";
@@ -32,7 +33,7 @@ describe("material types", () => {
       ["C", "concrete", undefined, 30e3],
       ["T", "other", undefined, undefined],
     ]);
-    expect(normalizeModel(JSON.parse(JSON.stringify(m))).materials).toEqual(m.materials);
+    expect(normalizeModel(savedFile(m)).materials).toEqual(m.materials);
   });
 
   it("saving drops the strengths of other types and refuses strengths of 0 or less", () => {
@@ -45,7 +46,7 @@ describe("material types", () => {
     const o = { E: [20e6, 5e6, 8e6], nu: [0.15, 0.1, 0.12], G: [3e6, 4e6, 1.5e6] };
     const m = normalizeModel({ materials: [{ id: "W", type: "other", orthotropic: o }] });
     expect(m.materials[0]).toEqual({ id: "W", type: "other", E: 20e6, G: 3e6, nu: 0.15, orthotropic: o });
-    expect(normalizeModel(JSON.parse(JSON.stringify(m))).materials).toEqual(m.materials);
+    expect(normalizeModel(savedFile(m)).materials).toEqual(m.materials);
     // Editing E, G or nu edits e1, g12 or u12; the other moduli stay.
     const base = { ...fresh(), materials: m.materials };
     const e = upsertMaterial(base, "W", { id: "W", type: "other", E: 21e6, G: 3.5e6 });

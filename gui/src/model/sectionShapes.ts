@@ -3,7 +3,7 @@
 // (A, I, J, shear areas) come from the solver (command `section`); the mesh step works them out again
 // from the shape before every run.
 
-import type { Key } from "../i18n";
+import type { Key } from "./messages";
 import type { Id, Model, Section, SectionShape } from "./types";
 
 export type ShapeKind =

@@ -10,7 +10,7 @@ import { DECK_TYPES, PROPERTY_TYPE_KEYS, newDeck, sectionWeight } from "../../mo
 import { firstOfType } from "../../model/materials";
 import { AREA_MODIFIERS, type AreaModifiers, type AreaPropertyType, type AreaSection, type Deck, type DeckType, type LoadDir, type Model, type ShellType, type SlabType } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { PatternSelect, ModeRadio, NONE, usePattern } from "./AssignDialogs";
 import { ListPicker, initialItem } from "./DefineDialogs";

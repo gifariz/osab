@@ -1,4 +1,4 @@
-// The browser version is the web demo: the L-shaped floor example opens on every visit, the welcome
+// The browser version is the web demo: the twisting tower example opens on every visit, the welcome
 // is under Help > Web Demo and the notice in the status bar. The desktop app shows none of it.
 
 import { openExample } from "./actions";
@@ -17,8 +17,8 @@ function startEmpty(): boolean {
   }
 }
 
-/** Opens the L-shaped floor example when the web demo opens. */
+/** Opens the twisting tower example when the web demo opens. */
 export function exampleOnOpen() {
   if (!isDemo || startEmpty()) return;
-  void openExample("b76");
+  void openExample("b80");
 }

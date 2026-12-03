@@ -5,7 +5,7 @@
 // type changes (OSAB's decision). The types of a model are worked out once and kept, so
 // selection, views and filters only read them.
 
-import type { Key } from "../i18n";
+import type { Key } from "./messages";
 import { areaPrefix, isFloor } from "./area";
 import { pos, sub } from "./geometry";
 import type { AngleLimits, Area, Frame, Id, Model, Vec3 } from "./types";

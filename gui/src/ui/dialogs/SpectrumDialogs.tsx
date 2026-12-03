@@ -21,9 +21,9 @@ import {
   type SpectrumFunction,
   type SpectrumLoad,
 } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";
 

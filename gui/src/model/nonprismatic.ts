@@ -1,5 +1,5 @@
 // Where a nonprismatic frame's segments lie along it, for drawing it and for its automatic end offsets: the
-// solver's rules (solver/src/model.rs `nonprismatic_segments`, `nonprismatic_profile`, `section_dims_at`).
+// solver's rules (solver/src/prepare/frame_props.rs `nonprismatic_segments`, `nonprismatic_profile`, `section_dims_at`).
 
 import type { Frame, Model, Nonprismatic, Section } from "./types";
 

@@ -1,5 +1,5 @@
 //! OSAB desktop app: the Tauri window plus the commands the web UI calls.
-//! The commands are thin wrappers around `osab_mesh::api` (mesh step, then the solver) and
+//! The commands are thin wrappers around `osab_engine::commands` (mesh step, then the solver) and
 //! `osab_solver::api`; errors go back to the UI as data. The results stay here (`results_store`): the UI
 //! gets a summary and asks for each kind of each case it shows.
 
@@ -9,7 +9,8 @@ mod results_store;
 
 use std::path::Path;
 
-use osab_solver::api::{self, ErrorReport, Oriented};
+use osab_engine::commands;
+use osab_solver::api::{self, ErrorReport};
 use osab_solver::Model;
 use results_store::{Collector, ResultsStore};
 use serde_json::value::RawValue;
@@ -48,7 +49,7 @@ fn run_analysis(
     let mut collect = Collector::new(dir, &model)?;
     // The other kinds are worked out when the window asks for them.
     osab_solver::later::set_at_run(&[]);
-    let rest = osab_mesh::run_each(&model, None, &mut |c| {
+    let rest = osab_engine::run_each(&model, None, &mut |c| {
         collect.push(c);
         Ok(())
     });
@@ -208,36 +209,32 @@ fn saved_results(path: &Path, store: &ResultsStore) -> Result<Option<Box<RawValu
 
 /// The analysis mesh only (View > Show Analysis Mesh before a run).
 #[tauri::command(async)]
-fn mesh_model(model: serde_json::Value) -> Result<osab_mesh::api::MeshView, ErrorReport> {
-    osab_mesh::api::mesh_value(model)
+fn mesh_model(model: serde_json::Value) -> Result<commands::MeshView, ErrorReport> {
+    commands::mesh_value(model)
 }
 
 /// The analysis' memory need before a run (Check Model shows it).
 #[tauri::command(async)]
-fn estimate_memory(
-    model: serde_json::Value,
-) -> Result<osab_mesh::api::MemoryEstimate, ErrorReport> {
-    osab_mesh::api::estimate_value(model)
+fn estimate_memory(model: serde_json::Value) -> Result<commands::MemoryEstimate, ErrorReport> {
+    commands::estimate_value(model)
 }
 
 /// The automatic stiff zones' outlines (the model view draws them).
 #[tauri::command(async)]
-fn stiff_zones(model: serde_json::Value) -> Result<Vec<osab_mesh::api::StiffZone>, ErrorReport> {
-    osab_mesh::api::stiff_zones_value(model)
+fn stiff_zones(model: serde_json::Value) -> Result<Vec<commands::StiffZone>, ErrorReport> {
+    commands::stiff_zones_value(model)
 }
 
 /// Applies the frame end-order rule, mirroring member loads of reversed members.
 #[tauri::command]
-fn orient_model(model: serde_json::Value) -> Result<Oriented, ErrorReport> {
-    api::orient_value(model)
+fn orient_model(model: serde_json::Value) -> Result<commands::Oriented, ErrorReport> {
+    commands::orient_value(model)
 }
 
 /// A section shape's properties and outline (Define > Frame Sections shows them).
 #[tauri::command]
-fn section_shape(
-    input: serde_json::Value,
-) -> Result<osab_mesh::section::SectionProps, ErrorReport> {
-    osab_mesh::section::section_value(input)
+fn section_shape(input: serde_json::Value) -> Result<commands::SectionProps, ErrorReport> {
+    commands::section_value(input)
 }
 
 /// Reads a text model (File > Import): the model and the converter's report.
@@ -295,13 +292,13 @@ fn percent_decode(s: &str) -> String {
 /// The steel section list's names and types (Define > Frame Sections > From the steel list).
 #[tauri::command]
 fn section_list() -> Vec<(&'static str, &'static str)> {
-    osab_mesh::section::section_list()
+    commands::section_list()
 }
 
 /// A spectrum function's points (Define > Functions > Response Spectrum draws them).
 #[tauri::command]
-fn spectrum_function(function: serde_json::Value) -> Result<api::SpectrumPoints, ErrorReport> {
-    api::spectrum_value(function)
+fn spectrum_function(function: serde_json::Value) -> Result<commands::SpectrumPoints, ErrorReport> {
+    commands::spectrum_value(function)
 }
 
 /// The model file the app was started with: the first argument when it is an existing `.osab` or `.json`
@@ -426,7 +423,7 @@ mod tests {
     /// solver's full results of the same model (every kind made at the run).
     fn kinds_equal_a_full_run(model: serde_json::Value, store: &ResultsStore) {
         let m: Model = serde_json::from_value(model).unwrap();
-        let full = osab_mesh::run(&m).unwrap();
+        let full = osab_engine::run(&m).unwrap();
         for (k, c) in full.cases.iter().enumerate() {
             for (i, kind) in kinds::KINDS.iter().enumerate() {
                 let bytes = kind_of(k, kind, store).unwrap();
@@ -470,7 +467,7 @@ mod tests {
             kinds_equal_a_full_run(model.clone(), &store);
             // The tables offer themselves by the summary's flags.
             let m: Model = serde_json::from_value(model).unwrap();
-            let full = osab_mesh::run(&m).unwrap();
+            let full = osab_engine::run(&m).unwrap();
             let any =
                 |f: &dyn Fn(&osab_solver::results::CaseResults) -> bool| full.cases.iter().any(f);
             let flag = |key: &str| summary[key].as_bool().unwrap_or(false);
@@ -492,7 +489,7 @@ mod tests {
         let store = ResultsStore::default();
         run_analysis(model.clone(), &store).unwrap();
         let m: Model = serde_json::from_value(model).unwrap();
-        let modal = osab_mesh::run(&m).unwrap().modal.unwrap();
+        let modal = osab_engine::run(&m).unwrap().modal.unwrap();
         for (k, mode) in modal.modes.iter().enumerate() {
             let bytes = mode_of(k, &store).unwrap();
             assert_eq!(&bytes[..8], case_codec::BINARY);

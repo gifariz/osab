@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { getLang, setLang, tables_ } from "../i18n";
+import { setGroup } from "../model/groups";
 import { addFrame, addLink, addNode, deleteObjects, EditError } from "../model/ops";
 import type { Results } from "../model/types";
 import { startModel, useStore } from "./store";
@@ -32,11 +34,41 @@ describe("store", () => {
   });
 
   it("shows edit errors as a notice instead of throwing", () => {
-    const ok = useStore.getState().edit(() => {
-      throw new EditError("nope");
-    });
-    expect(ok).toBe(false);
-    expect(useStore.getState().notice).toEqual({ text: "nope", level: "error" });
+    const text = tables_.en["err.moveZero"];
+    tables_.en["err.moveZero"] = "nope";
+    try {
+      const ok = useStore.getState().edit(() => {
+        throw new EditError("err.moveZero");
+      });
+      expect(ok).toBe(false);
+      expect(useStore.getState().notice).toEqual({ text: "nope", level: "error" });
+    } finally {
+      tables_.en["err.moveZero"] = text;
+    }
+  });
+
+  it("shows the translated edit error and keeps its English diagnostic", () => {
+    const lang = getLang();
+    const s = useStore.getState();
+    s.edit((m) => setGroup(m, null, { id: "G1" }));
+    let error: unknown;
+    try {
+      setLang("id");
+      const ok = s.edit((m) => {
+        try {
+          return setGroup(m, null, { id: "G1" });
+        } catch (e) {
+          error = e;
+          throw e;
+        }
+      });
+      expect(ok).toBe(false);
+      expect(useStore.getState().notice).toEqual({ text: "grup bernama G1 sudah ada.", level: "error" });
+      expect(error).toBeInstanceOf(EditError);
+      expect(error).toMatchObject({ key: "err.nameExists", message: "A group named G1 already exists." });
+    } finally {
+      setLang(lang);
+    }
   });
 
   it("selects, toggles and drops deleted objects from the selection", () => {

@@ -1,7 +1,7 @@
 // Edit operations for areas (floors, walls) and area sections. Like ops.ts, each returns a new model.
 
-import { t } from "../i18n";
 import { analysisOrder, isFloor, areaAxes, quadPoint, shapeProblem, triPoint } from "./area";
+import { message } from "./messages";
 import { pos } from "./geometry";
 import { deckDepth, deckProblem } from "./deck";
 import { drawnAreaInsertion } from "./insertion";
@@ -52,17 +52,17 @@ export interface AreaKind {
  */
 export function addArea(m: Model, nodes: Id[], section: Id, kind: AreaKind = {}): { model: Model; id: Id } {
   if (nodes.length < 3 || new Set(nodes).size !== nodes.length || nodes.some((n) => !nodeById(m, n))) {
-    throw new EditError(t("err.areaCorners"));
+    throw new EditError("err.areaCorners");
   }
   const sec = kind.opening ? "" : section;
-  if (sec && !m.area_sections.some((s) => s.id === sec)) throw new EditError(t("err.defineAreaSection"));
+  if (sec && !m.area_sections.some((s) => s.id === sec)) throw new EditError("err.defineAreaSection");
   const key = [...nodes].sort().join("|");
-  if (m.areas.some((a) => [...a.nodes].sort().join("|") === key)) throw new EditError(t("err.areaExists"));
+  if (m.areas.some((a) => [...a.nodes].sort().join("|") === key)) throw new EditError("err.areaExists");
   const problem = shapeProblem(
     nodes.map((n) => pos(nodeById(m, n)!)),
     !oneElement(m, { section: sec, opening: kind.opening || undefined }),
   );
-  if (problem) throw new EditError(t("err.areaShape", { problem }));
+  if (problem) throw new EditError("err.areaShape", { problem });
   const ordered = storedOrder(m, nodes);
   const id = nextAreaId(m);
   const model = clone(m);
@@ -119,7 +119,7 @@ export function setOpening(m: Model, ids: Id[], opening: boolean): Model {
  * on for walls, off for floors).
  */
 export function setAreaMesh(m: Model, ids: Id[], mesh: "default" | AreaMesh, edgeRestraints?: boolean): Model {
-  if (mesh !== "default" && mesh !== "none" && !(mesh.size > 0 && Number.isFinite(mesh.size))) throw new EditError(t("err.meshSize"));
+  if (mesh !== "default" && mesh !== "none" && !(mesh.size > 0 && Number.isFinite(mesh.size))) throw new EditError("err.meshSize");
   const set = new Set(ids);
   const model = clone(m);
   for (const a of model.areas) {
@@ -138,7 +138,7 @@ export function setAreaMesh(m: Model, ids: Id[], mesh: "default" | AreaMesh, edg
  */
 export function divideAreas(m: Model, ids: Id[], n1: number, n2: number): { model: Model; ids: Id[] } {
   const ok = (n: number) => Number.isInteger(n) && n >= 1 && n <= 50;
-  if (!ok(n1) || !ok(n2)) throw new EditError(t("err.divideCount"));
+  if (!ok(n1) || !ok(n2)) throw new EditError("err.divideCount");
   let model = clone(m);
   const created: Id[] = [];
   for (const id of ids) {
@@ -148,7 +148,7 @@ export function divideAreas(m: Model, ids: Id[], n1: number, n2: number): { mode
       continue;
     }
     const p = areaPoints(model, area);
-    if (p.length > 4) throw new EditError(t("err.dividePolygon", { id }));
+    if (p.length > 4) throw new EditError("err.dividePolygon", { id });
     const tri = p.length === 3;
     const nj = tri ? n1 : n2;
     const grid: Id[][] = [];
@@ -200,7 +200,7 @@ export function divideAreas(m: Model, ids: Id[], n1: number, n2: number): { mode
  */
 export function assignArea(m: Model, ids: Id[], patch: { section?: Id; angle?: number; reverse?: boolean }): Model {
   if (patch.section && !m.area_sections.some((s) => s.id === patch.section)) {
-    throw new EditError(t("err.defineAreaSection"));
+    throw new EditError("err.defineAreaSection");
   }
   const set = new Set(ids);
   const model = clone(m);
@@ -241,7 +241,7 @@ export function setAreaModifiers(m: Model, ids: Id[], values: Partial<Record<Are
 export function setAreaLoads(m: Model, patternId: Id, ids: Id[], spec: { dir: LoadDir; q: number } | null, mode: LoadMode): Model {
   const model = clone(m);
   const c = model.load_patterns.find((x) => x.id === patternId);
-  if (!c) throw new EditError(t("err.unknownPattern", { id: patternId }));
+  if (!c) throw new EditError("err.unknownPattern", { id: patternId });
   const set = new Set(ids);
   if (mode !== "add") c.area_loads = c.area_loads.filter((l) => !set.has(l.area));
   if (mode === "delete" || !spec) return model;
@@ -258,17 +258,17 @@ export function setAreaLoads(m: Model, patternId: Id, ids: Id[], spec: { dir: Lo
 
 /** Adds or edits an area section. Renaming updates the areas that use it. */
 export function upsertAreaSection(m: Model, oldId: Id | null, sec: AreaSection): Model {
-  const w = t("err.what.areaSection");
-  if (!sec.id.trim()) throw new EditError(t("err.giveName", { what: w }));
-  if (sec.id !== oldId && m.area_sections.some((x) => x.id === sec.id)) throw new EditError(t("err.nameExists", { what: w, id: sec.id }));
-  if (!m.materials.some((x) => x.id === sec.material)) throw new EditError(t("err.areaSectionMaterial"));
+  const w = message("err.what.areaSection");
+  if (!sec.id.trim()) throw new EditError("err.giveName", { what: w });
+  if (sec.id !== oldId && m.area_sections.some((x) => x.id === sec.id)) throw new EditError("err.nameExists", { what: w, id: sec.id });
+  if (!m.materials.some((x) => x.id === sec.material)) throw new EditError("err.areaSectionMaterial");
   const property = sec.property_type === "wall" || (sec.property_type === "deck" && sec.deck) ? sec.property_type : "slab";
   const deck = property === "deck" ? sec.deck : undefined;
   if (deck) {
-    if (!m.materials.some((x) => x.id === deck.steel)) throw new EditError(t("err.deckMaterial"));
+    if (!m.materials.some((x) => x.id === deck.steel)) throw new EditError("err.deckMaterial");
     const problem = deckProblem(deck);
-    if (problem) throw new EditError(t(problem));
-  } else if (!(sec.thickness > 0)) throw new EditError(t("err.thicknessPositive"));
+    if (problem) throw new EditError(problem);
+  } else if (!(sec.thickness > 0)) throw new EditError("err.thicknessPositive");
   const model = clone(m);
   // A deck is always a one-way Membrane; its thickness is its total depth (for drawing).
   const clean: AreaSection = deck
@@ -289,7 +289,7 @@ export function upsertAreaSection(m: Model, oldId: Id | null, sec: AreaSection):
 
 export function deleteAreaSection(m: Model, id: Id): Model {
   const users = m.areas.filter((a) => a.section === id).length;
-  if (users) throw new EditError(t("err.areaSectionUsed", { id, n: users }));
+  if (users) throw new EditError("err.areaSectionUsed", { id, n: users });
   const model = clone(m);
   model.area_sections = model.area_sections.filter((x) => x.id !== id);
   return model;

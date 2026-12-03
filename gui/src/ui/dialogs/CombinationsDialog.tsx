@@ -6,7 +6,7 @@ import { useState } from "react";
 import { t, type Key } from "../../i18n";
 import { copyDefinition, deleteCombination, upsertCombination } from "../../model/ops";
 import { COMBO_TYPES, type ComboItem, type ComboType, type LoadCombination } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
 import { Dialog, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";

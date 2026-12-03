@@ -14,8 +14,8 @@
 //   that other objects still use move down with the deleted level to the level below (a column of the
 //   story above then reaches down to it) and join a joint already there.
 
-import { t } from "../i18n";
 import { dist, pos } from "./geometry";
+import { updateGridStoryRanges } from "./gridSystems";
 import { EditError, SAME_POINT, deleteObjects, keepLoadFractions, memberLength, mergeJoints, nodeById } from "./ops";
 import type { Id, Model, StoryLevel } from "./types";
 
@@ -133,6 +133,8 @@ export function rowsFromHeights(base: StoryRow, stories: { id: Id; height: numbe
 /** What applying a story table did besides moving joints. */
 export interface StoryEdit {
   model: Model;
+  /** Original to edited names, with undefined for deleted stories. Also used by a pending grid edit. */
+  storyNames: Map<Id, Id | undefined>;
   /** Objects deleted with deleted stories. */
   deleted: { nodes: Id[]; frames: Id[]; links: Id[]; areas: Id[] };
   /** Joints of deleted stories that joined a joint at the level below: joint -> the joint it joined. */
@@ -146,22 +148,22 @@ export interface StoryEdit {
 }
 
 function checkRows(old: StoryLevel[], rows: StoryRow[]) {
-  if (!rows.length || rows[0].from !== old[0]?.id) throw new EditError(t("err.storyBase"));
+  if (!rows.length || rows[0].from !== old[0]?.id) throw new EditError("err.storyBase");
   const names = new Set<Id>();
   const from = new Map<Id, number>(old.map((s, i) => [s.id, i]));
   let lastOld = -1;
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r];
     const id = row.id.trim();
-    if (!id) throw new EditError(t("err.storyName"));
-    if (names.has(id)) throw new EditError(t("err.storyNameTwice", { id }));
+    if (!id) throw new EditError("err.storyName");
+    if (names.has(id)) throw new EditError("err.storyNameTwice", { id });
     names.add(id);
-    if (!Number.isFinite(row.z)) throw new EditError(t("err.storyLevel", { id }));
-    if (r > 0 && !(row.z > rows[r - 1].z + SAME_POINT)) throw new EditError(t("err.storyHeight", { id }));
+    if (!Number.isFinite(row.z)) throw new EditError("err.storyLevel", { id });
+    if (r > 0 && !(row.z > rows[r - 1].z + SAME_POINT)) throw new EditError("err.storyHeight", { id });
     if (row.from !== undefined) {
       const i = from.get(row.from);
       // Each old story at most once and in its old order (stories cannot swap places).
-      if (i === undefined || i <= lastOld) throw new EditError(t("err.storyFrom", { id }));
+      if (i === undefined || i <= lastOld) throw new EditError("err.storyFrom", { id });
       lastOld = i;
     }
   }
@@ -170,14 +172,20 @@ function checkRows(old: StoryLevel[], rows: StoryRow[]) {
 /**
  * Applies an edited story table (rows base first; each row names the story it was, or none for a new
  * story). Joints keep their distance to their story's level, deleted stories take their structure
- * with them, renamed stories carry their names into user wind loads and the code patterns' story ranges and wind
- * widths (a deleted story's range end goes back to the default, its widths row goes). One edit: the caller keeps it as
- * one undo step.
+ * with them, and renamed stories carry their names into the grid and load references. A deleted story's range
+ * end goes back to the default and its load rows go. The caller keeps it as one undo step.
  */
 export function applyStoryTable(m: Model, rows: StoryRow[]): StoryEdit {
   const old = storyLevels(m);
-  if (!old.length) throw new EditError(t("err.storyNone"));
   checkRows(old, rows);
+  const levels = rows.map((r) => ({ id: r.id.trim(), z: r.z }));
+  if (!old.length) {
+    return {
+      model: setStoryLevels(m, levels), storyNames: new Map(),
+      deleted: { nodes: [], frames: [], links: [], areas: [] },
+      merged: new Map(), meshesCleared: [], windRowsRemoved: 0, codeStoriesRemoved: 0,
+    };
+  }
   const newIndex = new Map<number, number>();
   rows.forEach((r, k) => {
     if (r.from !== undefined) newIndex.set(old.findIndex((s) => s.id === r.from), k);
@@ -198,13 +206,12 @@ export function applyStoryTable(m: Model, rows: StoryRow[]): StoryEdit {
     for (let k = i; k >= 0; k--) if (newIndex.has(k)) return newIndex.get(k)!;
     return 0;
   };
-  const levels = rows.map((r) => ({ id: r.id.trim(), z: r.z }));
   const survivors: Id[] = [];
   for (const n of model.nodes) {
     const i = idx.nodes.get(n.id)!;
     const k = target(i);
     const z = round(levels[k].z + (n.z - old[i].z));
-    if (k > 0 && !(z > levels[k - 1].z + SAME_POINT)) throw new EditError(t("err.storyJoint", { joint: n.id, story: levels[k].id }));
+    if (k > 0 && !(z > levels[k - 1].z + SAME_POINT)) throw new EditError("err.storyJoint", { joint: n.id, story: levels[k].id });
     if (deletedIdx.has(i)) survivors.push(n.id);
     n.z = z;
   }
@@ -273,7 +280,39 @@ export function applyStoryTable(m: Model, rows: StoryRow[]): StoryEdit {
     }
   }
 
-  return { model: setStoryLevels(model, levels), deleted, merged, meshesCleared, windRowsRemoved, codeStoriesRemoved };
+  const storyNames = new Map<Id, Id | undefined>(old.map(({ id }) => [id, rename.get(id)]));
+  const grid = model.gui?.grid;
+  if (grid?.systems) grid.systems = updateGridStoryRanges(grid.systems, storyNames);
+  return { model: setStoryLevels(model, levels), storyNames, deleted, merged, meshesCleared, windRowsRemoved, codeStoriesRemoved };
 }
 
 
+
+/** The story table from edited heights, or null when the current levels stay as they were. */
+export function storyTableOf(
+  levels: StoryLevel[],
+  baseName: string,
+  z: number | null,
+  stories: { id: Id; from?: Id }[],
+  heights: (number | null)[],
+): StoryRow[] | null {
+  if (z === null || heights.some((h) => h === null || !(h > 0)))
+    throw new EditError("sd.numbers");
+
+  const base = levels[0] ?? { id: "Base", z: 0 };
+  const above = levels.slice(1);
+  const unchanged =
+    baseName.trim() === base.id &&
+    Math.abs(z - base.z) <= 1e-9 &&
+    stories.length === above.length &&
+    stories.every((r, k) =>
+      r.from === above[k].id && r.id.trim() === above[k].id &&
+      Math.abs(heights[k]! - (above[k].z - levels[k].z)) <= 1e-9,
+    );
+  if (unchanged) return null;
+
+  return rowsFromHeights(
+    { id: baseName.trim(), z, ...(levels.length ? { from: base.id } : {}) },
+    stories.map((r, k) => ({ id: r.id.trim(), height: heights[k]!, from: r.from })),
+  );
+}

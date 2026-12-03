@@ -5,13 +5,14 @@
 import { useState, type ReactNode } from "react";
 
 import { t, type Key } from "../../i18n";
+import { editErrorText, errorText } from "../../i18n/editError";
 import { backend } from "../../ipc/backend";
 import { sdsOfPoints, seismicSpec, seismicState, windShows, windSpec, windState, WIDTH_KEYS, type SeismicKind, type SeismicNum, type SeismicState, type ExposureFrom, type WindKind, type WindNum, type WindState } from "../../model/lateralForms";
-import { setCodeLoads, withStories } from "../../model/ops";
+import { EditError, setCodeLoads, withStories } from "../../model/ops";
 import { KDS_SITES, type Asce716Seismic, type LoadPattern, type SeismicSpectrum } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { NumberField } from "../Dialog";
 
 export type AutoKind = "none" | "user" | "asce7-16" | "asce7-22" | "kds41-17-00" | "kds41-12-00";
@@ -152,7 +153,7 @@ function SeismicForm({ pattern, kind, own }: { pattern: LoadPattern; kind: Seism
   const dirs = st.dirs;
   const save = () => {
     const r = seismicSpec(kind, st, u);
-    if ("error" in r) return setError(t(r.error));
+    if ("error" in r) return setError(editErrorText(new EditError(r.error)));
     if (useStore.getState().edit((m) => setCodeLoads(m, pattern.id, kind, r.spec as Asce716Seismic | SeismicSpectrum))) setError("");
   };
   const takePoints = async () => {
@@ -163,7 +164,7 @@ function SeismicForm({ pattern, kind, own }: { pattern: LoadPattern; kind: Seism
       const sds = sdsOfPoints(pts);
       setSt((x) => ({ ...x, points: pts.map(([a, b]) => ({ t: inputNumber(a), sa: inputNumber(b) })), num: { ...x.num, ...(sds > 0 ? { sds: inputNumber(sds) } : {}) } }));
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
+      setError(errorText(e));
     }
   };
   return (

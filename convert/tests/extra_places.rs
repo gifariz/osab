@@ -126,7 +126,7 @@ fn imported() -> Imported {
 }
 
 fn base(i: &Imported, case: &str, step: Option<usize>) -> [f64; 6] {
-    let r = osab_mesh::run(&i.model).unwrap_or_else(|e| panic!("{e}"));
+    let r = osab_engine::run(&i.model).unwrap_or_else(|e| panic!("{e}"));
     r.case_step(
         &osab_solver::Id(case.into()),
         step.map(osab_solver::results::Step::Number),

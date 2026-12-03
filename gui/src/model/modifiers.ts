@@ -1,6 +1,6 @@
 // Property modifiers on frame and area sections and objects (docs/MODEL_FORMAT.md): factors on
 // stiffness terms, mass and weight; absent = 1; a section's and an object's multiply. Same rules as the
-// solver (solver/src/model.rs, FrameModifiers and AreaModifiers).
+// solver (solver/src/model/sections.rs, FrameModifiers and AreaModifiers).
 
 import { AREA_MODIFIERS, FRAME_MODIFIERS, type AreaModifiers, type AreaSection, type FrameModifiers } from "./types";
 
