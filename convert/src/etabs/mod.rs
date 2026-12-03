@@ -5,6 +5,7 @@ mod cases;
 mod crack_setup;
 mod cracking;
 pub mod export;
+pub mod extra;
 pub mod import;
 pub mod labels;
 mod loads;

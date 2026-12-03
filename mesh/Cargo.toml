@@ -1,6 +1,6 @@
 [package]
 name = "osab-mesh"
-description = "OSAB mesh step: turns floors, walls and frames into analysis elements, then runs the solver"
+description = "OSAB mesh step: turns floors, walls and frames into analysis elements"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,4 +9,3 @@ license.workspace = true
 osab-solver = { path = "../solver" }
 serde.workspace = true
 serde_json.workspace = true
-flate2 = "1"

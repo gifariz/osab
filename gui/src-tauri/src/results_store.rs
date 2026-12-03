@@ -1,5 +1,5 @@
 //! The last run's results, kept for the window (docs/phases/RESULTS_DESIGN.md, step 5): a run makes primary
-//! results only and writes them to a results folder (format 8, `osab_mesh::folder`) in the temporary folder;
+//! results only and writes them to a results folder (format 8, `osab_engine::store`) in the temporary folder;
 //! the window gets a summary (every case's name and checks, the mesh, modal results without the shapes,
 //! centres, sections and the cases' [`Geometry`]) and asks for one kind of one case when it shows it. A kind
 //! not stored yet is worked out by a kept results context ([`Worker`]) from the case's displacements, and
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use osab_mesh::folder::{self, Stored as Folder, Worker};
+use osab_engine::store::{self as folder, Stored as Folder, Worker};
 use osab_solver::api::ErrorReport;
 use osab_solver::later::Kind;
 use osab_solver::model::{ComboType, JointMass, Units};
@@ -94,9 +94,9 @@ struct Summary<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     spandrel_sections: &'a [SpandrelSection],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    slab_design: &'a [osab_solver::slab_design::DesignedSteel],
+    slab_design: &'a [osab_solver::results::DesignedSteel],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    beam_design: &'a [osab_solver::slab_design::DesignedBeam],
+    beam_design: &'a [osab_solver::results::DesignedBeam],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     instabilities: &'a [Instability],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -164,7 +164,7 @@ fn report(e: String) -> ErrorReport {
     ErrorReport::io(e)
 }
 
-/// Fingerprint of a model's analysis data (`osab_mesh::folder::model_hash`).
+/// Fingerprint of a model's analysis data (`osab_engine::store::model_hash`).
 #[cfg(test)]
 pub fn model_hash(model: &Model) -> String {
     folder::model_hash(model)
@@ -298,8 +298,8 @@ struct WindowParts {
     diaphragm_centers: Vec<DiaphragmCentre>,
     pier_sections: Vec<PierSection>,
     spandrel_sections: Vec<SpandrelSection>,
-    slab_design: Vec<osab_solver::slab_design::DesignedSteel>,
-    beam_design: Vec<osab_solver::slab_design::DesignedBeam>,
+    slab_design: Vec<osab_solver::results::DesignedSteel>,
+    beam_design: Vec<osab_solver::results::DesignedBeam>,
     instabilities: Vec<Instability>,
     failed: Vec<FailedCase>,
 }
@@ -511,7 +511,14 @@ impl Stored {
         let k = self.folder_case(index)?;
         crate::kinds::number(kind)?;
         let kind = folder::kind_named(kind).expect("a kind");
-        let v = self.kind_value(k, kind, store)?;
+        let mut v = self.kind_value(k, kind, store)?;
+        if kind == Kind::Frames {
+            // The window's frames response includes link stations from the primary disk block.
+            let mut primary = self.kind_value(k, Kind::Primary, store)?;
+            if let (Some(fields), Some(links)) = (v.as_object_mut(), primary.get_mut("links")) {
+                fields.insert("links".into(), links.take());
+            }
+        }
         let u = if kind == Kind::Primary {
             Some(self.folder.displacements(k).map_err(report)?)
         } else {
@@ -657,3 +664,7 @@ pub fn load(model_path: &Path, model: &Model) -> Option<Stored> {
         own_dir: None,
     })
 }
+
+#[cfg(test)]
+#[path = "result_contract_tests.rs"]
+mod result_contract_tests;

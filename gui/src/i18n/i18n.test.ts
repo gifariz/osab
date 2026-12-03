@@ -28,6 +28,27 @@ describe("language files", () => {
     expect(Object.keys(id).sort()).toEqual(Object.keys(en).sort());
   });
 
+  it("no key appears in more than one part of either language", () => {
+    type LanguagePart = Record<string, Record<string, string>>;
+    const partsByLanguage = {
+      en: import.meta.glob<LanguagePart>("./en/*.ts", { eager: true }),
+      id: import.meta.glob<LanguagePart>("./id/*.ts", { eager: true }),
+    };
+
+    for (const [lang, parts] of Object.entries(partsByLanguage)) {
+      const counts = new Map<string, number>();
+      for (const part of Object.values(parts)) {
+        for (const messages of Object.values(part)) {
+          for (const key of Object.keys(messages)) {
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+        }
+      }
+      const duplicates = [...counts].filter(([, count]) => count > 1).map(([key]) => key);
+      expect(duplicates, lang).toEqual([]);
+    }
+  });
+
   it("fills placeholders and picks the singular form", () => {
     expect(t("status.joint", { id: "7", x: 1, y: 2, z: 3 })).toBe("Joint 7  (1, 2, 3)");
     expect(tn("side.nJoints", 1)).toBe("1 joint");

@@ -746,14 +746,13 @@ pub fn run_benchmark(dir: &Path, run: Runner) -> Result<Vec<Check>, String> {
         let path = dir.join(file);
         let refs: ReferenceFile =
             serde_json::from_str(&read(path)?).map_err(|e| format!("{name}/{file}: {e}"))?;
-        let floor = |class: &str| {
-            FLOOR_FRACTION
-                * refs
-                    .values
-                    .iter()
-                    .filter(|v| v.class() == class)
-                    .fold(0.0f64, |m, v| m.max(v.value().abs()))
-        };
+        // The largest |ref| of each quantity type, worked out once (files hold up to some 100,000 values).
+        let mut largest: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
+        for v in &refs.values {
+            let m = largest.entry(v.class()).or_insert(0.0);
+            *m = m.max(v.value().abs());
+        }
+        let floor = |class: &str| FLOOR_FRACTION * largest.get(class).copied().unwrap_or(0.0);
         let mut source = file.trim_end_matches(".json").to_string();
         let mut sized: Vec<&Results> = Vec::new();
         if let Some(c) = &refs.convergence {

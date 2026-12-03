@@ -1,22 +1,25 @@
 // User actions that need the backend (solver, files) or touch several parts of the state.
 
 import { unfoldPane } from "./state/prefs";
+import { applyJointOrientation, moveJointPosition, storeAreaMeshes } from "./commands/objects";
 import { t, type Key } from "./i18n";
+import { editErrorText } from "./i18n/editError";
 import { BackendError, backend, osabName, textFilter, type TextFormat } from "./ipc/backend";
 import { useConvert } from "./state/convert";
 import { checkModel } from "./model/check";
 import { gbTexts, usableGb } from "./model/runChecks";
-import { EXAMPLES, exampleModel } from "./model/examples";
-import { deleteObjects, modelForRun, moveNode, newModel, resultsToDelete, withStories, type NewModelOptions } from "./model/ops";
-import { storeMeshes, userMeshOf } from "./model/storedMesh";
+import { EXAMPLES, exampleModel } from "./examples/examples";
+import { EditError, modelForRun, newModel, resultsToDelete, withStories, type NewModelOptions } from "./model/ops";
+import { userMeshOf } from "./model/storedMesh";
 import type { Id, Model, ResultKind, SolverError, UserMesh, Vec3 } from "./model/types";
 import { caseIndex, resultLabel } from "./scene/buildResultsScene";
 import { hasKind, kindsOfCase } from "./ipc/resultCases";
 import { inView } from "./scene/view";
 import { defaultViewOptions, type ViewOptions } from "./scene/viewOptions";
 import { create } from "zustand";
-import { selectionCount, useStore, type DisplayMode } from "./state/store";
+import { useStore, type DisplayMode } from "./state/store";
 import { busy } from "./state/busy";
+import { judged } from "./model/equilibrium";
 
 /** Mouse position in model coordinates, for the status bar (kept apart to avoid re-rendering the app). */
 /** The cursor's point in the view, whether it snapped, and the joint it snapped to on a deformed shape (its own
@@ -24,6 +27,9 @@ import { busy } from "./state/busy";
 export const useCursor = create<{ p: Vec3 | null; snapped: boolean; joint: Vec3 | null }>(() => ({ p: null, snapped: false, joint: null }));
 
 const get = () => useStore.getState();
+
+const actionErrorText = (e: unknown): string =>
+  e instanceof BackendError ? e.message : e instanceof EditError ? `${e.name}: ${editErrorText(e)}` : String(e);
 
 export async function confirmDiscard(): Promise<boolean> {
   if (!get().dirty) return true;
@@ -50,14 +56,14 @@ export async function openFile(path?: string) {
     if (f.results) get().setResults(f.results);
     get().notify(t(f.results ? "msg.openedWithResults" : "msg.opened", { name: f.name }));
   } catch (e) {
-    get().notify(e instanceof BackendError ? e.message : String(e), "error");
+    get().notify(actionErrorText(e), "error");
   }
 }
 
 /** A converter error as the app says it: a file that is no text model, or the converter's own reason. */
 function convertMessage(e: unknown, key: "err.import" | "err.export"): string {
   if (e instanceof BackendError) return e.report.kind === "not_text_model" ? t("err.importNotText") : t(key, { detail: e.message });
-  return t(key, { detail: String(e) });
+  return t(key, { detail: actionErrorText(e) });
 }
 
 /** File > Import: reads a text model and shows its report; the model opens from there (Open model). */
@@ -202,7 +208,7 @@ export async function saveFile(saveAs = false) {
     get().markSaved(r.name, r.path);
     get().notify(t("msg.saved", { name: r.name }));
   } catch (e) {
-    get().notify(e instanceof BackendError ? e.message : String(e), "error");
+    get().notify(actionErrorText(e), "error");
   }
 }
 
@@ -222,9 +228,9 @@ export async function storeSelectedMeshes() {
       if (um) meshes.set(id, um);
     }
     if (!meshes.size) return get().notify(t("msg.noMeshToStore"), "error");
-    if (get().edit((m) => storeMeshes(m, meshes))) get().notify(t("msg.meshStored", { list: [...meshes.keys()].join(", ") }));
+    if (storeAreaMeshes(meshes)) get().notify(t("msg.meshStored", { list: [...meshes.keys()].join(", ") }));
   } catch (e) {
-    get().notify(e instanceof BackendError ? e.message : String(e), "error");
+    get().notify(actionErrorText(e), "error");
   }
 }
 
@@ -247,7 +253,7 @@ export async function runAnalysis(ignoreWarnings = false, force = false) {
     if (get().model !== s.model) return; // edited while running
     get().setResults(results);
     // Envelopes (max/min) have no equilibrium check.
-    const ok = results.cases.every((c) => !c.equilibrium || (c.equilibrium.relative_error <= 1e-6 && c.equilibrium.residual <= 1e-6));
+    const ok = results.cases.every((c) => !c.equilibrium || judged(c.equilibrium).ok);
     get().setDisplay({ mode: "deformed" });
     get().setLeftTab("results");
     unfoldPane("results");
@@ -262,7 +268,7 @@ export async function runAnalysis(ignoreWarnings = false, force = false) {
       get().notify(t("msg.unstable", { n: unstable.length, list: shown.join(", ") + (unstable.length > 5 ? ", …" : "") }), "error", true);
     } else get().notify(ok ? t("msg.analysisOk") : t("msg.analysisBad"), ok ? "info" : "error");
   } catch (e) {
-    const report: SolverError = e instanceof BackendError ? e.report : { kind: "unknown", message: String(e) };
+    const report: SolverError = e instanceof BackendError ? e.report : { kind: "unknown", message: actionErrorText(e) };
     get().setResults(null);
     if (report.kind === "too_big_for_memory") {
       // The estimate says the analysis will not fit: say so, and let the user run it anyway.
@@ -313,14 +319,8 @@ export async function deleteCaseResults(ids: Id[]) {
     await backend.deleteResults(indices, modal);
     get().dropResults(indices, modal);
   } catch (e) {
-    get().notify(e instanceof BackendError ? e.message : String(e), "error");
+    get().notify(actionErrorText(e), "error");
   }
-}
-
-export function deleteSelection() {
-  const { selection, edit } = get();
-  if (!selectionCount(selection)) return;
-  edit((m) => deleteObjects(m, selection.nodes, selection.frames, selection.links, selection.areas), false);
 }
 
 export function selectAllInView() {
@@ -341,18 +341,18 @@ export function selectAllInView() {
 
 /** Moves a joint, then lets the solver re-apply the end order to its members. */
 export async function moveJoint(id: Id, p: Vec3) {
-  let moved: Model | null = null;
-  const ok = get().edit((m) => (moved = moveNode(m, id, p)));
-  if (!ok || !moved) return;
+  const moved = moveJointPosition(id, p);
+  if (!moved) return;
   try {
     const o = await backend.orient(moved);
+    if (get().model !== moved) return;
     // Links follow the end order too (silently: they carry no loads or angle).
     const linksTurned =
-      JSON.stringify(o.model.links) !== JSON.stringify((moved as Model).links) ||
-      JSON.stringify(o.model.areas) !== JSON.stringify((moved as Model).areas);
-    if (o.reversed.length || linksTurned) useStore.setState({ model: o.model });
+      JSON.stringify(o.model.links) !== JSON.stringify(moved.links) ||
+      JSON.stringify(o.model.areas) !== JSON.stringify(moved.areas);
+    if (o.reversed.length || linksTurned) applyJointOrientation(o.model);
     if (o.reversed.length) get().notify(t("msg.reversed", { ids: o.reversed.join(", ") }));
   } catch (e) {
-    get().notify(e instanceof BackendError ? e.message : String(e), "error");
+    get().notify(actionErrorText(e), "error");
   }
 }

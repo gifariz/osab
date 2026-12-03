@@ -4,6 +4,7 @@
 // (gui/src/model/outputStations.test.ts).
 
 import { describe, expect, it } from "vitest";
+import { savedFile } from "./test/savedFile";
 
 import { replicateObjects, type ObjectSet } from "./edit";
 import { divideFrames } from "./frameEdit";
@@ -41,7 +42,7 @@ describe("a file written before load patterns", () => {
       ["NL", [{ pattern: "NL", scale: 1 }], { tolerance: 1e-6, max_iterations: 2 }],
     ]);
     // Saved and opened again (now with patterns): the same.
-    expect(normalizeModel(JSON.parse(JSON.stringify(m)))).toEqual(m);
+    expect(normalizeModel(savedFile(m))).toEqual(m);
   });
 });
 
@@ -61,7 +62,7 @@ const sel = (o: Partial<ObjectSet>): ObjectSet => ({ nodes: [], frames: [], link
 
 describe("a frame piece's frame object", () => {
   it("is kept on open and save, by Divide and Merge; Merge joins only pieces of the same object; Replicate's copies get none", () => {
-    const m = normalizeModel(JSON.parse(JSON.stringify(pieces())));
+    const m = normalizeModel(savedFile(pieces()));
     expect(m.frames.map((f) => f.object)).toEqual(["B1", "B1"]);
     const d = divideFrames(m, ["M1"], { kind: "count", n: 2 });
     expect(d.model.frames.filter((f) => d.ids.includes(f.id)).map((f) => f.object)).toEqual(["B1", "B1"]);

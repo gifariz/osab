@@ -1,11 +1,11 @@
 [workspace]
-members = ["solver", "mesh", "convert", "cli", "web", "gui/src-tauri"]
+members = ["solver", "mesh", "design", "engine", "convert", "cli", "web", "gui/src-tauri"]
 # The desktop app needs extra system libraries on Linux; plain `cargo test` covers the other crates.
-default-members = ["solver", "mesh", "convert", "cli", "web"]
+default-members = ["solver", "mesh", "design", "engine", "convert", "cli", "web"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -17,10 +17,16 @@ thiserror = "2"
 [profile.release]
 lto = true
 
-# The solver and the mesh step optimised in debug builds too: the benchmarks by convergence solve floors of
+# The analysis crates optimised in debug builds too: the benchmarks by convergence solve floors of
 # a few thousand elements (cargo test, osab bench), which take minutes unoptimised.
 [profile.dev.package.osab-solver]
 opt-level = 3
 
 [profile.dev.package.osab-mesh]
+opt-level = 3
+
+[profile.dev.package.osab-design]
+opt-level = 3
+
+[profile.dev.package.osab-engine]
 opt-level = 3

@@ -6,7 +6,7 @@ import { t, tn } from "../../i18n";
 import { assignLoadSet, deleteLoadSet, upsertLoadSet } from "../../model/loadSets";
 import type { ShellLoadSet } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";
 

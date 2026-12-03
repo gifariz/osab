@@ -1,7 +1,7 @@
 // Quick checks before running the analysis. Errors stop the run; warnings can be ignored; notes only
 // inform (shown in Check Model, they do not hold up a run). The area checks follow the mesh step's rules.
 
-import { t } from "../i18n";
+import { message, type Text } from "./messages";
 import { areaAxes, shapeProblem } from "./area";
 import { dist, localAxes, pos } from "./geometry";
 import { SAME_POINT, bodyRestraintConflict, oneElement, unmeshedArea } from "./ops";
@@ -15,7 +15,7 @@ const jointsById = (m: Model) => new Map(m.nodes.map((n) => [n.id, n]));
 
 export interface Issue {
   level: "error" | "warning" | "note";
-  message: string;
+  message: Text;
   nodes?: Id[];
   frames?: Id[];
   areas?: Id[];
@@ -24,23 +24,23 @@ export interface Issue {
 export function checkModel(m: Model): Issue[] {
   const issues: Issue[] = [];
   // Joints on springs alone (with masses or loads) are a structure too.
-  if (m.frames.length === 0 && m.links.length === 0 && m.areas.length === 0 && m.springs.length === 0) issues.push({ level: "error", message: t("chk.noMembers") });
+  if (m.frames.length === 0 && m.links.length === 0 && m.areas.length === 0 && m.springs.length === 0) issues.push({ level: "error", message: message("chk.noMembers") });
   if (m.supports.length === 0 && m.springs.length === 0) {
-    issues.push({ level: "error", message: t("chk.noSupports") });
+    issues.push({ level: "error", message: message("chk.noSupports") });
   }
   const conflict = bodyRestraintConflict(m);
   if (conflict) {
     issues.push({
       level: "error",
-      message: t("chk.bodyConflict", { a: conflict[0], b: conflict[1] }),
+      message: message("chk.bodyConflict", { a: conflict[0], b: conflict[1] }),
       nodes: conflict,
     });
   }
   // A model with only a modal case is fine.
-  if (m.load_cases.length === 0 && !m.modal) issues.push({ level: "error", message: t("chk.noCases") });
+  if (m.load_cases.length === 0 && !m.modal) issues.push({ level: "error", message: message("chk.noCases") });
   // A case that applies no pattern has no loads (a pattern still empty, like Live in a new model, is fine).
   for (const c of m.load_cases) {
-    if (!c.loads.some((l) => l.scale !== 0)) issues.push({ level: "warning", message: t("chk.emptyCase", { id: c.id }) });
+    if (!c.loads.some((l) => l.scale !== 0)) issues.push({ level: "warning", message: message("chk.emptyCase", { id: c.id }) });
   }
 
   const joints = jointsById(m);
@@ -62,12 +62,12 @@ export function checkModel(m: Model): Issue[] {
   };
   const free = m.nodes.filter((n) => !used.has(n.id) && !(loaded.has(n.id) && onElements(n.id))).map((n) => n.id);
   if (free.length) {
-    issues.push({ level: "warning", message: t("chk.freeJoints", { list: list(free) }), nodes: free });
+    issues.push({ level: "warning", message: message("chk.freeJoints", { list: list(free) }), nodes: free });
   }
 
   const dupes = samePointPairs(m.nodes).flatMap(([i, j]) => [m.nodes[i].id, m.nodes[j].id]);
   if (dupes.length) {
-    issues.push({ level: "warning", message: t("chk.samePoint", { list: list(dupes) }), nodes: dupes });
+    issues.push({ level: "warning", message: message("chk.samePoint", { list: list(dupes) }), nodes: dupes });
   }
 
   issues.push(...areaIssues(m, tol, joints));
@@ -114,11 +114,11 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
     // Floors and walls may be warped; openings and null areas must be flat.
     const problem = shapeProblem(p, !single, !a.opening && !!a.section);
     if (problem) {
-      issues.push({ level: "error", message: t("chk.areaShape", { id: a.id, problem }), areas: [a.id], nodes: a.nodes });
+      issues.push({ level: "error", message: message("chk.areaShape", { id: a.id, problem }), areas: [a.id], nodes: a.nodes });
       continue;
     }
     const stale = storedMeshProblem(m, a, tol);
-    if (stale) issues.push({ level: "error", message: t("chk.storedMesh", { id: a.id, problem: stale }), areas: [a.id] });
+    if (stale) issues.push({ level: "error", message: message("chk.storedMesh", { id: a.id, problem: stale }), areas: [a.id] });
   }
 
   // Openings.
@@ -133,12 +133,12 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
     const stored = hosts.every((h) => areas.get(h)?.user_mesh);
     const unmeshed = stored ? [] : hosts.filter((h) => { const a = areas.get(h); return !!a && unmeshedArea(m, a); });
     if (!hosts.length) loose.push(o.id);
-    else if (unmeshed.length) issues.push({ level: "error", message: t("chk.openingUnmeshed", { id: o.id, list: list(unmeshed) }), areas: [o.id, ...unmeshed] });
+    else if (unmeshed.length) issues.push({ level: "error", message: message("chk.openingUnmeshed", { id: o.id, list: list(unmeshed) }), areas: [o.id, ...unmeshed] });
   }
-  if (loose.length) issues.push({ level: "warning", message: t("chk.openingsLoose", { list: list(loose) }), areas: loose });
+  if (loose.length) issues.push({ level: "warning", message: message("chk.openingsLoose", { list: list(loose) }), areas: loose });
   const openingSet = new Set(openings.map((a) => a.id));
   const loadedOpenings = [...new Set(m.load_patterns.flatMap((c) => c.area_loads.filter((l) => openingSet.has(l.area)).map((l) => l.area)))];
-  if (loadedOpenings.length) issues.push({ level: "error", message: t("chk.openingLoads", { list: list(loadedOpenings) }), areas: loadedOpenings });
+  if (loadedOpenings.length) issues.push({ level: "error", message: message("chk.openingLoads", { list: list(loadedOpenings) }), areas: loadedOpenings });
 
   // Overlaps are normal (one area gets elements where they overlap; two unmeshed areas both in full). An unmeshed
   // area overlapping a meshed one is analysed in full there together with it: a warning, as the run gives.
@@ -149,15 +149,15 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
   for (const o of overlaps(m, tol)) {
     if (isUnmeshed(o.a) && isUnmeshed(o.b)) continue;
     const unmeshed = [o.a, o.b].find(isUnmeshed);
-    if (unmeshed) issues.push({ level: "warning", message: t("chk.overlapUnmeshed", { id: unmeshed, other: unmeshed === o.a ? o.b : o.a }), areas: [o.a, o.b] });
+    if (unmeshed) issues.push({ level: "warning", message: message("chk.overlapUnmeshed", { id: unmeshed, other: unmeshed === o.a ? o.b : o.a }), areas: [o.a, o.b] });
   }
   // Property type against orientation: allowed (it changes no result) but usually a slip.
   const types = objectTypes(m).areas;
   const secType = new Map(m.area_sections.map((s) => [s.id, s.property_type ?? "slab"]));
   const wallOnFloor = m.areas.filter((a) => types.get(a.id) === "floor" && secType.get(a.section) === "wall").map((a) => a.id);
   const slabOnWall = m.areas.filter((a) => types.get(a.id) === "wall" && secType.get(a.section) !== "wall" && secType.has(a.section)).map((a) => a.id);
-  if (wallOnFloor.length) issues.push({ level: "note", message: t("chk.wallSectionOnFloor", { list: list(wallOnFloor) }), areas: wallOnFloor });
-  if (slabOnWall.length) issues.push({ level: "note", message: t("chk.slabSectionOnWall", { list: list(slabOnWall) }), areas: slabOnWall });
+  if (wallOnFloor.length) issues.push({ level: "note", message: message("chk.wallSectionOnFloor", { list: list(wallOnFloor) }), areas: wallOnFloor });
+  if (slabOnWall.length) issues.push({ level: "note", message: message("chk.slabSectionOnWall", { list: list(slabOnWall) }), areas: slabOnWall });
   return issues;
 }
 
@@ -177,12 +177,12 @@ const PLANES = {
 function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNode>): Issue[] {
   const p = PLANES[dim];
   const issues: Issue[] = [];
-  const fix = t("chk.planeFix");
+  const fix = message("chk.planeFix");
   const v0 = m.nodes[0] ? pos(m.nodes[0])[p.coord] : 0;
   const anywhere = dim === "gravity";
   const off = anywhere ? [] : m.nodes.filter((n) => Math.abs(pos(n)[p.coord] - v0) > SAME_POINT).map((n) => n.id);
   if (off.length) {
-    issues.push({ level: "error", message: t(p.off, { y: v0, z: v0, list: list(off), fix }), nodes: off });
+    issues.push({ level: "error", message: message(p.off, { y: v0, z: v0, list: list(off), fix }), nodes: off });
   }
   // Areas must lie in the plane (local 3 along its normal).
   const areas = new Map(m.areas.map((a) => [a.id, a]));
@@ -199,7 +199,7 @@ function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNo
   });
   if (tilted.length) {
     const ids = tilted.map((a) => a.id);
-    issues.push({ level: "error", message: t(p.areas, { list: list(ids) }) + " " + fix, areas: ids });
+    issues.push({ level: "error", message: { parts: [message(p.areas, { list: list(ids) }), fix], separator: " " }, areas: ids });
   }
   // A load direction as a global vector (local directions by the member's or area's axes).
   const vec = (dir: string, axes: [Vec3, Vec3, Vec3]): Vec3 =>
@@ -224,13 +224,13 @@ function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNo
   }
   if (loadNodes.length || loadElems.length || loadAreas.length) {
     const parts = [
-      loadNodes.length ? t("chk.planeLoadsJoints", { list: list(loadNodes) }) : "",
-      loadElems.length ? t("chk.planeLoadsMembers", { list: list(loadElems) }) : "",
-      loadAreas.length ? t("chk.planeLoadsAreas", { list: list(loadAreas) }) : "",
+      loadNodes.length ? message("chk.planeLoadsJoints", { list: list(loadNodes) }) : "",
+      loadElems.length ? message("chk.planeLoadsMembers", { list: list(loadElems) }) : "",
+      loadAreas.length ? message("chk.planeLoadsAreas", { list: list(loadAreas) }) : "",
     ].filter(Boolean);
     issues.push({
       level: "error",
-      message: t(p.loads, { parts: parts.join(t("chk.and")), fix }),
+      message: message(p.loads, { parts: { parts, separator: message("chk.and") }, fix }),
       nodes: loadNodes,
       frames: loadElems,
       areas: loadAreas,
@@ -241,5 +241,5 @@ function planeIssues(m: Model, dim: keyof typeof PLANES, joints: Map<Id, ModelNo
 
 const list = (ids: Id[]) => {
   const u = [...new Set(ids)];
-  return u.length > 8 ? t("chk.more", { list: u.slice(0, 8).join(", "), n: u.length - 8 }) : u.join(", ");
+  return u.length > 8 ? message("chk.more", { list: u.slice(0, 8).join(", "), n: u.length - 8 }) : u.join(", ");
 };

@@ -2,9 +2,8 @@
 
 import { planLevels } from "../model/grid";
 import { usePrefs } from "../state/prefs";
-import { deleteSelection, importFile, openFile, runAnalysis, saveFile, selectAllInView, storeSelectedMeshes } from "../actions";
-import { mergeFrames } from "../model/frameMerge";
-import { removeStoredMeshes } from "../model/storedMesh";
+import { importFile, openFile, runAnalysis, saveFile, selectAllInView, storeSelectedMeshes } from "../actions";
+import { deleteSelection, mergeSelectedFrames, removeSelectedStoredMeshes } from "../commands/objects";
 import { backend } from "../ipc/backend";
 import { t, type Key } from "../i18n";
 import { gridOf } from "../model/ops";
@@ -47,22 +46,6 @@ function defaultView() {
   const o = setAll(setAll(opts(), "labels", false), "localAxes", false);
   s().setDisplay({ mode: "model", loadsPattern: null, options: { ...o, extrudeFrames: false, extrudeAreas: false, mesh: false } });
   s().setMemberPanel(null);
-}
-
-/**
- * Edit > Merge Frames: silent (no window, no message); the frames it makes and the selected frames left as they
- * were are selected.
- */
-function mergeSelectedFrames() {
-  let ids: string[] = [];
-  let merged = 0;
-  s().edit((m) => {
-    const r = mergeFrames(m, s().selection.frames);
-    ids = r.ids;
-    merged = r.merged;
-    return r.model;
-  });
-  if (merged) s().select(ids.map((id) => ({ kind: "frame" as const, id })), "replace");
 }
 
 /** The elevation direction shown last (the toolbar's elevation button opens it again). */
@@ -129,7 +112,7 @@ export const commands = {
   mergeFloorAreas: { run: dialog("mergeFloorAreas"), enabled: () => s().selection.areas.length > 1 },
   storeMesh: { run: () => void storeSelectedMeshes(), enabled: hasAreas },
   removeStoredMesh: {
-    run: () => s().edit((m) => removeStoredMeshes(m, s().selection.areas)),
+    run: removeSelectedStoredMeshes,
     enabled: () => s().selection.areas.some((id) => s().model.areas.find((a) => a.id === id)?.user_mesh),
   },
   editGrid: { run: dialog("grid") },

@@ -5,17 +5,17 @@
 
 import { fileUnits } from "../model/fileUnits";
 import { t } from "../i18n";
+import { errorText } from "../i18n/editError";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 
 import { normalizeModel } from "../model/ops";
-import type { CaseResult, Material, MeshInfo, Model, ModeShape, ResultKind, Results, SolverError, SpectrumFunction } from "../model/types";
+import type { CaseResult, Material, MeshInfo, Model, ModeShape, ResultKind, Results, SolverError, SpectrumFunction, StiffZone } from "../model/types";
 import type { ShapeSpec } from "../model/sectionShapes";
 import { BrowserSolver } from "./browserSolver";
 import { decodeKind, decodeShape, fromSummary, type ResultsSummary } from "./resultCases";
 import type { SolverCommand } from "./wasm";
-import type { StiffZone } from "../scene/buildModelScene";
 
 /**
  * The browser's size limit: analysis joints (object joints + mesh joints) per run; about 12 s for a meshed
@@ -35,7 +35,6 @@ export interface Oriented {
   reversed: string[];
 }
 
-/** The analysis mesh only (View > Show Analysis Mesh before a run), with the mesh step's notes. */
 /** The memory an analysis needs before the run, in GB (`free` unknown in a browser). */
 export interface MemoryEstimate {
   equations: number;
@@ -47,6 +46,7 @@ export interface MemoryEstimate {
   note?: string;
 }
 
+/** The analysis mesh only (View > Show Analysis Mesh before a run), with the mesh step's notes. */
 export interface MeshView {
   notes: string[];
   mesh: MeshInfo;
@@ -189,7 +189,7 @@ export class BackendError extends Error {
 const toError = (e: unknown): BackendError => {
   if (e instanceof BackendError) return e;
   if (e && typeof e === "object" && "message" in e && "kind" in e) return new BackendError(e as SolverError);
-  if (e instanceof Error) return new BackendError({ kind: "unknown", message: e.message });
+  if (e instanceof Error) return new BackendError({ kind: "unknown", message: errorText(e) });
   return new BackendError({ kind: "unknown", message: String(e) });
 };
 
@@ -520,7 +520,7 @@ class BrowserBackend implements Backend {
         try {
           resolve({ path: null, name: file.name, model: normalizeModel(JSON.parse(await file.text())) });
         } catch (e) {
-          reject(new BackendError({ kind: "json", message: t("msg.cannotRead", { name: file.name, error: e instanceof Error ? e.message : String(e) }) }));
+          reject(new BackendError({ kind: "json", message: t("msg.cannotRead", { name: file.name, error: errorText(e) }) }));
         }
       };
       input.click();

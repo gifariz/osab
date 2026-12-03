@@ -2,6 +2,7 @@
 // Check Model shows a model the solver refuses as an error (no run offered); the memory question's figures agree with
 // what the solver compares (walk-through items 2 and 4, 2026-11-29).
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { messageText } from "./i18n";
 
 const analyze = vi.fn();
 const confirm = vi.fn();
@@ -13,7 +14,7 @@ vi.mock("./ipc/backend", async (importOriginal) => {
 const { runAnalysis } = await import("./actions");
 const { BackendError } = await import("./ipc/backend");
 const { useStore } = await import("./state/store");
-const { exampleModel, EXAMPLES } = await import("./model/examples");
+const { exampleModel, EXAMPLES } = await import("./examples/examples");
 const { gbTexts, refusedIssue, usableGb } = await import("./model/runChecks");
 
 describe("a refused run", () => {
@@ -64,7 +65,8 @@ describe("the run's checks", () => {
   });
 
   it("an estimate the solver refuses is an error in Check Model; other failures are not", () => {
-    expect(refusedIssue({ kind: "invalid", message: "invalid model: x" })).toEqual({ level: "error", message: "The analysis refuses this model: invalid model: x" });
+    const issue = refusedIssue({ kind: "invalid", message: "invalid model: x" })!;
+    expect({ ...issue, message: messageText(issue.message) }).toEqual({ level: "error", message: "The analysis refuses this model: invalid model: x" });
     expect(refusedIssue({ kind: "json", message: "bad json" })?.level).toBe("error");
     expect(refusedIssue({ kind: "io", message: "disk" })).toBeNull();
   });

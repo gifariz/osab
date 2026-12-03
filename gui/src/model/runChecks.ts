@@ -2,13 +2,13 @@
 // as an error and offers no run), and the memory figures of the "not enough memory" question in words that agree
 // with what the solver compares.
 
-import { t } from "../i18n";
+import { message } from "./messages";
 import type { Issue } from "./check";
 import type { SolverError } from "./types";
 
 /**
  * What a run may use of the free memory (GB, 1024³ bytes): all but a tenth of it, and at least 1 GB left for the
- * rest of the computer (`usable` in solver/src/memory.rs). The run fits when its need is at most this.
+ * rest of the computer (`usable` in solver/src/numerics/resources.rs). The run fits when its need is at most this.
  */
 export function usableGb(free: number): number {
   return Math.max(0, free - Math.max(free / 10, 1));
@@ -28,5 +28,5 @@ const REFUSED = new Set(["invalid", "json"]);
  * unreadable model: a run would stop with the same message), else null (the memory line says it was not worked out).
  */
 export function refusedIssue(e: Pick<SolverError, "kind" | "message">): Issue | null {
-  return REFUSED.has(e.kind) ? { level: "error", message: t("md2.refused", { why: e.message }) } : null;
+  return REFUSED.has(e.kind) ? { level: "error", message: message("md2.refused", { why: e.message }) } : null;
 }

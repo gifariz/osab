@@ -2,7 +2,6 @@
 // Springs): named properties of stiffness per unit length or area, assigned to frames and areas. The
 // solver lumps them at each analysis element's joints (docs/phases/LINE_AREA_SPRINGS_PLAN.md).
 
-import { t } from "../i18n";
 import { EditError, checkNewId } from "./ops";
 import type { AreaSpringProp, Id, LineSpringProp, Model } from "./types";
 
@@ -39,7 +38,7 @@ export function upsertSpringProp<K extends SpringKind>(m: Model, kind: K, oldId:
   const clean: Record<string, unknown> = { id };
   for (const k of SPRING_KEYS[kind]) {
     const v = (prop as unknown as Record<string, number | undefined>)[k] ?? 0;
-    if (!(Number.isFinite(v) && v >= 0)) throw new EditError(t("spr.errValues"));
+    if (!(Number.isFinite(v) && v >= 0)) throw new EditError("spr.errValues");
     if (v > 0) clean[k] = v;
   }
   const model = clone(m);
@@ -73,7 +72,7 @@ export function deleteSpringProp(m: Model, kind: SpringKind, id: Id): Model {
 
 /** Assign > Frame > Line Springs: the property on these frames (null: none). Null frames get none. */
 export function assignLineSpring(m: Model, frames: Id[], id: Id | null): Model {
-  if (id && !(m.line_spring_props ?? []).some((p) => p.id === id)) throw new EditError(t("spr.errUnknown", { id }));
+  if (id && !(m.line_spring_props ?? []).some((p) => p.id === id)) throw new EditError("spr.errUnknown", { id });
   const set = new Set(frames);
   const model = clone(m);
   for (const f of model.frames) {
@@ -86,7 +85,7 @@ export function assignLineSpring(m: Model, frames: Id[], id: Id | null): Model {
 
 /** Assign > Shell > Area Springs: the property on these areas (null: none). Openings get none. */
 export function assignAreaSpring(m: Model, areas: Id[], id: Id | null): Model {
-  if (id && !(m.area_spring_props ?? []).some((p) => p.id === id)) throw new EditError(t("spr.errUnknown", { id }));
+  if (id && !(m.area_spring_props ?? []).some((p) => p.id === id)) throw new EditError("spr.errUnknown", { id });
   const set = new Set(areas);
   const model = clone(m);
   for (const a of model.areas) {

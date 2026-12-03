@@ -6,11 +6,11 @@ import { useState } from "react";
 import { t, type Key } from "../../i18n";
 import { copyDefinition, deleteLoadCase, deleteLoadPattern, setLoadCase, setWindLoads, upsertLoadPattern, withStories, type WindSettings } from "../../model/ops";
 import { CRACKED_DEFAULTS, PATTERN_TYPES, type LoadCase, type LoadPattern, type PatternType, type WindLoad } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore, type LoadTypes } from "../../state/store";
 
 const LOAD_TYPES: LoadTypes[] = ["all", "point", "frame", "area"];
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";

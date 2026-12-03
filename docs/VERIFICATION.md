@@ -1,11 +1,11 @@
 # Verification
 
-OSAB is checked on 79 benchmark models (`tests/benchmarks/`) against:
+OSAB is checked on 80 benchmark models (`tests/benchmarks/`) against:
 
 - **Hand calculations** and closed-form results (textbooks, statics, patch tests);
 - **OpenSees**, an open-source finite element program, run as a black box.
 
-`osab bench` compares every stored value: 12,299 hand and 26,162 OpenSees values. A value
+`osab bench` compares every stored value: 12,305 hand and 26,162 OpenSees values. A value
 passes when it is within 0.1 % of the reference, plus a small absolute floor for values near zero. Most
 agree far closer than that, often to round-off. Every model is also checked against a commercial building
 analysis program; those results are not published.
@@ -97,7 +97,8 @@ extrapolated from a mesh-convergence study.
 | B77 | Links fixed in some directions only (expansion joints): 13 pairs of L-shaped cantilevers joined by one link each (U2 only, with dj2, long, U1, U3, U2 and U3, R1, R3, skew with turned axes, vertical, all six, drawn against the end order), unit loads at both ends; a fixed direction's force is reported (the hand values' forces of the compatibility solve; the commercial program reports none, so its file leaves them out) | 7,488 | - |
 | B78 | Nonprismatic frame sections: tapered cantilevers (cubic 2 : 1 and 5 : 1, parabolic), a jump with an absolute and a variable length, variable lengths 1 : 2, end offsets, end-section modifiers, a haunched fixed beam; tip forces and moments in every direction, uniform, point and self-weight loads; the modal case (half of each frame's mass at its tip) | 675 | - |
 | B79 | Orthotropic materials (e1 / e2 = 4, g12 neither isotropic value): a cantilever (e1, g12); Membrane and Shell-Thin patches with their material axes at 0, 30, 45 and 90 degrees under uniform in-plane forces, shear and moments (one element reproduces the constant state exactly), two with modifiers; Shell-Thick strips at 0, 30, 90 degrees (g13, g23), one with v13 and v23 modifiers; the drilling stiffness at 0 and 45 degrees; a wall joined by a beam at 0 and 90 degrees (the frame-to-wall spring) | 912 | - |
-| | **Total** | **12,299** | **26,162** |
+| B80 | Twisting tower on a podium (the web demo's example): 15 stories and a machine room, an oval tower turning 4 degrees a story on sloped round columns round a walled core with doors, a podium with raked columns and an atrium; stored floor meshes, rigid diaphragm, ASCE 7-16 seismic and wind, modal and spectrum cases, combinations, piers and spandrels (the reference run on a twin with one area per element and OSAB's section numbers) | 6 | - |
+| | **Total** | **12,305** | **26,162** |
 
 Each benchmark folder has a README with the model, the load cases and how its references were made.
 

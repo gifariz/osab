@@ -1,7 +1,6 @@
 // Shell load sets: named lists of downward pressures by load pattern (Define > Shell Load Sets); areas name one
 // (Assign > Shell Load Set) and get its pressures in those patterns (the solver adds them as area loads, -Z).
 
-import { t } from "../i18n";
 import { EditError, checkNewId } from "./ops";
 import type { Id, Model, ShellLoadSet } from "./types";
 
@@ -13,9 +12,9 @@ export function upsertLoadSet(m: Model, oldId: Id | null, set: ShellLoadSet): Mo
   checkNewId((m.shell_load_sets ?? []).map((s) => s.id), oldId, id, "loadSet");
   const seen = new Set<Id>();
   for (const l of set.loads) {
-    if (!m.load_patterns.some((p) => p.id === l.pattern)) throw new EditError(t("err.unknownPattern", { id: l.pattern }));
-    if (!Number.isFinite(l.q)) throw new EditError(t("err.loadSetValue"));
-    if (seen.has(l.pattern)) throw new EditError(t("err.loadSetTwice", { id: l.pattern }));
+    if (!m.load_patterns.some((p) => p.id === l.pattern)) throw new EditError("err.unknownPattern", { id: l.pattern });
+    if (!Number.isFinite(l.q)) throw new EditError("err.loadSetValue");
+    if (seen.has(l.pattern)) throw new EditError("err.loadSetTwice", { id: l.pattern });
     seen.add(l.pattern);
   }
   const model = clone(m);
@@ -32,7 +31,7 @@ export function upsertLoadSet(m: Model, oldId: Id | null, set: ShellLoadSet): Mo
 /** Deletes a load set (refused while areas use it). */
 export function deleteLoadSet(m: Model, id: Id): Model {
   const users = m.areas.filter((a) => a.load_set === id).map((a) => a.id);
-  if (users.length) throw new EditError(t("err.loadSetInUse", { id, n: users.length }));
+  if (users.length) throw new EditError("err.loadSetInUse", { id, n: users.length });
   const model = clone(m);
   model.shell_load_sets = (model.shell_load_sets ?? []).filter((s) => s.id !== id);
   if (!model.shell_load_sets.length) delete model.shell_load_sets;
@@ -41,7 +40,7 @@ export function deleteLoadSet(m: Model, id: Id): Model {
 
 /** Gives the areas a load set (null: none); openings get none. */
 export function assignLoadSet(m: Model, areas: Id[], id: Id | null): Model {
-  if (id !== null && !(m.shell_load_sets ?? []).some((s) => s.id === id)) throw new EditError(t("err.unknownLoadSet", { id }));
+  if (id !== null && !(m.shell_load_sets ?? []).some((s) => s.id === id)) throw new EditError("err.unknownLoadSet", { id });
   const set = new Set(areas);
   const model = clone(m);
   for (const a of model.areas) {

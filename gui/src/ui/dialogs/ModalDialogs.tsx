@@ -6,9 +6,9 @@ import { useState } from "react";
 import { t, tn } from "../../i18n";
 import { EditError, massesOf, setJointMasses, setMassSource, setPDelta, type LoadMode } from "../../model/ops";
 import { RITZ_ACCELS, type MassSource, type ModalCase, type PDelta, type RitzStart } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { ModeRadio } from "./AssignDialogs";
@@ -108,7 +108,7 @@ export function MassSourceDialog() {
     const done = useStore.getState().edit((m) => {
       const list = loads.map((l) => {
         const s = parseNumber(l.scale);
-        if (s === null) throw new EditError(t("err.massScale"));
+        if (s === null) throw new EditError("err.massScale");
         return { pattern: l.pattern, scale: s };
       });
       const n = parseNumber(modes);
@@ -234,7 +234,7 @@ export function PDeltaDialog() {
         method === "loads"
           ? loads.map((l) => {
               const s = parseNumber(l.scale);
-              if (s === null) throw new EditError(t("err.pDeltaScale"));
+              if (s === null) throw new EditError("err.pDeltaScale");
               return { pattern: l.pattern, scale: s };
             })
           : [];

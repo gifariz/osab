@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 
 import { useCursor } from "../actions";
+import { setUnitSystem } from "../commands/settings";
 import { isDemo } from "../demo";
 import { t, tn, type Key } from "../i18n";
 import { backend } from "../ipc/backend";
 import { objectTypes, typeName } from "../model/objectTypes";
 import { linkLength, memberLength, nodeById } from "../model/ops";
 import { shellThickness, shellValue } from "../scene/areas";
-import { shellQuantity, useUnits } from "../units/format";
+import { shellQuantity } from "../units/format";
+import { useUnits } from "../units/useUnits";
 import { frameQuantity } from "../units/display";
 import type { Quantity } from "../units/units";
 import { busyKey, useBusy } from "../state/busy";
@@ -180,7 +182,7 @@ export function StatusBar() {
         aria-label={t("units.label")}
         title={t("units.title", { system: U.system })}
         value={U.system}
-        onChange={(e) => useStore.getState().setUnitSystem(e.target.value as UnitSystem)}
+        onChange={(e) => setUnitSystem(e.target.value as UnitSystem)}
       >
         {UNIT_SYSTEMS.map((s) => (
           <option key={s} value={s} title={t(`units.${s}` as Key)}>

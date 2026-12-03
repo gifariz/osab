@@ -2,7 +2,7 @@
 //! one story or two chosen. Each chosen story's floors and beams, with the columns and walls directly below and
 //! above it, their far ends fixed; the rest not written and counted. Walls are chosen by their slope.
 
-use osab_convert::{export, import, safe, ExportOptions, Format, ImportOptions};
+use osab_convert::{export, import, safe, ExportError, ExportOptions, Format, ImportOptions};
 use osab_solver::model::AreaPropertyType;
 use osab_solver::Model;
 use serde_json::{json, Value};
@@ -169,9 +169,39 @@ fn two_stories_in_one_file() {
 }
 
 #[test]
-fn a_story_the_model_does_not_have() {
+fn only_safe_export_validates_the_chosen_stories() {
     let m = building("WALL");
-    assert!(export(&m, Format::Safe, &opts(&["S9"])).is_err());
+    let options = opts(&["S2", "S9"]);
+    assert!(matches!(
+        export(&m, Format::Safe, &options),
+        Err(ExportError::Story(id)) if id == "S9"
+    ));
+
+    let e = export(&m, Format::Etabs, &options).unwrap();
+    let back = import(&e.text, &ImportOptions::default()).unwrap().model;
+    assert_eq!(
+        ids(&back.stories, |s| s.id.0.clone()),
+        ["Base", "S1", "S2", "S3"]
+    );
+    assert_eq!(back.frames.len(), m.frames.len());
+    assert_eq!(back.areas.len(), m.areas.len());
+}
+
+#[test]
+fn etabs_export_reports_ignored_story_selection() {
+    let m = building("WALL");
+    let all = export(&m, Format::Etabs, &ExportOptions::default()).unwrap();
+    let selected = export(&m, Format::Etabs, &opts(&["S1", "S2"])).unwrap();
+    assert_eq!(selected.text, all.text);
+
+    let note = "Note: ETABS text export ignores story selection and writes all stories.";
+    let report = selected.report.text();
+    assert_eq!(
+        report.lines().filter(|line| *line == note).count(),
+        1,
+        "{report}"
+    );
+    assert!(!all.report.text().contains(note));
 }
 
 #[test]

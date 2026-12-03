@@ -1,0 +1,16 @@
+[package]
+name = "osab-engine"
+description = "OSAB run orchestration, object results, JSON commands and results folders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osab-solver = { path = "../solver" }
+osab-mesh = { path = "../mesh" }
+osab-design = { path = "../design" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2 = "1"

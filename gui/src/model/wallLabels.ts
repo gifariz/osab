@@ -3,7 +3,6 @@
 // at a story, a spandrel of the vertical walls and horizontal frames with one spandrel label, and reports
 // their forces (docs/phases/PIER_SPANDREL_PLAN.md); other objects keep the label but it does not count.
 
-import { t } from "../i18n";
 import { EditError, checkNewId } from "./ops";
 import type { Id, Model, PierLabel, SpandrelLabel } from "./types";
 
@@ -63,7 +62,7 @@ export function deleteWallLabel(m: Model, kind: WallKind, id: Id): Model {
 
 /** Gives frames and areas a label, or takes their label away (`id` null). Openings take none. */
 export function assignWallLabel(m: Model, kind: WallKind, id: Id | null, objects: { frames?: Id[]; areas?: Id[] }): Model {
-  if (id !== null && !labelsOf(m, kind).some((x) => x.id === id)) throw new EditError(t("err.unknownLabel", { id }));
+  if (id !== null && !labelsOf(m, kind).some((x) => x.id === id)) throw new EditError("err.unknownLabel", { id });
   const model = structuredClone(m);
   const frames = new Set(objects.frames ?? []);
   const areas = new Set(objects.areas ?? []);

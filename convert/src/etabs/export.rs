@@ -21,9 +21,6 @@ mod writes;
 use osab_solver::{Id, Model};
 
 pub use prepare::prepared;
-pub(crate) use prepare::{
-    cases_into_patterns, keep_fields, reason, self_weight_as_modifiers, springs,
-};
 
 use super::labels::{self, Labels};
 use crate::report::Report;
@@ -141,6 +138,9 @@ pub fn export(model: &Model, opts: &ExportOptions) -> (String, Report) {
     report.source.program = "ETABS".into();
     report.source.version = VERSION.into();
     report.source.encoding = "UTF-8".into();
+    if !opts.stories.is_empty() {
+        report.note("ETABS text export ignores story selection and writes all stories.");
+    }
     let (labels, notes) = labels::for_export(&m, &given);
     // Objects written with another label: up to three as notes, more counted in one (the list in the saved
     // report).

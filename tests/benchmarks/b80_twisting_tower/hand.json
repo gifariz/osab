@@ -1,0 +1,41 @@
+{
+ "source": "Statics (checks/make_demo_building.py): the uniform loads times the bays' areas at their centroids and the beam loads times the beams' lengths at their middles",
+ "values": [
+  {
+   "case": "SDL",
+   "kind": "base_reaction",
+   "dof": "fz",
+   "value": 23719.633735098454
+  },
+  {
+   "case": "SDL",
+   "kind": "base_reaction",
+   "dof": "mx",
+   "value": 287327.05480944325
+  },
+  {
+   "case": "SDL",
+   "kind": "base_reaction",
+   "dof": "my",
+   "value": -666713.4328086736
+  },
+  {
+   "case": "LIVE",
+   "kind": "base_reaction",
+   "dof": "fz",
+   "value": 34310.34488934855
+  },
+  {
+   "case": "LIVE",
+   "kind": "base_reaction",
+   "dof": "mx",
+   "value": 413787.09496602404
+  },
+  {
+   "case": "LIVE",
+   "kind": "base_reaction",
+   "dof": "my",
+   "value": -967526.1588375395
+  }
+ ]
+}

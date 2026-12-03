@@ -5,11 +5,11 @@ Z is up. Values are shown and typed in the model's display units (see *Units* be
 use SI. Sections 1-5 model a portal frame (5b adds load combinations); section 6 adds slabs and walls.
 The app speaks English and Indonesian (**Options > Preferences > Language**) and has light and dark
 themes (**Options > Preferences > Theme**: light by default, or dark, or *Same as Windows*).
-**File > Open Example…** opens three finished models (a portal frame, a slab on columns, an L-shaped
-floor on beams) with verified results ([VERIFICATION.md](VERIFICATION.md)); press F5 to run one. They
-open with their objects named and labelled as objects you draw are (see *Names and labels* in section 3), and with
-what drawn objects get: automatic end offsets, the drawn insertion points and, in 3D, the semi-rigid diaphragm D1
-on floors and story joints.
+**File > Open Example…** opens four finished models (a twisting tower on a podium, a portal frame, a slab on
+columns, an L-shaped floor on beams) with verified results ([VERIFICATION.md](VERIFICATION.md)); press F5 to run one.
+They open with their objects named and labelled as objects you draw are (see *Names and labels* in section 3), and
+with what drawn objects get: automatic end offsets, the drawn insertion points and, in a 3D model without diaphragms
+of its own, the semi-rigid diaphragm D1 on floors and story joints (the tower has its own rigid D1).
 
 **Help in windows:** a window with explanations has a **?** beside its **×**. It shows or hides the explanations
 of every window (the choice is kept); notes about the model or the selection always show. Short labels such as
@@ -17,7 +17,7 @@ f11 or I33 show their full name when the pointer rests on them.
 
 **Web demo:** the same app runs in a browser at https://gifariz.com/osab/. Everything stays in
 your browser. **Save** downloads the model as an `.osab` file and **Open** loads one from your computer.
-The web demo opens with the L-shaped floor example. Models of any size open and can be edited and saved
+The web demo opens with the twisting tower example (15 stories, 4,631 analysis joints). Models of any size open and can be edited and saved
 (files up to 200 MB); analysis runs on models up to 8,000 analysis joints (joints plus mesh joints). A run
 that takes longer than half a second shows **Running… · Stop** in the status bar. **Help > Web Demo…** shows
 the welcome with the examples.
@@ -53,7 +53,10 @@ levels Base and Story1.
 **Stories and grid: Define > Story Data or Edit > Edit Grid** open one window: the stories and the
 reference planes on the left, the grid on the right. **Stories:** a table of the stories, top down: each story's name and height, and
 the base with its elevation (the elevations follow). **+** adds a story above a row (as high as that row;
-3 m above the base), **✕** deletes one. On **OK** the structure moves with its stories, as one undo step:
+3 m above the base), **✕** deletes one. When a file has no stored levels, edit the base or add a story
+to define its first levels. Existing joints keep their elevations. On later edits, **OK** moves the
+structure with its stories in one undo step.
+
 - every object belongs to a story: a joint to the lowest level at or above it (below the base to the
   base, above the top level to the top story); a frame or area to the story of its highest joint (a
   column to the level at its top);
@@ -85,8 +88,11 @@ undo step. **Grid systems:** the list at the top of the grid side picks the syst
 system (G1) lies on the model's X and Y axes and on every story; its lines are the elevations'. **Add System**
 adds another (G2 ...) with an **origin** (X, Y), a **rotation** (degrees, counterclockwise) and a **story range**
 (bottom and top story; *(all)* for every story): its lines are drawn and snapped to in plans and the 3D view on
-those stories only (not in elevations). **General grid lines** (each system) run from (X1, Y1) to (X2, Y2) in
-that system's coordinates; their ends are snap points. **Bubble size** is the bubbles' diameter in model length
+those stories only (not in elevations). Renaming a story updates every grid system whose range starts or ends there.
+Deleting a story clears that end of each affected grid range, even if a new story uses the same name.
+**General grid lines** (each system) run from (X1, Y1) to (X2, Y2) in
+that system's coordinates, and their ends are snap points. A new general line runs from (0, 0) to
+(6 m, 6 m), shown in the current distance unit. **Bubble size** is the bubbles' diameter in model length
 (1.25 m by default): bubbles and their names grow and shrink with the zoom like the model (never smaller than a
 few pixels on screen).
 A new model already has steel and concrete, a 300 x 300 frame section `FSEC1`, 200 mm area sections
@@ -229,6 +235,8 @@ step (Options > Preferences) is always in mm.
   in **Options > Preferences**). The status bar shows the coordinates before you click.
 - In the **3D view** points snap to grid intersections and joints only.
 - **Draw > Joint by Coordinates** adds a joint at typed coordinates.
+  With one joint selected, **Move Joint** moves it there. The member end-order update applies only while
+  that edit is current.
 - **Special joints.** Deleting frames, links or areas also deletes the joints they leave with nothing
   attached, with any restraints, springs, masses and loads on them. A *special* joint stays.
   Joints drawn on their own (Joint tool, Joint by Coordinates) are special; **Assign > Special Joint**
@@ -335,7 +343,8 @@ code: *ASCE 7-16* or *ASCE 7-22*, and *KDS 41 17 00* on Seismic patterns or *KDS
 - *Seismic* (equivalent lateral force): one or more directions (X or Y, eccentricity none, + or -; several
   directions make one pattern with a step per direction, in the listed order), the eccentricity ratio
   (0.05), the period (*Approximate* from Ct and x, *From the modal case* (at most Cu Ta, so Ct and x too), or
-  *User period* T), R, Ω0, Cd, Ie and the story range (*(default)*: from the base to the top story). ASCE 7-16: Ss,
+  *User period* T), R, Ω0, Cd, Ie and the story range (*(default)*: from the base to the top story).
+  Ie must be greater than zero. New patterns start at 1, and files must supply Ie explicitly. ASCE 7-16: Ss,
   S1 (g), TL (s), the site class or *Fa and Fv given*. ASCE 7-22: *Method 2* with SDS, SD1 (g) and TL (s), or
   *Method 1* with a spectrum's points (T in s, Sa in g; *Take its points* copies a spectrum function's points and sets
   SDS to 90 % of the largest Sa from 0.2 to 5 s; later changes to the function do not reach the pattern), SDS for the
@@ -483,6 +492,7 @@ floor at its top over beams at their top, both with the option on, act together 
 the Frames and Areas tables and View > Set Display Options (*Insertion point*: "IP 8 T", T = stiffness
 transformed) show them. Automatic end offsets do not depend on them, and neither does the mass: it stays
 at the joints (half of a member's to each end, a floor's to its corners) wherever the section sits.
+A frame section's `shear_centre_offset` supplied in a file is kept on save, with both components written in metres. Editing that section in **Define > Frame Sections** recomputes its properties from the shape and leaves the offset out (the shear centre then falls back to the centroid).
 
 **Rigid diaphragms**: a new model has diaphragm D1 (semi-rigid). New floors and new joints at a story
 level above the base get D1 (the first diaphragm) automatically. **Define > Diaphragms** adds or deletes
@@ -642,7 +652,8 @@ notes say how many beams take the factor, and warn of materials without a type, 
 - **Results on request.** A view or table reads only the kind of results it shows: the deformed shape and
   reactions the displacements and reactions, member forces the members' stations, shell forces the shell
   corners, story and pier tables their own results. The status bar says what is being read (*Loading the
-  shell forces of DEAD…*). **Options > Preferences > Store results worked out after the run** (on) keeps
+  shell forces of DEAD…*). If a binary block carries a different kind, the desktop app rejects it and
+  reports the requested and received kinds. **Options > Preferences > Store results worked out after the run** (on) keeps
   those worked out later with the results; **Analyze > Delete Results Worked Out After the Run** deletes them
   to free disk space (the displacements and reactions stay; the rest is worked out again when shown).
 - In a table, click a column's heading to sort by it (again for descending, a third time for the table's
@@ -813,6 +824,7 @@ Example (the benchmark tests/benchmarks/b24_slab_on_columns): a 6 x 6 m slab on 
   see its corner values in the status bar (for a meshed area: the largest and smallest over its elements).
   *Colour range: Auto* spans the colours over the values shown; untick it and give *Range min* and *Range
   max* (display units) to fix them (values beyond take the end colours; a new component goes back to Auto).
+  Changing display units converts the numbers in the open range fields and keeps the same physical limits.
 - **F6** shows the deformed areas (their mesh elements); **Ctrl+T** has the *Areas*, *Area Sections*,
   *Area Loads* and *Area Forces* tables (per element `F1-1`… and its area), and for a meshed model the
   *Mesh Joints* (`~1`…) and *Mesh Elements* tables.
@@ -923,6 +935,8 @@ In the tabbed layout the tabs run down the panel's left edge; a third tab, **Res
 Shape*, *Member Forces*, *Shell Forces*, *Reactions* and *Tables* below it, each shown by a double click.
 With several objects of one kind selected (up to 200) it shows the same groups: a value they share, or
 *Varies*; a change applies to all of them at once (one undo step).
+Editing X, Y or Z sets that coordinate on every selected joint. Each joint keeps its other two coordinates.
+
 - **Edit in place:** a value with one choice is a drop-down (section, material, type, restraints, diaphragm,
   springs, pier, spandrel, *In mesh*…) and a number is typed (a joint's X, Y, Z, the axis angle; Enter or leaving
   the field applies it, Esc puts it back). Each change is one undo step.

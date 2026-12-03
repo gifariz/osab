@@ -4,12 +4,55 @@
 
 use std::collections::HashMap;
 
-use osab_solver::cracked::{Bars, Cracking, InnerLayer};
+use osab_solver::cracked::{Bars, InnerLayer};
 
 use super::import::Ctx;
+use crate::core::cracking::{linear_cases, Reinforcement, SlabPreferences};
 use crate::rules::RowReader;
 use crate::text::table::TableFile;
 use crate::units::Dim as D;
+
+#[derive(Default)]
+struct QuickBars {
+    /// The bar size's name; `None` when not given.
+    size: Option<String>,
+    /// The bar spacing: `None` when not given; `Some(Err(text))` when given but not a number (its text, already
+    /// reported with the unknown values); `Some(Ok(spacing))` the value in OSAB units.
+    spacing: Option<Result<f64, String>>,
+}
+
+impl QuickBars {
+    fn resolve(
+        &self,
+        face: &str,
+        line: usize,
+        sizes: &HashMap<String, (f64, f64)>,
+        problems: &mut Vec<String>,
+    ) -> Option<Bars> {
+        let bar = self.size.as_ref().and_then(|s| sizes.get(s));
+        if bar.is_none() {
+            problems.push(match &self.size {
+                Some(s) => format!("the {face} bars {s} (a size the file does not define)"),
+                None => format!("the {face} bar size is missing"),
+            });
+        }
+        let problem = match &self.spacing {
+            Some(Ok(spacing)) if *spacing > 0.0 => {
+                return bar.map(|&(_, bar_area)| Bars {
+                    bar_area,
+                    spacing: *spacing,
+                });
+            }
+            Some(Ok(_)) => "must be greater than zero".to_string(),
+            Some(Err(value)) => {
+                format!("is not a number (line {line}, found {value:?}; listed with the unknown values)")
+            }
+            None => "is missing".to_string(),
+        };
+        problems.push(format!("the {face} bar spacing {problem}"));
+        None
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Raw {
@@ -17,8 +60,9 @@ pub(super) struct Raw {
     pub bars: HashMap<String, (f64, f64)>,
     /// The cracking analysis options: reinforcement source, Quick bars (size, spacing), the least ratio.
     pub source: Option<String>,
-    pub top: Option<(String, f64)>,
-    pub bottom: Option<(String, f64)>,
+    top: QuickBars,
+    bottom: QuickBars,
+    options_line: usize,
     pub min_ratio: Option<f64>,
 }
 
@@ -36,13 +80,29 @@ pub(super) fn bar_size(ctx: &mut Ctx, row: &mut RowReader) {
 pub(super) fn options(ctx: &mut Ctx, row: &mut RowReader) {
     let (units, report) = (&ctx.units, &mut ctx.report);
     let source = row.choose("Reinforcement Source", report).map(String::from);
-    let bars = |row: &mut RowReader, report: &mut crate::Report, size: &str, spacing: &str| {
-        let s = row.take(size).map(String::from);
-        let d = row.take_number(spacing, units, report);
-        s.zip(d)
+    let mut bars = |size_field: &str, spacing_field: &str| QuickBars {
+        size: row
+            .take(size_field)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from),
+        // A spacing that is not a number is an unknown value, like any other field; the Quick bars then name it.
+        spacing: row.try_take_number(spacing_field, units).map(|value| {
+            value.map_err(|text| {
+                report.unknown(
+                    row.row.line,
+                    "value",
+                    "ANALYSIS OPTIONS - CRACKING ANALYSIS OPTIONS",
+                    "",
+                    spacing_field,
+                    text,
+                    "not a number: left out",
+                );
+                text.to_owned()
+            })
+        }),
     };
-    let top = bars(row, report, "Top Bar Size", "Top Bar Spacing");
-    let bottom = bars(row, report, "Bottom Bar Size", "Bottom Bar Spacing");
+    let top = bars("Top Bar Size", "Top Bar Spacing");
+    let bottom = bars("Bottom Bar Size", "Bottom Bar Spacing");
     let min_ratio = row.take_number("Minimum Tension Ratio", units, report);
     if let Some(c) = row
         .take_number("Minimum Compression Ratio", units, report)
@@ -59,6 +119,7 @@ pub(super) fn options(ctx: &mut Ctx, row: &mut RowReader) {
     raw.source = source;
     raw.top = top;
     raw.bottom = bottom;
+    raw.options_line = row.row.line;
     raw.min_ratio = min_ratio;
 }
 
@@ -67,11 +128,10 @@ pub(super) fn options(ctx: &mut Ctx, row: &mut RowReader) {
 /// Settings it cannot make (no preferences, a bar size the file does not define) leave the cracked cases as the
 /// linear sums of their loads, reported.
 pub(super) fn finish(ctx: &mut Ctx, file: &TableFile) {
+    let raw = std::mem::take(&mut ctx.cracking);
     if !ctx.model.load_cases.iter().any(|c| c.cracked.is_some()) {
         return;
     }
-    let raw = std::mem::take(&mut ctx.cracking);
-    let mut missing: Vec<String> = Vec::new();
     let code = file
         .table("PROGRAM CONTROL")
         .and_then(|t| t.rows.first())
@@ -96,56 +156,41 @@ pub(super) fn finish(ctx: &mut Ctx, file: &TableFile) {
         Some("Layer A") => InnerLayer::One,
         _ => InnerLayer::Two,
     };
-    for (what, v) in [
-        ("the top cover", cover_top),
-        ("the bottom cover", cover_bottom),
-        ("the bar size", diameter),
-    ] {
-        if v.is_none() {
-            missing.push(format!(
+    let preferences = SlabPreferences {
+        cover_top,
+        cover_bottom,
+        diameter,
+        inner,
+    };
+    let mut problems: Vec<_> = preferences
+        .missing()
+        .map(|what| {
+            format!(
                 "{what} of the concrete design preferences{}",
                 code.as_ref().map(|c| format!(" ({c})")).unwrap_or_default()
-            ));
-        }
-    }
-    let mut quick = |b: &Option<(String, f64)>, face: &str| -> Option<Bars> {
-        let (s, spacing) = b.as_ref()?;
-        match raw.bars.get(s) {
-            Some(&(_, area)) if *spacing > 0.0 => Some(Bars {
-                bar_area: area,
-                spacing: *spacing,
-            }),
-            _ => {
-                missing.push(format!(
-                    "the {face} bars {s} (a size the file does not define)"
-                ));
-                None
-            }
-        }
-    };
+            )
+        })
+        .collect();
     let (top, bottom) = if raw.source.as_deref() == Some("Quick") {
-        (quick(&raw.top, "top"), quick(&raw.bottom, "bottom"))
+        (
+            raw.top
+                .resolve("top", raw.options_line, &raw.bars, &mut problems),
+            raw.bottom
+                .resolve("bottom", raw.options_line, &raw.bars, &mut problems),
+        )
     } else {
         (None, None)
     };
-    if !missing.is_empty() {
-        let cases: Vec<String> = ctx
-            .model
-            .load_cases
-            .iter_mut()
-            .filter_map(|c| c.cracked.take().map(|_| c.id.0.clone()))
-            .collect();
-        for c in &cases {
-            ctx.report.drop(
-                "safe.cracking.settings",
-                &format!(
-                    "short-term cracked cases without their bars: {}",
-                    missing.join(", ")
-                ),
-                "the case is the linear sum of its loads",
-                Some(c),
-            );
-        }
+    if !problems.is_empty() {
+        linear_cases(
+            &mut ctx.model,
+            &mut ctx.report,
+            "safe.cracking.settings",
+            &format!(
+                "short-term cracked cases without their bars: {}",
+                problems.join(", ")
+            ),
+        );
         return;
     }
     if raw.source.as_deref() == Some("User and Designed") {
@@ -154,22 +199,13 @@ pub(super) fn finish(ctx: &mut Ctx, file: &TableFile) {
              (the designed bars of the program that wrote the file come with the cracked set-up)",
         );
     }
-    let settings = serde_json::json!({
-        "min_tension_ratio": raw.min_ratio.unwrap_or(0.0018),
-        "cover_top": cover_top,
-        "cover_bottom": cover_bottom,
-        "bar_diameter": diameter,
-    });
-    let Ok(mut c) = serde_json::from_value::<Cracking>(settings) else {
-        ctx.report
-            .internal
-            .push("the cracking settings could not be made".into());
-        return;
+    let reinforcement = Reinforcement {
+        min_tension_ratio: raw.min_ratio.unwrap_or(0.0018),
+        top,
+        bottom,
     };
-    c.inner = inner;
     // Concrete beams are considered in cracked cases.
-    c.crack_beams = true;
-    c.top = top;
-    c.bottom = bottom;
-    ctx.model.cracking = Some(c);
+    if let Some(cracking) = preferences.build(&mut ctx.report, true, Some(reinforcement)) {
+        ctx.model.cracking = Some(cracking);
+    }
 }

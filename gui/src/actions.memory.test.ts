@@ -12,7 +12,7 @@ vi.mock("./ipc/backend", async (importOriginal) => {
 const { runAnalysis } = await import("./actions");
 const { BackendError } = await import("./ipc/backend");
 const { useStore } = await import("./state/store");
-const { exampleModel, EXAMPLES } = await import("./model/examples");
+const { exampleModel, EXAMPLES } = await import("./examples/examples");
 
 const tooBig = new BackendError({ kind: "too_big_for_memory", message: "solver text", needed_gb: 41.2, free_gb: 27.04 });
 

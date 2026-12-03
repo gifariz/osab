@@ -9,9 +9,9 @@ import { setAreaMesh } from "../../model/areaOps";
 import { AREA_TYPES, DEFAULT_ANGLE_LIMITS, FRAME_TYPES, angleLimitsOf, idsOfType, type AreaType, type FrameType } from "../../model/objectTypes";
 import { defaultMeshSize, setAngleLimits, setBeamTorsionFactor, setInMesh, setMeshSettings, setSpecial } from "../../model/ops";
 import type { AreaMesh, FloorMesh, MeshSettings } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);

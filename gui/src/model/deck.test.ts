@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { savedFile } from "./test/savedFile";
 
 import { checkModel } from "./check";
 import { deckConcrete, deckDepth, deckProblem, newDeck, sectionWeight } from "./deck";
@@ -23,7 +24,7 @@ describe("deck sections", () => {
 
   it("are read back as they were saved: deck data, Membrane, one-way", () => {
     const m = bench("b73_deck_floors");
-    const again = normalizeModel(JSON.parse(JSON.stringify(m)));
+    const again = normalizeModel(savedFile(m));
     expect(again.area_sections).toEqual(m.area_sections);
     expect(m.area_sections.every((s) => s.property_type === "deck" && s.type === "membrane" && s.one_way && s.deck)).toBe(true);
   });

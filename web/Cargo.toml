@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 osab-solver = { path = "../solver" }
-osab-mesh = { path = "../mesh" }
+osab-engine = { path = "../engine" }
 osab-convert = { path = "../convert" }
 
 [dev-dependencies]

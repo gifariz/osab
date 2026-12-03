@@ -1,7 +1,6 @@
 // Response spectrum functions and cases: reading them from a file and the Define dialogs' edits. The
 // analysis itself (and a code function's points) is the solver's.
 
-import { t } from "../i18n";
 import { EditError, caseAndComboIds, checkNewId, combosUsing, renameNotRun } from "./ops";
 import {
   ASCE722_SITE_CLASSES,
@@ -125,15 +124,15 @@ const positive = (v: number | undefined) => v !== undefined && Number.isFinite(v
 function checkAsce722(a: Asce722Spectrum) {
   const design = positive(a.sds) && positive(a.sd1) && a.sms === undefined && a.sm1 === undefined;
   const mce = positive(a.sms) && positive(a.sm1) && a.sds === undefined && a.sd1 === undefined;
-  if (!(design || mce) || !positive(a.tl)) throw new EditError(t("err.asce22Values"));
+  if (!(design || mce) || !positive(a.tl)) throw new EditError("err.asce22Values");
 }
 
 /** A KDS function's checks: SDS and SD1, or the zone (or S) and a site class; TL above 0. */
 function checkKds(k: Kds41Spectrum) {
   if (k.sds !== undefined || k.sd1 !== undefined) {
-    if (!positive(k.sds) || !positive(k.sd1)) throw new EditError(t("err.kdsValues"));
-  } else if (!(k.zone || positive(k.s)) || !k.site || (k.zone && k.s !== undefined)) throw new EditError(t("err.kdsValues"));
-  if (k.tl !== undefined && !positive(k.tl)) throw new EditError(t("err.kdsValues"));
+    if (!positive(k.sds) || !positive(k.sd1)) throw new EditError("err.kdsValues");
+  } else if (!(k.zone || positive(k.s)) || !k.site || (k.zone && k.s !== undefined)) throw new EditError("err.kdsValues");
+  if (k.tl !== undefined && !positive(k.tl)) throw new EditError("err.kdsValues");
 }
 
 /** Adds or edits a spectrum function. Renaming follows into the spectrum cases. */
@@ -146,19 +145,19 @@ export function setSpectrumFunction(m: Model, oldId: Id | null, f: SpectrumFunct
     "spectrumFunction",
   );
   const damping = f.damping ?? 0.05;
-  if (!(damping >= 0 && damping < 1)) throw new EditError(t("err.spectrumDamping"));
+  if (!(damping >= 0 && damping < 1)) throw new EditError("err.spectrumDamping");
   if (f.asce7_16) {
     const a = f.asce7_16;
-    if (![a.ss, a.s1, a.tl].every((v) => Number.isFinite(v) && v > 0)) throw new EditError(t("err.asceValues"));
-    for (const v of [a.fa, a.fv]) if (v !== undefined && !(Number.isFinite(v) && v > 0)) throw new EditError(t("err.asceCoefficients"));
-    if (a.site_class === "F" && (a.fa === undefined || a.fv === undefined)) throw new EditError(t("err.asceSiteF"));
+    if (![a.ss, a.s1, a.tl].every((v) => Number.isFinite(v) && v > 0)) throw new EditError("err.asceValues");
+    for (const v of [a.fa, a.fv]) if (v !== undefined && !(Number.isFinite(v) && v > 0)) throw new EditError("err.asceCoefficients");
+    if (a.site_class === "F" && (a.fa === undefined || a.fv === undefined)) throw new EditError("err.asceSiteF");
   } else if (f.asce7_22) checkAsce722(f.asce7_22);
   else if (f.kds41_17_00) checkKds(f.kds41_17_00);
   else {
     const p = f.points ?? [];
-    if (!p.length) throw new EditError(t("err.spectrumNoPoints"));
-    if (!p.every(([x, v]) => Number.isFinite(x) && x >= 0 && Number.isFinite(v))) throw new EditError(t("err.spectrumPoints"));
-    if (p.some((q, k) => k > 0 && q[0] <= p[k - 1][0])) throw new EditError(t("err.spectrumPeriods"));
+    if (!p.length) throw new EditError("err.spectrumNoPoints");
+    if (!p.every(([x, v]) => Number.isFinite(x) && x >= 0 && Number.isFinite(v))) throw new EditError("err.spectrumPoints");
+    if (p.some((q, k) => k > 0 && q[0] <= p[k - 1][0])) throw new EditError("err.spectrumPeriods");
   }
   const model = structuredClone(m);
   const list = (model.spectrum_functions ??= []);
@@ -173,7 +172,7 @@ export function setSpectrumFunction(m: Model, oldId: Id | null, f: SpectrumFunct
 /** Deletes a spectrum function; refused while a spectrum case uses it. */
 export function deleteSpectrumFunction(m: Model, id: Id): Model {
   const users = casesUsingFunction(m, id);
-  if (users.length) throw new EditError(t("err.functionInCase", { id, list: users.join(", ") }));
+  if (users.length) throw new EditError("err.functionInCase", { id, list: users.join(", ") });
   const model = structuredClone(m);
   model.spectrum_functions = functionsOf(model).filter((f) => f.id !== id);
   if (!model.spectrum_functions.length) delete model.spectrum_functions;
@@ -201,21 +200,21 @@ function cleanCase(c: SpectrumCase): SpectrumCase {
 export function setSpectrumCase(m: Model, oldId: Id | null, c: SpectrumCase): Model {
   const id = c.id.trim();
   checkNewId(caseAndComboIds(m), oldId, id, "case");
-  if (m.modal?.id === id) throw new EditError(t("err.modalName", { id }));
-  if (!c.loads.length) throw new EditError(t("err.spectrumNoLoads"));
+  if (m.modal?.id === id) throw new EditError("err.modalName", { id });
+  if (!c.loads.length) throw new EditError("err.spectrumNoLoads");
   for (const l of c.loads) {
-    if (!functionsOf(m).some((f) => f.id === l.function)) throw new EditError(t("err.unknownFunction", { id: l.function }));
-    if (!Number.isFinite(l.scale) || !Number.isFinite(l.angle ?? 0)) throw new EditError(t("err.spectrumScale"));
+    if (!functionsOf(m).some((f) => f.id === l.function)) throw new EditError("err.unknownFunction", { id: l.function });
+    if (!Number.isFinite(l.scale) || !Number.isFinite(l.angle ?? 0)) throw new EditError("err.spectrumScale");
   }
   const damping = c.damping ?? 0.05;
-  if (!(damping >= 0 && damping < 1)) throw new EditError(t("err.spectrumDamping"));
+  if (!(damping >= 0 && damping < 1)) throw new EditError("err.spectrumDamping");
   const abs = c.abs_factor ?? 1;
   const ecc = c.eccentricity ?? 0;
-  if (!(Number.isFinite(abs) && abs >= 0) || !(Number.isFinite(ecc) && ecc >= 0)) throw new EditError(t("err.spectrumFactors"));
+  if (!(Number.isFinite(abs) && abs >= 0) || !(Number.isFinite(ecc) && ecc >= 0)) throw new EditError("err.spectrumFactors");
   if (c.directional_combination === "cqc3") {
     const of = (d: string) => c.loads.filter((l) => l.dir === d);
     const [x, y, z] = [of("X"), of("Y"), of("Z")];
-    if (x.length !== 1 || y.length !== 1 || z.length > 1 || (x[0].angle ?? 0) !== (y[0].angle ?? 0)) throw new EditError(t("err.cqc3"));
+    if (x.length !== 1 || y.length !== 1 || z.length > 1 || (x[0].angle ?? 0) !== (y[0].angle ?? 0)) throw new EditError("err.cqc3");
   }
   const model = structuredClone(m);
   const list = (model.spectrum_cases ??= []);
@@ -232,7 +231,7 @@ export function setSpectrumCase(m: Model, oldId: Id | null, c: SpectrumCase): Mo
 /** Deletes a spectrum case; refused while a combination uses it. */
 export function deleteSpectrumCase(m: Model, id: Id): Model {
   const users = combosUsing(m, "case", id);
-  if (users.length) throw new EditError(t("err.caseInCombo", { id, list: users.join(", ") }));
+  if (users.length) throw new EditError("err.caseInCombo", { id, list: users.join(", ") });
   const model = structuredClone(m);
   model.spectrum_cases = casesOf(model).filter((c) => c.id !== id);
   if (!model.spectrum_cases.length) delete model.spectrum_cases;

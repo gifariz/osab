@@ -1,5 +1,92 @@
 # Release notes
 
+## 0.3.0
+
+*Released 2026-12-03.*
+
+The third release, mostly on the inside. OSAB is now made of parts with stated interfaces (the solver, the mesh step,
+the runs, the design rules and the text model converter), so new elements, meshers, load codes and file formats can
+be added without touching the rest; the code is easier to read; and a set of fixes found on the way. The analysis
+gives the same results as 0.2.0, number for number, except where a fix below says otherwise. Model files from 0.2.0
+open as they are; saved results need a new run (see *Upgrading from 0.2.0*).
+
+### Downloads
+The same kinds of files as 0.2.0: the Windows installer (`OSAB_0.3.0_x64-setup.exe`) and portable app
+(`OSAB-portable.exe`), the command-line tool for Linux and Windows, and the web demo at
+https://www.gifariz.com/osab/.
+
+### For developers and scripts
+- **The crates:** `osab-solver` (the analysis model, load cases, results), `osab-mesh` (the mesh step),
+  `osab-engine` (a run: the mesh step, then the solver; results folders; the JSON commands), `osab-design` (the
+  concrete rules cracked floor cases use) and `osab-convert` (text model import and export). The desktop app, the
+  command line and the web build send the same commands to the same code.
+- **[docs/EXTENDING.md](EXTENDING.md):** how to add a mesher, an element, a lateral load code or a text format, and
+  why a design code cannot be added yet. Its examples are copied from working tests, and a test checks that they stay
+  so.
+- **The model file as a JSON Schema** ([docs/model.schema.json](model.schema.json)) beside
+  [docs/MODEL_FORMAT.md](MODEL_FORMAT.md), which now also says how the file is read and written (ids, defaults,
+  `null`, field names). The format is still **1**.
+- **Readable code:** each main file says at its top what it does and how it connects to the others; the longest
+  functions of the mesh step and the solver are cut into named steps.
+- **How this was checked:** every step of the restructuring was run against the step before on 357 models (the
+  benchmarks and probe models made for it, results, results folders, the mesh, the converter) and on real buildings,
+  and gave identical files byte for byte; whole runs take the same time or less than before the restructuring.
+
+### The equilibrium check
+- Each joint's and each element's left-over force is judged beyond its own round-off, so large or stiff models are
+  no longer flagged for round-off alone; a structure that is really out of balance is still flagged. The run's
+  message and the side panel judge the numbers beyond round-off, and say how much the internal forces amplify the
+  loads when that is above 2.8e8. Results saved by 0.2.0 are judged on their plain numbers.
+
+### Examples
+- **A twisting tower** (File > Open Example, the web demo's first model, and `examples/twisting_tower.osab`): a
+  15-story oval tower turning 4 degrees a story on sloped round columns, with a walled core and a podium; checked on
+  78,200 values.
+
+### Fixes
+- **Link forces in the desktop app:** on a model with links, the link force diagrams and the link forces table were
+  empty. They are shown.
+- **Results worked out later for seismic loads with the period from the modes** (`"period": "program"`): asking for
+  frame, shell, story or pier results of such a case, or of a combination using it, was refused ("the period from
+  the modes needs a modal case"). They are worked out.
+- **A results folder saved by the app and read by the command line** (`osab results ... get`) could put numbers in
+  the wrong fields. Each value is read back into its own field.
+- **Shells warped by less than a millionth of their size** strained a little under a rigid rotation (their forces
+  slightly off, the equilibrium a little unbalanced). They are built like every other warped shell.
+- **A section's shear-centre offset** (`shear_centre_offset`) was dropped when the app opened a file, and a file in
+  other units with one was refused. It is kept and converted like other lengths.
+- **The app's editing:**
+  - typing a coordinate with several joints selected moved only the first; it moves all of them, in one undo step;
+  - after a joint move that reversed a member, a late reply could undo an edit made meanwhile; it is discarded;
+  - in a file without stored story levels, story edits made in Story Data were not saved; they are;
+  - renaming or deleting a story at the end of a grid system's story range left the range on the old name; the
+    range follows the rename, and a deleted story's limit goes back to the default;
+  - a new general grid line ended at 6 in the display unit (6 mm in mm); it ends at 6 m;
+  - a contour range of your own kept its numbers when the display units changed; they are converted;
+  - the importance factor Ie of code seismic settings could be left empty; it is required.
+- **Text import and export:**
+  - a SAFE text model (.f2k) whose Quick reinforcement face had a bar size without a spacing (or the reverse) lost
+    those bars silently, and its cracked case ran on the minimum ratio; the report names each missing or wrong value,
+    and the case stays the linear sum of its loads;
+  - the weight per length of a section no frame uses was left out of an exported file without a line in the report;
+    it is listed under *Not written*;
+  - on the command line, `--stories` when writing an ETABS text model (.e2k) stopped the export for an
+    unknown story and was otherwise ignored silently; the export writes every story and the report says so.
+- Three error messages had a long run of spaces in the middle of the sentence (the wind response's procedure, the
+  frames' solid / gross area ratio, a Linear Add of a multi-step case).
+
+### Upgrading from 0.2.0
+- **Model files open unchanged** (file format 1, the same as 0.2.0).
+- **Saved results need a new run:** results made by another version are not used. The app opens the model without
+  its results; run the analysis again (F5). On the command line, `osab results` refuses such a folder with a
+  message.
+- **Results that can change** from 0.2.0's:
+  - shells warped by less than a millionth of their size (see *Fixes*): their forces move very slightly (the
+    benchmarks are unchanged);
+  - frames at cardinal point 11 on a section with a shear-centre offset, run in the app (the offset is now kept);
+  - an imported cracked case with an incomplete Quick reinforcement face runs linear;
+  - the equilibrium check's verdict, on models flagged before for round-off only.
+
 ## 0.2.0
 
 *Released 2026-11-30.*

@@ -7,7 +7,7 @@ and 20 kN on a joint inside the floor (it only carries the load, so it is left o
 goes into the floor element round it); MOM: moments MX 10, MY -15 kN m on the middle support joint.
 
 Hand: reaction totals. The 3D run of the same model is the same (a flat floor's bending does not depend on its
-in-plane part): `mesh/tests/plane_grid.rs`. OpenSees: OSAB's mesh as plain elements (ShellDKGQ, whose bending
-is DKQ as OSAB's Shell-Thin; elastic beams), with UX, UY, RZ held.
+in-plane part): `engine/tests/plane_grid.rs`. OpenSees: OSAB's mesh as plain elements (ShellDKGQ, whose
+bending is DKQ as OSAB's Shell-Thin; elastic beams), with UX, UY, RZ held.
 
 Reference files: `hand.json` (3 values), `opensees.json` (972 values).

@@ -1,7 +1,7 @@
 // Display > Tables: what each table holds. Model tables come from the model; result tables from the
 // chosen cases (a Case column first when a table has a set of rows per case).
 
-import { t, type Key } from "../../i18n";
+import { messageText, t, type Key } from "../../i18n";
 import { DECK_TYPES, PROPERTY_TYPE_KEYS, sectionWeight } from "../../model/deck";
 import { MATERIAL_TYPES, materialType } from "../../model/materials";
 import { objectTypes, typeName } from "../../model/objectTypes";
@@ -361,8 +361,8 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
         e.material,
         e.angle ?? 0,
         (["i", "j"] as const).flatMap((end) => (e.releases?.[end]?.length ? [`${end}: ${e.releases[end]!.join(" ")}`] : [])).join(" · "),
-        offsetText(e, offsets.get(e.id), (v) => U.value(v, "distance")),
-        insertionText(e.insertion, false),
+        messageText(offsetText(e, offsets.get(e.id), (v) => U.value(v, "distance"))),
+        messageText(insertionText(e.insertion, false)),
         e.line_spring ?? "",
       ]);
       break;
@@ -396,9 +396,9 @@ export function buildTable(id: TableId, ctx: TableContext): TableData {
         a.nodes.join(" "),
         a.section || t("obj.noSection"),
         a.angle ?? 0,
-        areaMeshText(a),
+        messageText(areaMeshText(a)),
         a.diaphragm ?? "",
-        a.opening ? "" : insertionText(a.insertion, true),
+        a.opening ? "" : messageText(insertionText(a.insertion, true)),
         a.area_spring ?? "",
       ]);
       break;

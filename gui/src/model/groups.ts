@@ -1,7 +1,6 @@
 // Groups: named sets of joints, frames, links and areas (an object may be in several). "All" is every
 // object and is not stored. Define > Groups makes them; they select, show and hide objects by name.
 
-import { t } from "../i18n";
 import { EditError, checkNewId } from "./ops";
 import type { Group, Id, Model } from "./types";
 
@@ -42,7 +41,7 @@ export const memberCount = (s: Members) => GROUP_KEYS.reduce((n, k) => n + s[k].
 /** Adds a group or renames one / changes its colour (its objects stay). */
 export function setGroup(m: Model, oldId: Id | null, g: { id: Id; color?: string }): Model {
   const id = g.id.trim();
-  if (id.toLowerCase() === ALL.toLowerCase()) throw new EditError(t("err.groupAll"));
+  if (id.toLowerCase() === ALL.toLowerCase()) throw new EditError("err.groupAll");
   checkNewId(
     groupsOf(m).map((x) => x.id),
     oldId,
@@ -68,10 +67,10 @@ export function deleteGroup(m: Model, id: Id): Model {
 
 /** Puts objects into a group, or takes them out (`remove`). Only the objects given: a frame's joints stay out. */
 export function assignGroup(m: Model, id: Id, objects: Partial<Members>, remove = false): Model {
-  if (id === ALL) throw new EditError(t("err.groupAll"));
+  if (id === ALL) throw new EditError("err.groupAll");
   const model = structuredClone(m);
   const g = groupsOf(model).find((x) => x.id === id);
-  if (!g) throw new EditError(t("err.unknownGroup", { id }));
+  if (!g) throw new EditError("err.unknownGroup", { id });
   for (const k of GROUP_KEYS) {
     const add = objects[k] ?? [];
     if (!add.length) continue;

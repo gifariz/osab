@@ -1,15 +1,9 @@
-//! OSAB mesh step: turns the drawn objects (any flat floor or wall polygon, openings, frames) into the
-//! analysis model (3- and 4-node shells, frame pieces, mesh joints, edge constraints)
-//! by auto-meshing, runs the solver on it, and tells the results in objects again.
+//! OSAB mesh step: turns drawn objects into analysis elements and maps them back to their objects.
 //!
-//! ```no_run
-//! let text = std::fs::read_to_string("model.json").unwrap();
-//! let model = osab_solver::Model::from_json(&text).unwrap();
-//! let results = osab_mesh::run(&model).unwrap();
-//! println!("{}", results.to_json());
-//! ```
-//!
-//! The solver crate knows nothing about meshing; this crate is the "run" step of the app and the CLI.
+//! `StandardMesher` is OSAB's own implementation of the solver's `Mesher` trait; the engine runs it
+//! for the command line, the app and the web build. A second mesher implements the same trait
+//! (docs/EXTENDING.md, section 1; example in `engine/tests/mesher.rs`). How this one fills the map
+//! back is in `build.rs`.
 
 #![allow(
     clippy::needless_range_loop,
@@ -17,109 +11,32 @@
     clippy::type_complexity
 )]
 
-pub mod aisc;
-pub mod api;
-mod arrange;
-mod boxes;
 mod build;
-pub mod folder;
-mod geom;
-mod grade;
-mod hanging;
-mod mapped;
-mod nulls;
-mod panels;
-mod points;
-mod rect;
-pub mod section;
-pub mod stiff_zone;
-mod stitch;
-mod stored;
+mod kernel;
+mod prepass;
+pub mod sections;
+mod transfer;
 mod tri;
 
-pub use build::{default_size, mesh, Meshed};
+pub use build::{default_size, mesh};
+pub use osab_solver::results::Meshed;
+pub use prepass::stiff_zone;
+pub use sections as section;
+pub use sections::aisc;
 
-use osab_solver::results::CaseResults;
-use osab_solver::{Error, Model, Results};
+// Short paths for the modules' own use (`crate::geom` and so on).
+use kernel::{arrange, boxes, geom, grade, hanging, mapped, points, rect};
+use prepass::stored;
+use transfer::{nulls, panels};
 
-/// Meshes the model, analyses the mesh and returns the results per object (frames whole, shells with
-/// their area, mesh joints in the joint lists, the mesh itself in `mesh`).
-pub fn run(model: &Model) -> Result<Results, Error> {
-    run_limited(model, None)
-}
+use osab_solver::results::Mesher;
+use osab_solver::{Error, Model};
 
-/// Like [`run`], but stops before the solve when the analysis model has more than `max_joints` joints
-/// (the browser demo's size limit; the desktop app and the CLI have none).
-pub fn run_limited(model: &Model, max_joints: Option<usize>) -> Result<Results, Error> {
-    let mut cases = Vec::new();
-    let mut r = run_each(model, max_joints, &mut |c| {
-        cases.push(c);
-        Ok(())
-    })?;
-    r.cases = cases;
-    Ok(r)
-}
+/// The standard mesher: [`mesh`] behind the `Mesher` trait, so the engine can run it or another.
+pub struct StandardMesher;
 
-/// One kind of results of every case made again from what the run stored (`osab_solver::later::Replay`),
-/// told in objects as the run tells them, handed to `out` in the run's order.
-pub fn replay(
-    model: &Model,
-    replay: osab_solver::later::Replay,
-    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let m = mesh(model)?;
-    let objects = stitch::Objects::new(&m, &model.frames);
-    osab_solver::replay(&m.model, replay, &mut |mut c| {
-        objects.case(&mut c);
-        out(c)
-    })
-}
-
-/// Results worked out after a run (`osab_solver::later`): the model is meshed as for the run and `session`
-/// gets the function that works out a kind of a case from its displacements (the analysis model's joints,
-/// as the run's results give them), told in objects as the run tells them (frame objects, shells' areas).
-pub fn with_results_context(
-    model: &Model,
-    state: Option<&osab_solver::later::RunState>,
-    session: &mut dyn FnMut(&osab_solver::later::Derive) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let m = mesh(model)?;
-    let objects = stitch::Objects::new(&m, &model.frames);
-    osab_solver::with_results_context(&m.model, state, &mut |derive| {
-        let told = |id: &osab_solver::Id, kind: osab_solver::later::Kind, u: &[f64]| {
-            let mut c = derive(id, kind, u)?;
-            objects.case(&mut c);
-            Ok(c)
-        };
-        session(&told)
-    })
-}
-
-/// Like [`run_limited`], but hands each case's results (told in objects) to `out` as soon as they are
-/// known, in the same order, and returns the rest (`cases` empty): a model with many load cases needs
-/// the memory of a few.
-pub fn run_each(
-    model: &Model,
-    max_joints: Option<usize>,
-    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
-) -> Result<Results, Error> {
-    let mut clock = osab_solver::timing::Clock::new();
-    let m = mesh(model)?;
-    clock.lap("mesh step");
-    let joints = m.model.nodes.len();
-    if let Some(limit) = max_joints.filter(|&limit| joints > limit) {
-        return Err(Error::TooBig { joints, limit });
+impl Mesher for StandardMesher {
+    fn mesh(&self, model: &Model) -> Result<Meshed, Error> {
+        mesh(model)
     }
-    let objects = stitch::Objects::new(&m, &model.frames);
-    let r = osab_solver::cracked::analyze_each(&m.model, &mut |mut c| {
-        {
-            let _object_time = osab_solver::timing::Span::new("results: frame objects");
-            objects.case(&mut c);
-        }
-        out(c)
-    })?;
-    clock.lap("analysis (total)");
-    let r = stitch::finish(&m, r);
-    clock.lap("results per object");
-    Ok(r)
 }

@@ -59,7 +59,7 @@ const MODEL: Schema = {
   materials: list({ E: F_L2, G: F_L2, nu: U, weight: F_L3, fy: F_L2, fu: F_L2, fc: F_L2, fr: F_L2, orthotropic: { E: list(F_L2), nu: U, G: list(F_L2) } }),
   sections: list({
     A: L2, As2: L2, As3: L2, I22: L4, I33: L4, I23: L4, J: L4, depth: L, width: L,
-    centroid_offset: list(L), self_weight: F_L, modifiers: U, shape: "lengths",
+    centroid_offset: list(L), shear_centre_offset: list(L), self_weight: F_L, modifiers: U, shape: "lengths",
     beam_bars: { cover_top: L, cover_bottom: L, top: L2, bottom: L2 },
     nonprismatic: { segments: list({ length: L, var_length: U }) },
   }),

@@ -1,4 +1,4 @@
-// Which areas can crack in cracked load cases: the solver's rule (`elements` in solver/src/cracked.rs), for the
+// Which areas can crack in cracked load cases: the engine's rule (`elements` in engine/src/cracked_floors/elements.rs), for the
 // Floor Cracking window to say how many of the selected areas cannot.
 
 import { areaType } from "./objectTypes";

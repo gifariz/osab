@@ -1,9 +1,9 @@
 // Deck area sections: concrete on a steel deck (filled), the steel deck alone (unfilled) or a solid slab
 // analysed as a deck. A deck is always a one-way Membrane floor spanning along local axis 1. The same rules
-// as the solver's `Deck` (solver/src/model.rs): weight = concrete per area x the fill's unit weight + the
+// as the solver's `Deck` (solver/src/model/areas.rs): weight = concrete per area x the fill's unit weight + the
 // deck's unit weight; in-plane stiffness from the concrete above the ribs, the slab, or the shear thickness.
 
-import type { Key } from "../i18n";
+import type { Key } from "./messages";
 import type { AreaPropertyType, AreaSection, Deck, DeckType, Model } from "./types";
 
 export const DECK_TYPES: [DeckType, Key][] = [

@@ -1,7 +1,7 @@
-// Area geometry, the same rules as the solver (solver/src/area.rs, axes.rs), checked on the reference cases
-// (tests/area_axes_cases.json): corner order, local axes, floor/wall, shape checks.
+// Corner order, local axes, floor and wall classification, and shape checks follow the solver's rules.
+// See solver/src/geometry/area.rs, solver/src/geometry/axes.rs and tests/area_axes_cases.json.
 
-import { t } from "../i18n";
+import { message, type Message } from "./messages";
 import { add, cross, dot, norm, scale, sub, unit } from "./geometry";
 import type { Vec3 } from "./types";
 
@@ -112,21 +112,21 @@ function cornerAngles(xy: [number, number][]): number[] {
  * mean plane, a polygon is meshed on the surface through its edges); openings and null areas must be flat, and
  * editing keeps areas flat.
  */
-export function shapeProblem(p: Vec3[], meshed = false, warpedOk = false): string | null {
+export function shapeProblem(p: Vec3[], meshed = false, warpedOk = false): Message | null {
   const s = areaSize(p);
-  if (!(s > 1e-9)) return t("chk.areaDegenerate");
-  if (p.length === 3) return norm(cross(sub(p[1], p[0]), sub(p[2], p[0]))) > 1e-9 * s * s ? null : t("chk.areaCollinear");
-  if (!meshed && p.length !== 4) return t("chk.areaCorners", { n: p.length });
+  if (!(s > 1e-9)) return message("chk.areaDegenerate");
+  if (p.length === 3) return norm(cross(sub(p[1], p[0]), sub(p[2], p[0]))) > 1e-9 * s * s ? null : message("chk.areaCollinear");
+  if (!meshed && p.length !== 4) return message("chk.areaCorners", { n: p.length });
   const axes = areaAxes(p);
   const c = centroid(p);
   const off = Math.max(...p.map((q) => Math.abs(dot(sub(q, c), axes[2]))));
-  if (off > FLAT_TOL * s && !warpedOk) return t("chk.areaNotFlat");
+  if (off > FLAT_TOL * s && !warpedOk) return message("chk.areaNotFlat");
   const xy = localXY(p, axes);
   if (meshed) {
-    if (edgesCross(xy, 1e-6 * s)) return t("chk.areaEdgesCross");
-    return Math.abs(signedArea(xy)) > 1e-12 * s * s ? null : t("chk.areaCollinear");
+    if (edgesCross(xy, 1e-6 * s)) return message("chk.areaEdgesCross");
+    return Math.abs(signedArea(xy)) > 1e-12 * s * s ? null : message("chk.areaCollinear");
   }
-  if (cornerAngles(xy).some((a) => !(a > 1e-6 && a < 180 - 1e-6))) return t("chk.areaNotConvex");
+  if (cornerAngles(xy).some((a) => !(a > 1e-6 && a < 180 - 1e-6))) return message("chk.areaNotConvex");
   return null;
 }
 

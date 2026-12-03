@@ -4,15 +4,16 @@
 import { useState } from "react";
 
 import { getLang, t, tn } from "../../i18n";
+import { errorText } from "../../i18n/editError";
 import { deleteCaseResults, runAnalysis } from "../../actions";
 import { backend } from "../../ipc/backend";
 import { canCrack } from "../../model/crackable";
 import { EditError, convergeBy, setAreaCracking, setCracking, setFrameCracking, type ConvergeBy } from "../../model/ops";
 import { REBAR_E_DEFAULT, type Cracking, type CrackingBars } from "../../model/types";
 import type { UnitFormat } from "../../units/display";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
@@ -67,11 +68,11 @@ export function CrackingDialog() {
     const r = parseNumber(ratio);
     const [ct, cb, d] = [U.read(coverTop, "sectionLength", true), U.read(coverBottom, "sectionLength", true), U.read(diameter, "sectionLength")];
     const e = modulus.trim() ? U.read(modulus, "modulus") : undefined;
-    if (r === null || ct === null || cb === null || d === null || e === null) throw new EditError(t("dlg.enterNumbers"));
+    if (r === null || ct === null || cb === null || d === null || e === null) throw new EditError("dlg.enterNumbers");
     const bars = (b: BarTexts): CrackingBars | undefined => {
       if (!b.on) return undefined;
       const [a, s] = [U.read(b.area, "sectionArea"), U.read(b.spacing, "sectionLength")];
-      if (a === null || s === null) throw new EditError(t("dlg.enterNumbers"));
+      if (a === null || s === null) throw new EditError("dlg.enterNumbers");
       return { bar_area: a, spacing: s };
     };
     const c: Cracking = { min_tension_ratio: r, cover_top: ct, cover_bottom: cb, bar_diameter: d, ...(inner === "1" ? { inner } : {}) };
@@ -87,7 +88,7 @@ export function CrackingDialog() {
     if (designOn) {
       const f = U.read(fy, "stress");
       const plf = parseNumber(patternLive);
-      if (f === null || plf === null || plf < 0) throw new EditError(t("dlg.enterNumbers"));
+      if (f === null || plf === null || plf < 0) throw new EditError("dlg.enterNumbers");
       c.designed = { combos: designCombos, fy: f, ...(ignoreAxial ? { ignore_beneficial_axial: true } : {}) };
       // A file's phi stays; the pattern live load factor only when it is not the default.
       if (start.designed?.phi !== undefined) c.designed.phi = start.designed.phi;
@@ -96,7 +97,7 @@ export function CrackingDialog() {
     if (beams) {
       c.crack_beams = true;
       const [bt, bb] = [U.read(beamCoverTop, "sectionLength", true), U.read(beamCoverBottom, "sectionLength", true)];
-      if (bt === null || bb === null) throw new EditError(t("dlg.enterNumbers"));
+      if (bt === null || bb === null) throw new EditError("dlg.enterNumbers");
       c.beam_cover_top = bt;
       c.beam_cover_bottom = bb;
     }
@@ -107,7 +108,7 @@ export function CrackingDialog() {
     try {
       c = read();
     } catch (e) {
-      return setError(e instanceof Error ? e.message : String(e));
+      return setError(errorText(e));
     }
     // Only how the cases converge changed, after a run: the cracked cases' results (and the combinations
     // using them) are deleted, the others stay, and the user is asked to run again.

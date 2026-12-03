@@ -25,7 +25,7 @@ and what OSAB does differently: [docs/VERIFICATION.md](docs/VERIFICATION.md). Wh
 comes from: [docs/SOURCES.md](docs/SOURCES.md).
 
 ## Use the app
-- **Installer:** `OSAB_0.2.0_x64-setup.exe`, or the portable `OSAB-portable.exe` (needs WebView2,
+- **Installer:** `OSAB_0.3.0_x64-setup.exe`, or the portable `OSAB-portable.exe` (needs WebView2,
   which Windows 10/11 normally have). Both are built by CI on `main` (GitHub Actions artifact *OSAB-windows*,
   where the portable app is `osab-gui.exe`) or locally with `npm run app:build` (see below). The EXE is not
   code-signed yet, so Windows may warn the first time.
@@ -90,8 +90,11 @@ npm run e2e:web      # Playwright against that build (served at http://localhost
 ## Layout
 | Folder | What |
 |---|---|
-| `solver/` | Rust solver library (`osab-solver`) |
+| `solver/` | Rust solver library (`osab-solver`): the analysis model, load cases, results |
 | `mesh/` | Mesh step (`osab-mesh`): turns drawn floors and walls into analysis elements |
+| `engine/` | Runs (`osab-engine`): mesh step, then solver; results folders and the JSON commands the app and the command line share |
+| `design/` | Design rules (`osab-design`): the concrete rules cracked floor cases use |
+| `convert/` | Text model import and export (`osab-convert`) |
 | `web/` | The solver and mesh step as WebAssembly for the web demo |
 | `cli/` | `osab` developer command line |
 | `gui/` | Desktop app: React + three.js UI (`src/`), Tauri shell (`src-tauri/`), click test (`e2e/`) |
@@ -104,6 +107,7 @@ npm run e2e:web      # Playwright against that build (served at http://localhost
 - [docs/VERIFICATION.md](docs/VERIFICATION.md): benchmarks and differences
 - [docs/SOURCES.md](docs/SOURCES.md): where each modeling rule comes from
 - [docs/MODEL_FORMAT.md](docs/MODEL_FORMAT.md): model JSON, axes and sign conventions
+- [docs/EXTENDING.md](docs/EXTENDING.md): adding a mesher, an element, a lateral load code or a text format
 - [ROADMAP.md](ROADMAP.md): phases and what comes when
 
 ## Licence

@@ -7,7 +7,7 @@ import { t, tn } from "../../i18n";
 import { EditError, setFrameOutputStations } from "../../model/ops";
 import type { Frame, OutputStations } from "../../model/types";
 import { useStore } from "../../state/store";
-import { useUnits } from "../../units/format";
+import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
@@ -31,12 +31,12 @@ export function OutputStationsDialog() {
       let stations: OutputStations | null = null;
       if (mode === "spacing") {
         const s = U.read(spacing, "distance");
-        if (s === null) throw new EditError(t("err.outputSpacing"));
+        if (s === null) throw new EditError("err.outputSpacing");
         stations = { max_spacing: s };
       }
       if (mode === "number") {
         const n = parseNumber(count);
-        if (n === null) throw new EditError(t("err.outputNumber"));
+        if (n === null) throw new EditError("err.outputNumber");
         stations = { min_number: n };
       }
       return setFrameOutputStations(m, frames, stations);

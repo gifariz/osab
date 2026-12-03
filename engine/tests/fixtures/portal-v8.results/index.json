@@ -1,0 +1,15 @@
+{
+  "version": 8,
+  "engine": "osab 0.2.0",
+  "model_hash": "b9b10a42ffe26119",
+  "joints": 4,
+  "cases": [
+    {
+      "id": "DEAD"
+    },
+    {
+      "id": "WIND"
+    }
+  ],
+  "modes": 0
+}

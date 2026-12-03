@@ -2,7 +2,6 @@
 // Checked against reference values: A and I exact; rectangle shear areas exact and
 // J within 0.2%; I-section J within 0.2% and shear areas within 5% (the reference uses another method).
 
-import { t } from "../i18n";
 import type { Model, Section, SectionShape } from "./types";
 
 export type SectionProps = Pick<Section, "A" | "I22" | "I33" | "J" | "As2" | "As3">;
@@ -97,12 +96,4 @@ export function sectionRects(m: Model, sec: Section): SectionRect[] {
   let depth = Math.sqrt((12 * sec.I33) / sec.A);
   if (!(depth > 0) || !Number.isFinite(depth)) depth = Math.sqrt(Math.max(sec.A, 0));
   return [centred(depth, depth > 0 ? sec.A / depth : 0)];
-}
-
-/** Reasons the shape dimensions are not usable, or null when fine. */
-export function iSectionProblem(depth: number, flangeWidth: number, flangeThickness: number, webThickness: number): string | null {
-  if (![depth, flangeWidth, flangeThickness, webThickness].every((v) => v > 0)) return t("df.iDimsPositive");
-  if (2 * flangeThickness >= depth) return t("df.iFlangesThick");
-  if (webThickness > flangeWidth) return t("df.iWebWide");
-  return null;
 }

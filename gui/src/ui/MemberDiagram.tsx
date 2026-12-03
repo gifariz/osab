@@ -8,7 +8,8 @@ import type { Component, ElementResult, Station } from "../model/types";
 import { caseOf } from "../scene/buildResultsScene";
 import { fmt } from "../scene/format";
 import { useStore } from "../state/store";
-import { frameQuantity, useUnits } from "../units/format";
+import { frameQuantity } from "../units/format";
+import { useUnits } from "../units/useUnits";
 
 type Plane = "12" | "13" | "axial";
 

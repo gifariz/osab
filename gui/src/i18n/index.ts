@@ -3,6 +3,7 @@
 
 import { en, type Key } from "./en";
 import { id } from "./id";
+import type { Text } from "../model/messages";
 
 export type { Key };
 export type Lang = "en" | "id";
@@ -32,6 +33,19 @@ function fill(text: string, params?: Params) {
 
 export function t(key: Key, params?: Params): string {
   return fill(tables[current][key] ?? en[key], params);
+}
+
+/** Render deferred model text, including translated fragments inside placeholders. */
+export function messageText(text: Text, lang = current): string {
+  if (typeof text !== "object") return String(text);
+  if ("parts" in text) {
+    const separator = text.separator === undefined ? "" : messageText(text.separator, lang);
+    return text.parts.map((part) => messageText(part, lang)).join(separator);
+  }
+  const params = text.params && Object.fromEntries(
+    Object.entries(text.params).map(([name, value]) => [name, messageText(value, lang)]),
+  );
+  return lang === current ? t(text.key, params) : fill(tables[lang][text.key] ?? en[text.key], params);
 }
 
 /** Count text: uses `key + "_one"` when n is 1 and that key exists; `n` is passed as a parameter. */

@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 
-use osab_solver::cracked::{CrackedCase, Cracking, InnerLayer};
+use osab_solver::cracked::{CrackedCase, InnerLayer};
 
 use super::import::Ctx;
+use crate::core::cracking::{linear_cases, SlabPreferences};
 use crate::rules::Rec;
 use crate::text::keyword::{KeywordFile, Token};
 use crate::units::Dim as D;
@@ -73,16 +74,12 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
         }
     }
     if !beams && !raw.areas.values().any(|&marked| marked) {
-        for case in &mut ctx.model.load_cases {
-            if case.cracked.take().is_some() {
-                ctx.report.drop(
-                    "etabs.cracking.unmarked",
-                    "short-term cracked case without any marked floor or frame",
-                    "the case is the linear sum of its loads",
-                    Some(&case.id.0),
-                );
-            }
-        }
+        linear_cases(
+            &mut ctx.model,
+            &mut ctx.report,
+            "etabs.cracking.unmarked",
+            "short-term cracked case without any marked floor or frame",
+        );
         return;
     }
 
@@ -122,47 +119,28 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
         Some("A") => InnerLayer::One,
         _ => InnerLayer::Two,
     };
-    let missing: Vec<&str> = [
-        ("the top cover", cover_top),
-        ("the bottom cover", cover_bottom),
-        ("the bar size", diameter),
-    ]
-    .into_iter()
-    .filter_map(|(w, v)| v.is_none().then_some(w))
-    .collect();
+    let preferences = SlabPreferences {
+        cover_top,
+        cover_bottom,
+        diameter,
+        inner,
+    };
+    let missing: Vec<_> = preferences.missing().collect();
     if !missing.is_empty() {
-        let cases: Vec<String> = ctx
-            .model
-            .load_cases
-            .iter_mut()
-            .filter_map(|c| c.cracked.take().map(|_| c.id.0.clone()))
-            .collect();
-        for c in &cases {
-            ctx.report.drop(
-                "etabs.cracking.settings",
-                &format!(
-                    "short-term cracked cases without their bars: {} of the concrete slab design preference",
-                    missing.join(", ")
-                ),
-                "the case is the linear sum of its loads",
-                Some(c),
-            );
-        }
+        linear_cases(
+            &mut ctx.model,
+            &mut ctx.report,
+            "etabs.cracking.settings",
+            &format!(
+                "short-term cracked cases without their bars: {} of the concrete slab design preference",
+                missing.join(", ")
+            ),
+        );
         return;
     }
-    let settings = serde_json::json!({
-        "cover_top": cover_top,
-        "cover_bottom": cover_bottom,
-        "bar_diameter": diameter,
-    });
-    let Ok(mut c) = serde_json::from_value::<Cracking>(settings) else {
-        ctx.report
-            .internal
-            .push("the cracking settings could not be made".into());
+    let Some(cracking) = preferences.build(&mut ctx.report, beams, None) else {
         return;
     };
-    c.inner = inner;
-    c.crack_beams = beams;
     if beams {
         for (k, f) in ctx.model.frames.iter_mut().enumerate() {
             if raw.frames.get(&k) != Some(&true) && !f.section.0.is_empty() {
@@ -170,5 +148,5 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
             }
         }
     }
-    ctx.model.cracking = Some(c);
+    ctx.model.cracking = Some(cracking);
 }

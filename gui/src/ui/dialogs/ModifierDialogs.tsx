@@ -7,7 +7,7 @@ import { t, tn, type Key } from "../../i18n";
 import { setAreaModifiers } from "../../model/areaOps";
 import { setFrameModifiers } from "../../model/ops";
 import { AREA_MODIFIERS, FRAME_MODIFIERS, type AreaModifiers, type FrameModifiers } from "../../model/types";
-import { inputNumber } from "../../scene/format";
+import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 

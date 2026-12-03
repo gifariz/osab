@@ -5,13 +5,15 @@
 import { Component, type ReactNode } from "react";
 
 import { t } from "../i18n";
+import { errorText as errorMessage } from "../i18n/editError";
 import { useStore } from "../state/store";
 
 /** An error's message, with its first lines of stack when there is one (for reports). */
 export function errorText(e: unknown): string {
   if (e instanceof Error) {
+    const message = errorMessage(e);
     const stack = (e.stack ?? "").split("\n").slice(1, 4).map((l) => l.trim()).join(" | ");
-    return stack ? `${e.name}: ${e.message} (${stack})` : `${e.name}: ${e.message}`;
+    return stack ? `${e.name}: ${message} (${stack})` : `${e.name}: ${message}`;
   }
   return String(e);
 }
@@ -23,8 +25,8 @@ export function safely<T>(what: string, f: () => T, fallback: () => T): T {
   try {
     return f();
   } catch (e) {
-    console.error(e);
     const text = t("err.drawFailed", { what, msg: errorText(e) });
+    console.error(e);
     if (!reported.has(text)) {
       reported.add(text);
       // Not while React is drawing: the notice is a change of state of its own.

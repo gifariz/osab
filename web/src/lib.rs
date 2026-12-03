@@ -1,6 +1,6 @@
 //! OSAB in the browser: the mesh step and the solver as a WebAssembly module, the browser's twin of
 //! the desktop app's Tauri commands (`gui/src-tauri`) and of `osab api`. One call, JSON in, JSON out
-//! (`osab_mesh::api::call`), so all three answer alike.
+//! (`osab_engine::commands::call`), so all three answer alike.
 //!
 //! No wasm-bindgen: the page writes the command and the model (UTF-8) into buffers from [`alloc`],
 //! calls [`call`] and reads the reply at [`reply_ptr`] / [`reply_len`]. The glue is
@@ -66,7 +66,7 @@ pub extern "C" fn reply_len() -> usize {
 /// The reply to one call: `{"ok": ...}` or `{"error": report}`.
 pub fn reply_to(command: &str, input: &str, max_joints: usize) -> String {
     keep_panic_messages();
-    osab_mesh::api::call(command, input, (max_joints > 0).then_some(max_joints))
+    osab_engine::commands::call(command, input, (max_joints > 0).then_some(max_joints))
 }
 
 unsafe fn take(ptr: *mut u8, len: usize) -> Box<[u8]> {
@@ -81,7 +81,7 @@ fn keep_panic_messages() {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let report = ErrorReport::new("crash", format!("the solver stopped: {info}"));
-            let text = osab_mesh::api::reply::<()>(Err(report));
+            let text = osab_solver::api::reply::<()>(Err(report));
             REPLY.with(|r| {
                 if let Ok(mut r) = r.try_borrow_mut() {
                     *r = text;
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn answers_like_osab_api() {
-        for command in osab_mesh::api::COMMANDS {
+        for command in osab_engine::commands::COMMANDS {
             // `spectrum` takes a spectrum function, `section` a shape, not a model.
             let input = match command {
                 "spectrum" => r#"{"id": "RS", "points": [[0, 0.4], [1, 1]]}"#,
@@ -141,7 +141,7 @@ mod tests {
                 _ => PORTAL,
             };
             let reply = exported(command, input, 0);
-            let direct = osab_mesh::api::call(command, input, None);
+            let direct = osab_engine::commands::call(command, input, None);
             // The memory estimate holds the computer's free memory, read anew on each call: compare
             // the rest.
             let steady = |r: &str| {

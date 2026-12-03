@@ -1,4 +1,4 @@
-// The web demo (the app in a browser): the L-shaped floor example on the first visit, the welcome and the
+// The web demo (the app in a browser): the twisting tower example on the first visit, the welcome and the
 // example models, the notice in the status bar, saving by download and opening by upload, and the browser's
 // file-size check.
 
@@ -13,18 +13,19 @@ import { exampleIds, menu, openApp, newModelSteps, comparePublic } from "./helpe
 // A first visit: nothing in browser storage.
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test("every visit: the L-shaped floor example opens and matches the reference values; the welcome is under Help", async ({ page }) => {
+test("every visit: the twisting tower example opens and matches the reference values; the welcome is under Help", async ({ page }) => {
   await openApp(page);
-  await expect(page.locator("html")).toHaveAttribute("data-title", "B76 L-shaped floor.osab - OSAB");
+  await expect(page.locator("html")).toHaveAttribute("data-title", "B80 twisting tower.osab - OSAB");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".statusbar")).toContainText("Web demo");
   await page.keyboard.press("F5");
-  await expect(page.getByRole("status")).toContainText("Analysis complete. Equilibrium check passed.");
-  expect(await comparePublic(page, "b76_l_floor_offsets", exampleIds("b76_l_floor_offsets"))).toBeGreaterThan(0);
+  // The tower's run takes some 6 s in a browser (longer while other checks run).
+  await expect(page.getByRole("status")).toContainText("Analysis complete. Equilibrium check passed.", { timeout: 90_000 });
+  expect(await comparePublic(page, "b80_twisting_tower", exampleIds("b80_twisting_tower"))).toBeGreaterThan(0);
 
   // Every visit: a reload opens the example again. The welcome is under Help > Web Demo and in the status bar.
   await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-title", "B76 L-shaped floor.osab - OSAB");
+  await expect(page.locator("html")).toHaveAttribute("data-title", "B80 twisting tower.osab - OSAB");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await menu(page, "Help", "Web Demo");
   const welcome = page.getByRole("dialog", { name: "Welcome to the OSAB web demo" });
@@ -75,7 +76,7 @@ test("File > Open Example, Save downloads the model and Open loads it again", as
 
 test("a model file above 200 MB is refused", async ({ page }) => {
   await openApp(page);
-  await expect(page.locator("html")).toHaveAttribute("data-title", "B76 L-shaped floor.osab - OSAB");
+  await expect(page.locator("html")).toHaveAttribute("data-title", "B80 twisting tower.osab - OSAB");
   // A sparse file on disk: quick to make, and the upload is checked by size before it is read. In its own
   // folder, so runs side by side do not share it.
   const dir = mkdtempSync(join(tmpdir(), "osab-big-"));
@@ -90,7 +91,7 @@ test("a model file above 200 MB is refused", async ({ page }) => {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), menu(page, "File", "Open…")]);
   await chooser.setFiles(big);
   await expect(page.getByRole("status")).toContainText("osab-big.json is 201.0 MB; the browser version opens model files up to 200 MB.");
-  await expect(page.locator("html")).toHaveAttribute("data-title", "B76 L-shaped floor.osab - OSAB");
+  await expect(page.locator("html")).toHaveAttribute("data-title", "B80 twisting tower.osab - OSAB");
   rmSync(dir, { recursive: true, force: true });
 });
 

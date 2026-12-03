@@ -88,9 +88,10 @@ export function referenceChecks(results: Results, refs: RefValue[], ids: IdMap =
   };
   type Case = (typeof results.cases)[number];
   const tables = memo((c: Case) => ({
-    disp: byKey(c.displacements, (d) => d.node),
-    react: byKey(c.reactions, (d) => d.node),
-    members: byKey([...c.frames, ...(c.links ?? [])], (e) => e.element),
+    disp: byKey(c.displacements ?? [], (d) => d.node),
+    react: byKey(c.reactions ?? [], (d) => d.node),
+    // Kinds not fetched (compareResults asks only for those its values need) are missing.
+    members: byKey([...(c.frames ?? []), ...(c.links ?? [])], (e) => e.element),
     shellEl: byKey(c.shells ?? [], (x) => x.element),
     shellArea: byKey(c.shells ?? [], (x) => x.area),
   }));

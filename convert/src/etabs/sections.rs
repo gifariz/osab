@@ -12,24 +12,8 @@ use serde_json::json;
 
 use super::import::Ctx;
 use super::rules::SHELL_MODIFIER_KEYS;
+use crate::core::import_ctx::factors;
 use crate::rules::{Rec, Status};
-
-/// Reads factor keys into an array (1 where a key is missing); `None` when none is there.
-pub(super) fn factors<const N: usize>(
-    ctx: &mut Ctx,
-    rec: &mut Rec,
-    keys: &[&str; N],
-) -> Option<[f64; N]> {
-    let mut out = [1.0; N];
-    let mut any = false;
-    for (k, key) in keys.iter().enumerate() {
-        if let Some(v) = rec.take_number(key, &ctx.units, &mut ctx.report) {
-            out[k] = v;
-            any = true;
-        }
-    }
-    any.then_some(out)
-}
 
 /// `DIAPHRAGM`, `PIERNAME`, `SPANDRELNAME`.
 pub(super) fn names(ctx: &mut Ctx, rec: &mut Rec) {
@@ -156,7 +140,7 @@ fn from_extra(ctx: &mut Ctx, rec: &mut Rec, name: &str, material: &str, what: &s
     let Some(e) = ctx.extra.as_ref().and_then(|x| x.section(name)).cloned() else {
         return false;
     };
-    if ctx.held.contains_key(&("material", material.to_string())) {
+    if ctx.is_held("material", material) {
         return false;
     }
     // No area: the program itself has no properties for it (a section designer section without shapes, measured
@@ -184,7 +168,7 @@ fn from_extra(ctx: &mut Ctx, rec: &mut Rec, name: &str, material: &str, what: &s
     if let Some(z) = rec.take_yes("AUTORIGIDZONEAREA", &mut ctx.report) {
         s.stiff_zone = z;
     }
-    if let Some(m) = factors(ctx, rec, &MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
         s.modifiers = FrameModifiers::from_array(m);
     }
     // The shape's own dimensions (thickness, radius, lip, ...): the properties stand for them.
@@ -226,7 +210,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
     }
     // Modifiers of an encased section still waiting for its embedded section.
     if ctx.encased.contains_key(&name) && !rec.has("MATERIAL") && !rec.has("SHAPE") {
-        if let Some(m) = factors(ctx, rec, &MODIFIER_KEYS) {
+        if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
             if let Some((s, _)) = ctx.encased.get_mut(&name) {
                 s.modifiers = FrameModifiers::from_array(m);
             }
@@ -238,7 +222,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
         return;
     }
     if !rec.has("MATERIAL") && !rec.has("SHAPE") {
-        let mods = factors(ctx, rec, &MODIFIER_KEYS);
+        let mods = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS);
         match (ctx.sections.get(&name), mods) {
             (Some(&i), Some(m)) => ctx.model.sections[i].modifiers = FrameModifiers::from_array(m),
             (None, Some(_)) => ctx.report.unknown(
@@ -324,7 +308,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
         .or_else(|| rec.take_text("ENCASEMENTMATERIAL"))
         .map(str::to_string);
     for m in std::iter::once(&material).chain(fill.as_ref()) {
-        if let Some(h) = ctx.held.get(&("material", m.clone())) {
+        if let Some(h) = ctx.held.definitions.get(&("material", m.clone())) {
             let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
             return hold(ctx, rec, &rule, what, effect);
         }
@@ -387,7 +371,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
     if let Some(z) = rec.take_yes("AUTORIGIDZONEAREA", &mut ctx.report) {
         s.stiff_zone = z;
     }
-    if let Some(m) = factors(ctx, rec, &MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
         s.modifiers = FrameModifiers::from_array(m);
     }
     if shape.starts_with("Concrete Encasement") {
@@ -457,10 +441,13 @@ pub(super) fn nonprismatic(ctx: &mut Ctx, rec: &mut Rec) {
     };
     let held = ctx
         .held
+        .definitions
         .get(&("frame section", name.clone()))
         .map(|h| h.rule.clone());
     if let Some(why) = problem {
-        ctx.held.remove(&("frame section", name.clone()));
+        ctx.held
+            .definitions
+            .remove(&("frame section", name.clone()));
         ctx.hold(
             "frame section",
             &name,
@@ -472,7 +459,9 @@ pub(super) fn nonprismatic(ctx: &mut Ctx, rec: &mut Rec) {
     }
     match held.as_deref() {
         Some("nonprismatic.no-segments") => {
-            ctx.held.remove(&("frame section", name.clone()));
+            ctx.held
+                .definitions
+                .remove(&("frame section", name.clone()));
         }
         Some(_) => return,
         None => {}
@@ -496,7 +485,7 @@ pub(super) fn nonprismatic(ctx: &mut Ctx, rec: &mut Rec) {
 /// After every record: nonprismatic sections held back (no segments, or a segment the model cannot take) leave
 /// the model; their frames were left out with them.
 pub(super) fn finish_nonprismatic(ctx: &mut Ctx) {
-    let held = &ctx.held;
+    let held = &ctx.held.definitions;
     ctx.model.sections.retain(|s| {
         s.nonprismatic.is_none() || !held.contains_key(&("frame section", s.id.0.clone()))
     });
@@ -630,7 +619,11 @@ fn embedded(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
         .and_then(|&i| ctx.model.sections[i].shape.clone())
         .filter(|c| c["type"] == "i");
     let Some(core) = core else {
-        if let Some(h) = ctx.held.get_mut(&("frame section", name.to_string())) {
+        if let Some(h) = ctx
+            .held
+            .definitions
+            .get_mut(&("frame section", name.to_string()))
+        {
             h.what = format!("frame section {name} (embedded section {core_name}: not an I shape)");
         }
         return;
@@ -638,7 +631,9 @@ fn embedded(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
     if let Some(shape) = s.shape.as_mut() {
         shape["core"] = core;
     }
-    ctx.held.remove(&("frame section", name.to_string()));
+    ctx.held
+        .definitions
+        .remove(&("frame section", name.to_string()));
     ctx.section_material.insert(name.to_string(), material);
     ctx.sections
         .insert(name.to_string(), ctx.model.sections.len());
@@ -662,7 +657,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
         return;
     }
     if !rec.has("PROPTYPE") && !rec.has("MATERIAL") {
-        let mods = factors(ctx, rec, &SHELL_MODIFIER_KEYS);
+        let mods = factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS);
         match (ctx.area_sections.get(&name), mods) {
             (Some(&i), Some(m)) => {
                 let s = &mut ctx.model.area_sections[i];
@@ -734,7 +729,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
             None => rec.unknown_value("SLABTYPE", v, &mut ctx.report),
         }
     }
-    if let Some(h) = ctx.held.get(&("material", material.clone())) {
+    if let Some(h) = ctx.held.definitions.get(&("material", material.clone())) {
         let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
         ctx.hold("area section", &name, &rule, what, effect);
         rec.take_all();
@@ -765,7 +760,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
             ));
         }
     }
-    if let Some(m) = factors(ctx, rec, &SHELL_MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS) {
         s.modifiers = AreaModifiers::from_array(m);
     }
     // A Stiff slab: the reference program writes the fixed stiff-slab factors as its modifiers; OSAB applies
@@ -804,7 +799,7 @@ fn deck(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
     let material = conc.clone().or_else(|| steel.clone()).unwrap_or_default();
     let steel = steel.or(conc).unwrap_or_default();
     for m in [&material, &steel] {
-        if let Some(h) = ctx.held.get(&("material", m.clone())) {
+        if let Some(h) = ctx.held.definitions.get(&("material", m.clone())) {
             let (rule, what, effect) = (h.rule.clone(), h.what.clone(), h.effect.clone());
             ctx.hold("area section", name, &rule, what, effect);
             rec.take_all();
@@ -834,7 +829,7 @@ fn deck(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
     }))
     .expect("a deck section");
     s.deck = Some(d);
-    if let Some(m) = factors(ctx, rec, &SHELL_MODIFIER_KEYS) {
+    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS) {
         s.modifiers = AreaModifiers::from_array(m);
     }
     ctx.area_sections

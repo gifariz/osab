@@ -9,6 +9,7 @@ use osab_solver::Id;
 use super::import::Ctx;
 use super::objects::{is_floor, object_of};
 use super::rules::SHELL_MODIFIERS;
+use crate::core::import_ctx::factors;
 use crate::rules::RowReader;
 
 const DOFS: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
@@ -325,7 +326,7 @@ pub(super) fn area(ctx: &mut Ctx, row: &mut RowReader) {
             }
         }
         _ => {
-            if let Some(m) = ctx.factors(row, &SHELL_MODIFIERS) {
+            if let Some(m) = factors(row, &ctx.units, &mut ctx.report, &SHELL_MODIFIERS) {
                 ctx.model.areas[ai].modifiers = AreaModifiers::from_array(m);
             }
         }
