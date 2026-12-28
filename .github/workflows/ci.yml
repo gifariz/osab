@@ -22,7 +22,8 @@ jobs:
           df -h /
           nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # A fixed version: a new Rust release can bring new lint rules, which would fail the check without a change here.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
       - run: cargo fmt --check
@@ -46,7 +47,7 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: gui/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
           targets: wasm32-unknown-unknown
