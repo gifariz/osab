@@ -1,4 +1,4 @@
-// Options > Beam Torsion by clicking: three cantilever beams under a tip torque, concrete with a section
+// Analyze > Other Options, Beam Torsion, by clicking: three cantilever beams under a tip torque, concrete with a section
 // torsion modifier of 1, concrete with 0.5 and steel. With the factor 0.1 only the first beam's torsional
 // stiffness is cut (its tip rotation grows tenfold); the others keep theirs, and the run's notes say one
 // concrete beam takes the factor.
@@ -47,10 +47,15 @@ test("the beam torsion factor acts on the concrete beam whose section's torsion 
   expect(before.rx.every((v) => v > 0)).toBe(true);
   expect(before.notes.some((n) => n.includes("Beam torsion factor"))).toBe(false);
 
-  await menu(page, "Options", "Beam Torsion");
-  const dlg = page.getByRole("dialog", { name: "Beam Torsion" });
+  // Beam Torsion is in Analyze > Other Options now, no longer in the Options menu.
+  await page.locator(".menubar").getByRole("button", { name: "Options", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /Beam Torsion/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await menu(page, "Analyze", "Other Options");
+  const dlg = page.getByRole("dialog", { name: "Other Options" });
+  await expect(dlg.getByRole("heading", { name: "Beam Torsion" })).toBeVisible();
   const on = dlg.getByLabel("Concrete beams whose section's torsion modifier is 1 take a torsion factor", { exact: true });
-  await expect(dlg.locator(".hint")).toContainText("times the frame's own torsion modifier");
+  await expect(dlg.locator(".hint").filter({ hasText: "Concrete beams" })).toContainText("times the frame's own torsion modifier");
   await on.check();
   await dlg.getByLabel("Torsion factor", { exact: true }).fill("0.1");
   if (process.env.OSAB_SHOTS) await page.screenshot({ path: `${process.env.OSAB_SHOTS}/beam-torsion.png` });

@@ -24,17 +24,23 @@ use crate::panels;
 use crate::points::Points;
 use crate::tri;
 
+mod apart;
 mod diaphragms;
 mod elements;
 mod faces;
 mod finish;
 mod frames;
 mod grids;
+mod hinges;
 mod joints;
 mod loads;
 mod planes;
 mod segments;
+mod stages;
+mod through;
 mod walls;
+
+pub use hinges::hinge_damping_segments;
 
 use diaphragms::{null_floor_diaphragms, own_joints_by_corners_only};
 use elements::body_of;
@@ -157,6 +163,7 @@ struct Build<'a> {
     seg_graded: BTreeMap<(usize, usize), Option<usize>>,
     seg_pts: HashMap<(usize, usize), Vec<usize>>,
     // Elements, close points, frame crossings.
+    one_point: Vec<(usize, usize)>,
     body: Vec<usize>,
     supported_body: HashSet<usize>,
     ties: Vec<(usize, usize)>,
@@ -181,6 +188,7 @@ struct Build<'a> {
     frame_info: Vec<MeshElement>,
     piece_of: HashMap<Id, Vec<(Id, f64, f64)>>,
     split_offsets: HashMap<Id, [f64; 2]>,
+    hinge_links: BTreeMap<Id, (Id, usize)>,
     named: Vec<(usize, Id)>,
     host_of_area: HashMap<&'a Id, usize>,
     plans: HashMap<usize, panels::Plan>,
@@ -245,6 +253,14 @@ pub(crate) fn model_tol(xyz: &[Vec3]) -> f64 {
     1e-6 * span
 }
 
+/// The distance within which the mesh takes a joint as on a line, and two points as one: 1e-6 of the model's size, and at
+/// least the distance within which a joint is tied to an area's edge (0.1 mm), in both directions of the plane. With
+/// coordinates rounded to that, a joint drawn on an edge lies a little off it, and objects that touch would come apart.
+pub(crate) fn mesh_tol(model: &Model, xyz: &[Vec3]) -> f64 {
+    let both = std::f64::consts::SQRT_2;
+    model_tol(xyz).max(both * model.edge_tie().min(0.1 * model.units.frame_join()))
+}
+
 /// Runs the mesh step. A model with `"mesh": "off"` is read as every area set to no mesh (one element
 /// each). Areas with a stored mesh keep it (see [`crate::stored`]).
 pub fn mesh(model: &Model) -> Result<Meshed, Error> {
@@ -252,6 +268,9 @@ pub fn mesh(model: &Model) -> Result<Meshed, Error> {
     let (fitted, load_note) = model.with_fitted_frame_loads();
     let model = &*crate::section::resolve(&fitted)?;
     // Groups name the model's objects; the analysis model has others (pieces) and needs none.
+    model.check_stages()?;
+    let expanded = model.with_patterns()?;
+    let model = &*expanded;
     let model = &*if model.groups.is_empty() {
         std::borrow::Cow::Borrowed(model)
     } else {
@@ -260,10 +279,31 @@ pub fn mesh(model: &Model) -> Result<Meshed, Error> {
         m.groups.clear();
         std::borrow::Cow::Owned(m)
     };
-    let model = &*model.with_patterns()?;
+
     let drawn = model;
     let (zoned, zone_note) = crate::stiff_zone::add(model)?;
     let model = &*zoned;
+    // A stored subdivision must not change a fiber hinge's length or multiplicity.
+    let mut without_stored;
+    let model = if model.areas.iter().any(|a| {
+        a.user_mesh.is_some()
+            && model
+                .area_section(&a.section)
+                .is_some_and(|s| model.area_has_fiber_wall(a, s))
+    }) {
+        without_stored = model.clone();
+        for a in &mut without_stored.areas {
+            if model
+                .area_section(&a.section)
+                .is_some_and(|s| model.area_has_fiber_wall(a, s))
+            {
+                a.user_mesh = None;
+            }
+        }
+        &without_stored
+    } else {
+        model
+    };
     let mut m = if model.areas.iter().any(|a| a.user_mesh.is_some()) {
         let mut clock = osab_solver::timing::Clock::new();
         let (work, stored) = crate::stored::expand(model)?;
@@ -276,11 +316,13 @@ pub fn mesh(model: &Model) -> Result<Meshed, Error> {
     } else {
         mesh_objects(model)?
     };
+    stages::finish(drawn, &mut m)?;
     wall_sections(model, &mut m);
     own_joints_by_corners_only(drawn, &mut m.model);
     null_floor_diaphragms(drawn, &mut m.model);
     m.notes.extend(load_note);
     m.notes.extend(zone_note);
+    m.notes.extend(through::note(drawn, &m));
     // The stiff zones' corner joints are not the user's: list them with the joints the mesh step made.
     if model.nodes.len() > drawn.nodes.len() {
         let drawn_ids: HashSet<&Id> = drawn.nodes.iter().map(|n| &n.id).collect();
@@ -298,6 +340,9 @@ pub fn mesh(model: &Model) -> Result<Meshed, Error> {
             });
         }
     }
+    let mut clock = osab_solver::timing::Clock::new();
+    m.notes.extend(apart::note(&m));
+    clock.lap("mesh: objects that lie apart");
     Ok(m)
 }
 
@@ -365,10 +410,15 @@ fn mesh_objects(model: &Model) -> Result<Meshed, Error> {
         }
     }
     let xyz: Vec<Vec3> = obj.nodes.iter().map(coords).collect();
-    let tol = model_tol(&xyz);
+    let tol = mesh_tol(&obj, &xyz);
     let mut points = Points::new(tol);
+    // Drawn joints so close that they are one point of the mesh: the first of them, and the other.
+    let mut one_point = Vec::new();
     for (i, p) in xyz.iter().enumerate() {
-        points.add_joint(*p, i);
+        let at = points.add_joint(*p, i);
+        if let Some(first) = points.joint[at].filter(|&j| j != i) {
+            one_point.push((first, i));
+        }
     }
 
     clock.lap("mesh: setup");
@@ -383,6 +433,7 @@ fn mesh_objects(model: &Model) -> Result<Meshed, Error> {
         xyz,
         tol,
         points,
+        one_point,
         active: HashSet::new(),
         joint_boxes: Boxes::new(Vec::new()),
         held: HashSet::new(),
@@ -432,6 +483,7 @@ fn mesh_objects(model: &Model) -> Result<Meshed, Error> {
         frame_info: Vec::new(),
         piece_of: HashMap::new(),
         split_offsets: HashMap::new(),
+        hinge_links: BTreeMap::new(),
         named: Vec::new(),
         host_of_area: HashMap::new(),
         plans: HashMap::new(),
@@ -453,8 +505,9 @@ fn mesh_objects(model: &Model) -> Result<Meshed, Error> {
     segments::frame_crossings(&mut build);
     joints::analysis_joints(&mut build);
     joints::shells(&mut build);
-    frames::frames(&mut build);
+    frames::frames(&mut build)?;
     loads::membrane_transfer(&mut build)?;
+    stages::floors(&build)?;
     loads::loads(&mut build)?;
     loads::edge_restraints(&mut build)?;
     Ok(finish::finish(build))
@@ -477,7 +530,7 @@ fn joints_to_pass_through(build: &mut Build<'_>) {
     let mut active: HashSet<usize> = HashSet::new();
     // *Include in mesh* off counts only for a frame lying in an area's plane (a beam in a floor); a frame
     // that only ends at a floor (a hanging column) still has the floor meshed through its end
-    // (docs/phases/DISCONNECT_STUDY.md, probe 3).
+    //.
     let in_an_area_plane = |f: &Frame| -> bool {
         let (a, b) = (xyz[node_index[&f.nodes[0]]], xyz[node_index[&f.nodes[1]]]);
         obj.areas.iter().filter(|x| x.nodes.len() >= 3).any(|x| {
@@ -534,7 +587,7 @@ fn joints_to_pass_through(build: &mut Build<'_>) {
     }
     // For the Rectangular floor mesh: joints held by something other than frames, the other ends of each
     // joint's frames, and the areas each joint is a corner of. A null frame's end j (in end order)
-    // counts as held: its lines are kept like a column's (probe findings 2h).
+    // counts as held: its lines are kept like a column's.
     let on_frame: HashSet<usize> = obj
         .frames
         .iter()

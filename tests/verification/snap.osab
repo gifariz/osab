@@ -1,0 +1,213 @@
+{
+ "version": 5,
+ "title": "A shallow truss of two hinged bars that snaps through",
+ "dimension": "3D",
+ "units": {
+  "force": "kN",
+  "length": "m"
+ },
+ "materials": [
+  {
+   "id": "elastic",
+   "E": 200000000.0,
+   "nu": 0.25,
+   "weight": 0
+  }
+ ],
+ "sections": [
+  {
+   "id": "bar",
+   "A": 0.0001,
+   "I22": 8.333333333333335e-10,
+   "I33": 8.333333333333335e-10,
+   "J": 1.40885416666667e-09,
+   "depth": 0.01,
+   "width": 0.01,
+   "As2": 8.333333333333333e-05,
+   "As3": 8.333333333333333e-05
+  }
+ ],
+ "nodes": [
+  {
+   "id": "j0",
+   "x": -1.0,
+   "y": 0.0,
+   "z": 3.0
+  },
+  {
+   "id": "j1",
+   "x": 0.0,
+   "y": 0.0,
+   "z": 3.1
+  },
+  {
+   "id": "j2",
+   "x": 1.0,
+   "y": 0.0,
+   "z": 3.0
+  }
+ ],
+ "supports": [
+  {
+   "node": "j0",
+   "fix": [
+    "ux",
+    "uy",
+    "uz",
+    "rx",
+    "ry",
+    "rz"
+   ]
+  },
+  {
+   "node": "j1",
+   "fix": [
+    "ux",
+    "uy",
+    "rx",
+    "ry",
+    "rz"
+   ]
+  },
+  {
+   "node": "j2",
+   "fix": [
+    "ux",
+    "uy",
+    "uz",
+    "rx",
+    "ry",
+    "rz"
+   ]
+  }
+ ],
+ "frames": [
+  {
+   "id": "f0",
+   "type": "frame",
+   "nodes": [
+    "j0",
+    "j1"
+   ],
+   "material": "elastic",
+   "section": "bar",
+   "releases": {
+    "i": [
+     "M2",
+     "M3"
+    ],
+    "j": [
+     "M2",
+     "M3"
+    ]
+   }
+  },
+  {
+   "id": "f1",
+   "type": "frame",
+   "nodes": [
+    "j2",
+    "j1"
+   ],
+   "material": "elastic",
+   "section": "bar",
+   "releases": {
+    "i": [
+     "M2",
+     "M3"
+    ],
+    "j": [
+     "M2",
+     "M3"
+    ]
+   }
+  }
+ ],
+ "load_patterns": [
+  {
+   "id": "one",
+   "type": "other",
+   "node_loads": [
+    {
+     "node": "j1",
+     "fz": -1.0
+    }
+   ],
+   "frame_loads": [],
+   "self_weight": 0
+  },
+  {
+   "id": "force",
+   "type": "other",
+   "node_loads": [
+    {
+     "node": "j1",
+     "fz": -8.38391818919803
+    }
+   ],
+   "frame_loads": [],
+   "self_weight": 0
+  }
+ ],
+ "load_cases": [
+  {
+   "id": "PUSHED",
+   "loads": [
+    {
+     "pattern": "one",
+     "scale": 1
+    }
+   ],
+   "nonlinear": {
+    "geometry": "large",
+    "tolerance": 1e-10,
+    "control": {
+     "type": "displacement",
+     "joint": "j1",
+     "dof": "UZ",
+     "target": -0.2
+    },
+    "save": {
+     "min_steps": 100,
+     "max_steps": 400
+    }
+   }
+  },
+  {
+   "id": "FORCE",
+   "loads": [
+    {
+     "pattern": "force",
+     "scale": 1
+    }
+   ],
+   "nonlinear": {
+    "geometry": "large",
+    "tolerance": 1e-09,
+    "save": {
+     "min_steps": 10,
+     "max_steps": 40
+    }
+   }
+  },
+  {
+   "id": "FORCE11",
+   "loads": [
+    {
+     "pattern": "force",
+     "scale": 1
+    }
+   ],
+   "nonlinear": {
+    "geometry": "large",
+    "tolerance": 1e-09,
+    "save": {
+     "min_steps": 11,
+     "max_steps": 44
+    }
+   }
+  }
+ ],
+ "mesh": "off",
+ "on_instability": "stop"
+}

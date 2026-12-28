@@ -48,6 +48,15 @@ pub struct AreaSection {
     /// (docs/elements/STIFF_ZONE.md).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stiff_zone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_reinforcement: Option<super::WallReinforcement>,
+    /// The bars that hold back creep and shrinkage in its plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creep_reinforcement: Option<CreepReinforcement>,
+    /// Hinge assignments from the hinge library, inherited by areas of this section unless
+    /// an area carries its own `hinges` list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hinges: Vec<super::AreaHinge>,
 }
 
 /// Property type of an area section.
@@ -208,13 +217,26 @@ pub struct Area {
     /// Spandrel label (one of `spandrel_labels`); used on vertical walls only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spandrel: Option<Id>,
-    /// Consider in cracked load cases: `false` keeps this floor at its full stiffness there; missing =
-    /// yes for every floor that can crack.
+    /// Consider in cracked load cases (a floor that can crack): `true` cracks it there, `false` keeps it at its
+    /// full stiffness. Missing = no from file format 4 on, yes in older files ([`Model::cracking_by_default`]).
+    ///
+    /// [`Model::cracking_by_default`]: crate::model::Model::cracking_by_default
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cracking: Option<bool>,
     /// Shell load set (one of `shell_load_sets`): its loads act on this area, downward, in their patterns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_set: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_reinforcement: Option<super::WallReinforcement>,
+    /// The bars that hold back creep and shrinkage in its plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creep_reinforcement: Option<CreepReinforcement>,
+    /// Hinge assignments from the hinge library; replaces `area_sections[].hinges` as a whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hinges: Vec<super::AreaHinge>,
+    /// Set by the mesh step on elements of a meshed area: the drawn area object.
+    #[serde(skip)]
+    pub object: Option<Id>,
 }
 
 /// Which face of a shell lies on the plane of its joints (its cardinal point).
@@ -238,6 +260,78 @@ pub struct AreaInsertion {
     /// bending couple). Off (the default), the offset moves the drawing only.
     #[serde(default, skip_serializing_if = "is_false")]
     pub transform: bool,
+}
+
+/// Whether the mesh step ties joints lying on an edge of a shell element to that edge (edge constraints).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EdgeTies {
+    #[default]
+    On,
+    /// No edge constraints: such joints are left loose, and the mesh step lists them in a warning.
+    Off,
+}
+
+/// Whether shells have a drilling stiffness (about their normal), model-wide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrillingStiffness {
+    /// The membrane's drilling field and penalty, and the frame-to-wall springs.
+    #[default]
+    On,
+    /// No shell resists a joint's turn about its normal, and frames meeting walls get no frame-to-wall
+    /// spring: a joint nothing else turns is restrained automatically about it (listed in the notes).
+    Off,
+}
+
+/// Whether the walls' material couples their two in-plane directions by Poisson's ratio, model-wide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WallPoisson {
+    /// Each wall element as its material says.
+    #[default]
+    On,
+    /// Every wall element (an area sloping at least the wall slope, `angle_limits.beam_floor`), whatever its
+    /// type, without the Poisson coupling of its two in-plane directions, membrane and plate: an isotropic
+    /// material E, nu becomes e1 = e2 = E with the same G = E / 2 (1 + nu), in plane and across; an orthotropic
+    /// one keeps its moduli with u12 = 0. Floors keep their material.
+    Off,
+}
+
+/// Which element formulation wall areas use, model-wide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WallElement {
+    /// The standard shell element (the default).
+    #[default]
+    Shell,
+    /// Simplified rectangular wall element: five uncoupled in-plane deformation modes (no Poisson
+    /// coupling) and edge-averaged two-way out-of-plane bending with bilinear twist; rectangles only.
+    Simplified,
+}
+
+/// Which element formulation floor areas use, model-wide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SlabElement {
+    /// The standard shell element (the default).
+    #[default]
+    Shell,
+    /// Simplified rectangular slab element: 2x2 Gauss bending with isotropic plate stiffness and
+    /// selectively reduced shear Q4 membrane with isotropic plane-stress stiffness; rectangles only.
+    Simplified,
+}
+
+/// What the insertion offsets of frames and areas do, model-wide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InsertionOffsets {
+    /// As each frame and area says (its insertion's `transform`).
+    #[default]
+    AsAssigned,
+    /// Every insertion point and joint offset moves the drawing only: each element runs between its joints
+    /// (no rigid arms), whatever its insertion's `transform`.
+    DrawingOnly,
 }
 
 /// A mesh stored on an area: joint coordinates and elements (3 or 4 indices into `joints`, in order
@@ -360,4 +454,17 @@ pub struct EdgeConstraint {
     /// The two corners of the edge (consecutive corners of the area, either order).
     pub edge: [Id; 2],
     pub node: Id,
+}
+
+/// The bars of a wall or slab that count for creep and shrinkage, as ratios of the concrete's area.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CreepReinforcement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizontal: Option<f64>,
+    #[serde(rename = "E", default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<f64>,
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }

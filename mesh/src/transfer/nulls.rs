@@ -1,5 +1,5 @@
-//! Loads that reach the floor without elements of their own (Phase 3b step 6g, docs/phases/PHASE3B_PLAN.md,
-//! probe findings 2h): joint loads on joints left out of the mesh (*Include in mesh* = No, the
+//! Loads that reach the floor without elements of their own (Phase 3b step 6g):
+//! joint loads on joints left out of the mesh (*Include in mesh* = No, the
 //! default for a joint with nothing attached), and loads on null frames and null areas (section or
 //! property "None"). They go into the shell elements under them as consistent loads: every force
 //! and moment component times the element's shape functions (bilinear on quads, linear on triangles),
@@ -63,6 +63,8 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
                 .any(|l| null_areas.contains_key(&l.area))
     });
     let floor = needed.then(|| Floor::new(am, tol));
+    // How much of a line load's length may lie beside the floor and the load still count as carried.
+    let slack = 1e3 * crate::build::model_tol(&obj.nodes.iter().map(coords).collect::<Vec<_>>());
     let floor = || floor.as_ref().expect("indexed when a load needs it");
     let mut moved: Vec<String> = Vec::new();
     let mut lost: Vec<String> = Vec::new();
@@ -144,7 +146,7 @@ pub fn transfer(obj: &Model, am: &mut Model, tol: f64) -> (Vec<Id>, Vec<String>)
                         _ => *w,
                     };
                     let (sh, carried) = floor().along(a, b, s / len, e / len, *w, w2);
-                    (sh, dir(d), carried >= (e - s) - 1e3 * tol)
+                    (sh, dir(d), carried >= (e - s) - slack)
                 }
                 FrameLoad::Point { dir: d, p, at, .. } => {
                     let q = axes::add(a, axes::scale(axes::sub(b, a), at / len));
@@ -451,8 +453,7 @@ impl Floor {
             }
         };
         // A stretch along an edge shared by two elements goes to the one whose edge there is longer: the
-        // coarser one, without the joints of the finer one hanging on it (probes n_nl_order and
-        // n_nl_order_m).
+        // coarser one, without the joints of the finer one hanging on it.
         let edge_len = |e: &Elem, q: P2| -> f64 {
             let n = e.p2.len();
             (0..n)

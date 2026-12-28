@@ -1,4 +1,4 @@
-// Shell stresses (ROADMAP 19w): the Results pane's shell components include stresses at the top and bottom faces
+// Shell stresses: the Results pane's shell components include stresses at the top and bottom faces
 // (from the element's forces and its section's thickness), principal and von Mises stresses, and transverse shear.
 
 import { expect, test } from "@playwright/test";

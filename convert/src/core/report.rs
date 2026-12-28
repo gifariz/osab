@@ -1,5 +1,5 @@
 //! The import and export report: what was converted, what was not and why. Nothing a conversion leaves out
-//! goes unreported (docs/phases/CONVERTER_PLAN.md, section 8).
+//! goes unreported.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,6 +55,17 @@ pub struct NotConverted {
     pub combos: Vec<String>,
 }
 
+/// A dropped or defaulted item on a nonlinear model that changes a strength, a stiffness,
+/// a hysteresis, a limit or the damping. Shown first in the report; the underlying row also stays
+/// in `not_converted` or `ignored`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Warning {
+    pub rule: String,
+    pub what: String,
+    pub effect: String,
+    pub count: usize,
+}
+
 /// A known item with no effect on OSAB's results: an **ignore** rule.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ignored {
@@ -98,13 +109,15 @@ pub struct NotWritten {
 /// A not-written line's `what` in words: the model file's field paths ("load_patterns[].wind.area_cp") as the
 /// part and the field ("load patterns: wind pressure coefficients").
 pub fn in_words(what: &str) -> String {
-    const PARTS: [(&str, &str); 19] = [
+    const PARTS: [(&str, &str); 21] = [
         ("load_patterns[].", "load patterns: "),
         ("load_cases[].", "load cases: "),
         ("load_combinations[].", "load combinations: "),
         ("area_sections[].", "area sections: "),
         ("line_spring_props[].", "line spring properties: "),
         ("link_properties[].", "link properties: "),
+        ("hinge_properties[].", "hinge properties: "),
+        ("time_functions[].", "time functions: "),
         ("sections[].", "frame sections: "),
         ("materials[].", "materials: "),
         ("groups[].", "groups: "),
@@ -162,6 +175,9 @@ pub fn in_words(what: &str) -> String {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
+    /// Warnings promoted to the top on nonlinear models (empty and omitted on linear models).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
     pub source: Source,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<Unknown>,
@@ -191,6 +207,9 @@ pub struct Report {
     /// takes back when the extra file stands for it ([`Report::undrop`]). Not written.
     #[serde(skip)]
     pub(crate) dropped: Vec<(String, String)>,
+    /// Explicit warnings always placed at the top of `warnings` (e.g. approximate conversions).
+    #[serde(skip)]
+    explicit_warnings: Vec<Warning>,
 }
 
 impl Report {
@@ -321,6 +340,60 @@ impl Report {
         self.notes.push(text.into());
     }
 
+    /// Records an explicit top-level warning (placed first in `warnings`, even for converted items
+    /// that are not in `not_converted`).
+    pub fn warn(&mut self, rule: &str, what: &str, effect: &str, count: usize) {
+        if let Some(w) = self
+            .explicit_warnings
+            .iter_mut()
+            .find(|w| w.rule == rule && w.what == what)
+        {
+            w.count += count;
+            return;
+        }
+        self.explicit_warnings.push(Warning {
+            rule: rule.into(),
+            what: what.into(),
+            effect: effect.into(),
+            count,
+        });
+    }
+
+    /// Promotes warning-flagged rules from `not_converted` (and `ignored`, e.g. unused nonlinear
+    /// material curves) to `warnings` when the imported model is nonlinear. Linear models get no
+    /// promoted warnings (explicit warnings are always kept).
+    pub fn populate_warnings(&mut self, model: &osab_solver::Model, warns: impl Fn(&str) -> bool) {
+        self.warnings = self.explicit_warnings.clone();
+        if !is_nonlinear_model(model) {
+            return;
+        }
+        for d in &self.not_converted {
+            if warns(&d.rule) {
+                self.warnings.push(Warning {
+                    rule: d.rule.clone(),
+                    what: d.what.clone(),
+                    effect: d.effect.clone(),
+                    count: d.count,
+                });
+            }
+        }
+        for i in &self.ignored {
+            if warns(&i.rule) && !self.warnings.iter().any(|w| w.rule == i.rule) {
+                let what = if i.rule == "material.nonlinear" {
+                    "nonlinear material curve".to_string()
+                } else {
+                    i.rule.clone()
+                };
+                self.warnings.push(Warning {
+                    rule: i.rule.clone(),
+                    what,
+                    effect: i.reason.clone(),
+                    count: i.count,
+                });
+            }
+        }
+    }
+
     /// The report as text, the most important first: unknowns, not converted, not written, checks that
     /// differ, then counts, notes and ignored items.
     pub fn text(&self) -> String {
@@ -335,6 +408,15 @@ impl Report {
         ));
         for i in &self.internal {
             out.push_str(&format!("INTERNAL ERROR: {i}\n"));
+        }
+        if !self.warnings.is_empty() {
+            out.push_str(&format!("WARNINGS ({}):\n", self.warnings.len()));
+            for w in &self.warnings {
+                out.push_str(&format!(
+                    "  {} [{}]: {} (x{})\n",
+                    w.what, w.rule, w.effect, w.count
+                ));
+            }
         }
         if !self.unknown.is_empty() {
             out.push_str(&format!("UNKNOWN ({}): left out\n", self.unknown.len()));
@@ -410,6 +492,21 @@ impl Report {
         }
         out
     }
+}
+
+/// Whether the imported model carries any nonlinear component or nonlinear case.
+pub fn is_nonlinear_model(m: &osab_solver::Model) -> bool {
+    !m.hinge_properties.is_empty()
+        || !m.hinge_rules.is_empty()
+        || m.frames.iter().any(|f| !f.hinges.is_empty())
+        || m.link_properties.iter().any(|p| !p.nonlinear.is_empty())
+        || m.area_sections
+            .iter()
+            .any(|s| s.wall_reinforcement.is_some())
+        || m.areas.iter().any(|a| a.wall_reinforcement.is_some())
+        || m.materials.iter().any(|mat| mat.nonlinear.is_some())
+        || m.load_cases.iter().any(|c| c.nonlinear.is_some())
+        || m.history_cases.iter().any(|c| c.nonlinear.unwrap_or(false))
 }
 
 #[cfg(test)]

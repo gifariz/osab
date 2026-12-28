@@ -2,18 +2,14 @@
 
 pub mod rule;
 
+use super::modal::OtherModal;
 use super::{Cases, Displacements};
 use crate::combine;
 use crate::dof::NDF;
-use crate::elements::{LocalLoad, Side};
-use crate::loads::frames::resolve;
 use crate::model::Id;
-use crate::results::{CaseResults, ModalResults, Mode};
+use crate::results::{ModalResults, Mode};
 use crate::spectrum;
 use crate::Error;
-
-/// Number of equally spaced output stations along each element (ends included).
-const STATIONS: usize = combine::STATIONS;
 
 impl Cases<'_> {
     // Response spectrum cases: every mode's results at unit amplitude, then each case's rules value by
@@ -21,7 +17,60 @@ impl Cases<'_> {
     // combination finds its own stations among them.
     pub(crate) fn spectrum(
         &mut self,
+        first: Option<&OtherModal>,
+        others: &[OtherModal],
+        modal_failed: &mut Option<Id>,
+        torques: &mut Vec<(Id, Vec<f64>)>,
+    ) -> Result<(), Error> {
+        let structure = self.recover.structure;
+        let model = structure.model;
+        let cases = &model.spectrum_cases;
+        // The cases in runs of the same modal case, in the model's order (one run when every case is on the
+        // first modal case, as in a model with one).
+        let mut from = 0;
+        while from < cases.len() {
+            let id = model.modal_of(&cases[from]).map(|mc| &mc.id);
+            let mut to = from + 1;
+            while to < cases.len() && model.modal_of(&cases[to]).map(|mc| &mc.id) == id {
+                to += 1;
+            }
+            let run = if id == model.first_modal().map(|mc| &mc.id) {
+                first
+            } else {
+                others.iter().find(|o| Some(&o.id) == id)
+            };
+            let (results, masses, plan) = match run {
+                Some(o) => (
+                    o.results.as_ref(),
+                    o.masses(structure),
+                    o.cm_plan(structure),
+                ),
+                None => (None, &structure.masses[..], &structure.cm_plan),
+            };
+            self.spectrum_group(
+                &cases[from..to],
+                results,
+                id,
+                masses,
+                plan,
+                modal_failed,
+                torques,
+            )?;
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// Spectrum cases `cases` on one modal case (`modal`, named `modal_id`, with its joint masses and the
+    /// motion plan of its diaphragms' centres of mass).
+    #[allow(clippy::too_many_arguments)]
+    fn spectrum_group(
+        &mut self,
+        cases: &[crate::model::spectrum::SpectrumCase],
         modal: Option<&ModalResults>,
+        modal_id: Option<&Id>,
+        masses: &[[f64; NDF]],
+        cm_plan: &crate::diaphragm::MotionPlan,
         modal_failed: &mut Option<Id>,
         torques: &mut Vec<(Id, Vec<f64>)>,
     ) -> Result<(), Error> {
@@ -29,11 +78,11 @@ impl Cases<'_> {
         let structure = recover.structure;
         let model = structure.model;
         let n_nodes = self.n_nodes;
-        if !model.spectrum_cases.is_empty() {
+        if !cases.is_empty() {
             // Response spectrum cases without modes to work on: the modal case's failure (see
             // `analyze_each`; nothing has been handed on yet).
             let Some(modal) = modal else {
-                *modal_failed = model.modal.as_ref().map(|mc| mc.id.clone());
+                *modal_failed = modal_id.cloned();
                 return Err(Error::Invalid(
                 "spectrum cases: the modal case has no modes (the model has no mass where it can move)"
                     .into(),
@@ -60,68 +109,28 @@ impl Cases<'_> {
                 modal
             };
             if modal.modes.is_empty() {
-                *modal_failed = model.modal.as_ref().map(|mc| mc.id.clone());
+                *modal_failed = modal_id.cloned();
                 return Err(Error::Invalid(
                     "spectrum cases: the modal case has only static modes".into(),
                 ));
             }
-            let mut points: Vec<Vec<f64>> = vec![Vec::new(); structure.frames.len()];
-            for c in &model.load_cases {
-                for ml in &c.frame_loads {
-                    let ei = structure.element_index[ml.frame()];
-                    let el = &structure.frames[ei];
-                    for ld in resolve(ml, &el.geo, &el.axes, el.props.l, el.load_scale()).1 {
-                        if let LocalLoad::Point { at, .. } = ld {
-                            points[ei].push(at);
-                        }
-                    }
-                }
-            }
-            let layouts: Vec<Vec<(f64, Side)>> = structure
-                .frames
-                .iter()
-                .zip(&structure.offsets)
-                .zip(points)
-                .map(|((el, off), pts)| {
-                    crate::results::station_layout(off[0], el.props.l - off[1], pts, STATIONS)
-                })
-                .collect();
             // The diaphragm eccentricity takes the story shears from the modes' story forces: worked out with
             // the modes whatever kinds the run makes, and left out of the cases when not asked for.
-            let eccentric = model.spectrum_cases.iter().any(|c| c.eccentricity > 0.0);
-            let mut template: Option<CaseResults> = None;
-            let mut unit: Vec<Vec<f64>> = Vec::with_capacity(modal.modes.len());
-            for mode in &modal.modes {
-                let mut u = vec![0.0f64; n_nodes * NDF];
-                for (n, d) in mode.shape.iter().enumerate() {
-                    u[n * NDF..n * NDF + NDF].copy_from_slice(&d.values.as_array());
-                }
-                structure.followers.place(&mut u);
-                let r = recover.case(
-                    modal.id.clone(),
-                    None,
-                    u,
-                    vec![0.0; n_nodes * NDF],
-                    vec![[0.0; 12]; structure.frames.len()],
-                    vec![Vec::new(); structure.frames.len()],
-                    vec![Vec::new(); structure.shells.len()],
-                    Vec::new(),
-                    Some(&layouts),
-                    eccentric,
-                );
-                unit.push(combine::values(&r));
-                template.get_or_insert_with(|| combine::envelope_template(&r));
-            }
-            let template = template.expect("the modal case has a mode");
-            // Value by value, the modes side by side.
-            let m = unit.len();
-            let mut by_value = vec![0.0f64; unit[0].len() * m];
-            for (i, v) in unit.iter().enumerate() {
-                for (p, x) in v.iter().enumerate() {
-                    by_value[p * m + i] = *x;
-                }
-            }
-            drop(unit);
+            let eccentric = cases.iter().any(|c| c.eccentricity > 0.0);
+            let need_every = cases.iter().any(|c| self.order.every_kind(&c.id));
+            let all_recover = need_every.then(|| recover.every_kind());
+            let unit_recover = all_recover.as_ref().unwrap_or(recover);
+            let crate::cases::unit_modes::UnitModes {
+                template,
+                by_value,
+                m,
+            } = crate::cases::unit_modes::unit_modes(
+                unit_recover,
+                modal,
+                eccentric,
+                n_nodes,
+                masses,
+            );
             let data: Vec<spectrum::ModeData> = modal
                 .modes
                 .iter()
@@ -149,7 +158,7 @@ impl Cases<'_> {
                 floors: Vec<Floor>,
             }
             let mut stories: Vec<Story> = Vec::new();
-            if model.spectrum_cases.iter().any(|c| c.eccentricity > 0.0) {
+            if cases.iter().any(|c| c.eccentricity > 0.0) {
                 // A level's height: its highest joint (a joint between two levels belongs to the one above).
                 let height = |g: &crate::diaphragm::Level| {
                     g.joints
@@ -173,16 +182,14 @@ impl Cases<'_> {
                         .map(|md| {
                             g.mass_joints()
                                 .map(|n| {
-                                    md.eigenvalue
-                                        * structure.masses[n][d]
-                                        * md.shape[n].values.as_array()[d]
+                                    md.eigenvalue * masses[n][d] * md.shape[n].values.as_array()[d]
                                 })
                                 .sum()
                         })
                         .collect()
                 };
                 let mass = |g: &crate::diaphragm::Level| -> f64 {
-                    g.mass_joints().map(|n| structure.masses[n][0]).sum()
+                    g.mass_joints().map(|n| masses[n][0]).sum()
                 };
                 // With story levels: every story, bottom first, its name, its share of the values (the
                 // story forces come last, 12 per story: top, then bottom P VX VY T MX MY) and its mass.
@@ -195,7 +202,7 @@ impl Cases<'_> {
                             let z = model.nodes[n].z;
                             z > levels[s].z + tol && z <= levels[s + 1].z + tol
                         })
-                        .map(|n| structure.masses[n][0])
+                        .map(|n| masses[n][0])
                         .sum()
                 };
                 let order: Vec<String> = if template.story_forces.is_empty() {
@@ -251,8 +258,8 @@ impl Cases<'_> {
                                 share: own / total,
                                 joints: g
                                     .mass_joints()
-                                    .filter(|&n| structure.masses[n][0] > 0.0)
-                                    .map(|n| (n, structure.masses[n][0] / own))
+                                    .filter(|&n| masses[n][0] > 0.0)
+                                    .map(|n| (n, masses[n][0] / own))
                                     .collect(),
                             }
                         })
@@ -261,7 +268,7 @@ impl Cases<'_> {
                 }
             }
             self.clock.lap("spectrum: modes' results");
-            for sc in &model.spectrum_cases {
+            for sc in cases {
                 // Modes with a negative eigenvalue (they buckle under the P-Delta load): say which, how much of the
                 // mass they hold in the case's directions, and how they enter, so the engineer can judge.
                 let buckled: Vec<&Mode> = modal.modes.iter().filter(|md| md.period < 0.0).collect();
@@ -361,17 +368,17 @@ impl Cases<'_> {
                             ))
                             })?,
                     };
-                    let torque = recover.case(
+                    let torque = unit_recover.case(
                         sc.id.clone(),
                         None,
                         u,
                         nodal,
                         vec![[0.0; 12]; structure.frames.len()],
                         vec![Vec::new(); structure.frames.len()],
-                        vec![Vec::new(); structure.shells.len()],
+                        vec![Vec::new(); structure.model.areas.len()],
                         Vec::new(),
-                        Some(&layouts),
                         eccentric,
+                        false,
                     );
                     for (x, t) in v.iter_mut().zip(combine::values(&torque)) {
                         *x += t.abs();
@@ -380,9 +387,10 @@ impl Cases<'_> {
                 let mut r = combine::with_values(&template, &v);
                 r.id = sc.id.clone();
                 r.spectrum = true;
-                if recover.at_run.contains(&crate::later::Kind::Stories) {
+                let stories_at_run = recover.at_run.contains(&crate::later::Kind::Stories);
+                if stories_at_run || need_every {
                     // Each joint's acceleration: the modes' ω² φ combined by the case's rules.
-                    r.diaphragm_accelerations = structure.cm_plan.accelerations(&mut |j, d| {
+                    r.diaphragm_accelerations = cm_plan.accelerations(&mut |j, d| {
                         let unit: Vec<f64> = modal
                             .modes
                             .iter()
@@ -390,15 +398,27 @@ impl Cases<'_> {
                             .collect();
                         rule.combine(&unit, &mut scratch)
                     });
-                } else {
-                    r.joint_drifts.clear();
-                    r.story_drifts.clear();
-                    r.story_forces.clear();
-                    r.diaphragm_cm.clear();
                 }
-                self.clock.lap("spectrum: cases");
-                self.order.push(r, self.out)?;
-                self.clock.lap("spectrum: combinations and output");
+                if need_every {
+                    let full = self.order.every_kind(&sc.id).then(|| r.clone());
+                    recover.keep_run_kinds(&mut r, false);
+                    if !stories_at_run {
+                        r.diaphragm_accelerations.clear();
+                    }
+                    self.clock.lap("spectrum: cases");
+                    self.order.push_full(r, full.as_ref(), self.out)?;
+                    self.clock.lap("spectrum: combinations and output");
+                } else {
+                    if !stories_at_run {
+                        r.joint_drifts.clear();
+                        r.story_drifts.clear();
+                        r.story_forces.clear();
+                        r.diaphragm_cm.clear();
+                    }
+                    self.clock.lap("spectrum: cases");
+                    self.order.push(r, self.out)?;
+                    self.clock.lap("spectrum: combinations and output");
+                }
             }
         }
         Ok(())

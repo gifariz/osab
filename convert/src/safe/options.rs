@@ -7,11 +7,22 @@ use osab_solver::Id;
 use serde_json::{json, Value};
 
 use super::import::Ctx;
+use crate::core::cases::finish_mass_sources;
 use crate::rules::RowReader;
 
 pub(super) struct Grid {
-    pub name: String,
+    pub name: Option<String>,
     pub bubble: Option<f64>,
+    pub x: Vec<Value>,
+    pub y: Vec<Value>,
+    pub systems: Vec<GridSystem>,
+}
+
+pub(super) struct GridSystem {
+    pub name: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub rotation: f64,
     pub x: Vec<Value>,
     pub y: Vec<Value>,
 }
@@ -20,8 +31,8 @@ pub(super) struct Grid {
 pub(super) struct Options {
     /// The first grid system (OSAB's grid).
     pub grid: Option<Grid>,
-    /// A mass source was taken (the one marked default, else the first).
-    pub mass_source_marked: Option<bool>,
+    /// The first mass source marked as the default.
+    pub default_source: Option<usize>,
 }
 
 /// `PREFERENCES - TOLERANCE` and `ANALYSIS MODELING OPTIONS`.
@@ -52,36 +63,60 @@ pub(super) fn grid(ctx: &mut Ctx, row: &mut RowReader) {
     if row.rule.id == "safe.grid" {
         let cartesian = row.choose("Type", report) == Some("Cartesian");
         let bubble = row.take_number("Bubble Size", units, report);
-        let origin = [
-            row.take_number("Ux", units, report).unwrap_or(0.0),
-            row.take_number("Uy", units, report).unwrap_or(0.0),
-            row.take_number("Rz", units, report).unwrap_or(0.0),
-        ];
+        let ux = row.take_number("Ux", units, report).unwrap_or(0.0);
+        let uy = row.take_number("Uy", units, report).unwrap_or(0.0);
+        let rz = row.take_number("Rz", units, report).unwrap_or(0.0);
+        let moved = ux != 0.0 || uy != 0.0 || rz != 0.0;
         let datum = row.take("Datum Name").map(str::to_string);
         let z0 = row.take_number("Model Datum", units, report).unwrap_or(0.0);
         let below = row.take("Story Name Below").map(str::to_string);
         let h_below = row.take_number("Story Height Below", units, report);
         let above = row.take("Story Name Above").map(str::to_string);
         let h_above = row.take_number("Story Height Above", units, report);
-        if ctx.options.grid.is_some() || !cartesian {
+        if !cartesian {
             ctx.report.ignore(
                 "safe.grid.more",
-                "grid systems after the first or not cartesian: drawing aids only",
+                "non-cartesian grid systems: drawing aids only",
                 1,
             );
             return;
         }
-        if origin != [0.0; 3] {
-            ctx.report.note(format!(
-                "grid system {system}: its origin and rotation are left out (grid lines drawn from the global origin)"
-            ));
+        if let Some(g) = ctx.options.grid.as_mut() {
+            if g.bubble.is_none() {
+                g.bubble = bubble;
+            }
+            g.systems.push(GridSystem {
+                name: system,
+                x0: ux,
+                y0: uy,
+                rotation: rz,
+                x: Vec::new(),
+                y: Vec::new(),
+            });
+        } else if !moved {
+            ctx.options.grid = Some(Grid {
+                name: Some(system),
+                bubble,
+                x: Vec::new(),
+                y: Vec::new(),
+                systems: Vec::new(),
+            });
+        } else {
+            ctx.options.grid = Some(Grid {
+                name: None,
+                bubble,
+                x: Vec::new(),
+                y: Vec::new(),
+                systems: vec![GridSystem {
+                    name: system,
+                    x0: ux,
+                    y0: uy,
+                    rotation: rz,
+                    x: Vec::new(),
+                    y: Vec::new(),
+                }],
+            });
         }
-        ctx.options.grid = Some(Grid {
-            name: system,
-            bubble,
-            x: Vec::new(),
-            y: Vec::new(),
-        });
         // The levels: the story below the model (columns and walls below), the model's own level, the
         // story above.
         if ctx.model.stories.is_empty() {
@@ -105,11 +140,23 @@ pub(super) fn grid(ctx: &mut Ctx, row: &mut RowReader) {
         }
         return;
     }
-    if ctx.options.grid.as_ref().map(|g| g.name.as_str()) != Some(system.as_str()) {
-        // A line of a system left out (counted with its system).
+    let Some(g) = ctx.options.grid.as_mut() else {
         row.take_all();
         return;
-    }
+    };
+    let is_main = g.name.as_deref() == Some(system.as_str());
+    let sys_idx = if is_main {
+        None
+    } else {
+        match g.systems.iter().position(|s| s.name == system) {
+            Some(i) => Some(i),
+            None => {
+                // A line of a system left out (counted with its system).
+                row.take_all();
+                return;
+            }
+        }
+    };
     let dir = row.choose("Grid Line Type", report);
     let label = row.take("ID").unwrap_or("").to_string();
     let coord = row.take_number("Ordinate", units, report).unwrap_or(0.0);
@@ -123,9 +170,16 @@ pub(super) fn grid(ctx: &mut Ctx, row: &mut RowReader) {
         line["bubble"] = json!(b.to_ascii_lowercase());
     }
     let g = ctx.options.grid.as_mut().expect("the grid");
+    let (xs, ys) = match sys_idx {
+        None => (&mut g.x, &mut g.y),
+        Some(i) => {
+            let s = &mut g.systems[i];
+            (&mut s.x, &mut s.y)
+        }
+    };
     match dir {
-        Some("X (Cartesian)") => g.x.push(line),
-        Some("Y (Cartesian)") => g.y.push(line),
+        Some("X (Cartesian)") => xs.push(line),
+        Some("Y (Cartesian)") => ys.push(line),
         _ => {}
     }
 }
@@ -152,30 +206,15 @@ pub(super) fn group(ctx: &mut Ctx, row: &mut RowReader) {
     });
 }
 
-/// `MASS SOURCE DEFINITION`: the default one becomes the model's.
+/// `MASS SOURCE DEFINITION`: keep each source's name and supported options.
 pub(super) fn mass_source(ctx: &mut Ctx, row: &mut RowReader) {
     let name = row.take("Name").unwrap_or("").to_string();
     row.object = Some(name.clone());
     let report = &mut ctx.report;
-    // The default is the one marked Is Default Yes; without any mark, the first.
-    let default = row.take_yes("Is Default", report);
-    let marked = default == Some(true);
-    let taken = ctx.options.mass_source_marked;
-    if default == Some(false) || taken == Some(true) || (taken.is_some() && !marked) {
-        row.take_all();
-        report.ignore(
-            "safe.mass-source.other",
-            "a mass source that is not the default: no case uses another",
-            1,
-        );
-        return;
-    }
-    if taken.is_some() {
-        report.ignore(
-            "safe.mass-source.other",
-            "a mass source that is not the default: no case uses another",
-            1,
-        );
+    if row.take_yes("Is Default", report) == Some(true) {
+        ctx.options
+            .default_source
+            .get_or_insert(ctx.model.mass_sources.len());
     }
     let elements = row.take_yes("Source Self Mass?", report);
     let added = row.take_yes("Source Added Mass?", report);
@@ -184,7 +223,6 @@ pub(super) fn mass_source(ctx: &mut Ctx, row: &mut RowReader) {
     let vertical = row.take_yes("Include Vertical Mass?", report);
     let lump = row.take_yes("Lump Mass?", report);
     row.choose("Move Mass Centroid?", report);
-    ctx.options.mass_source_marked = Some(marked);
     let (lateral, vertical) = (lateral != Some(false), vertical == Some(true));
     if !lateral && vertical {
         ctx.report.ignore(
@@ -199,12 +237,14 @@ pub(super) fn mass_source(ctx: &mut Ctx, row: &mut RowReader) {
             "mass source {name}: neither lateral nor vertical mass: OSAB takes the lateral mass"
         ));
     }
-    ctx.model.mass_source = Some(MassSource {
+    ctx.model.mass_sources.push(MassSource {
+        id: Some(Id(name)),
         elements: elements != Some(false),
         joint_masses: added != Some(false),
         loads: Vec::new(),
         lateral_only: !vertical,
         lump_at_stories: lump != Some(false),
+        frame_mass: Default::default(),
     });
 }
 
@@ -245,20 +285,100 @@ pub(super) fn finish(ctx: &mut Ctx) {
             .iter()
             .map(|s| json!({ "label": s.id.0, "z": s.z }))
             .collect();
-        let mut grid = json!({ "name": g.name, "x": g.x, "y": g.y, "stories": stories });
+        let mut grid = json!({ "x": g.x, "y": g.y, "stories": stories });
+        if let Some(name) = g.name {
+            grid["name"] = json!(name);
+        }
         if let Some(b) = g.bubble {
             grid["bubble"] = json!(b);
         }
+        if !g.systems.is_empty() {
+            let systems: Vec<Value> = g
+                .systems
+                .into_iter()
+                .map(|s| {
+                    let mut obj = json!({ "name": s.name, "x": s.x, "y": s.y });
+                    if s.x0 != 0.0 {
+                        obj["x0"] = json!(s.x0);
+                    }
+                    if s.y0 != 0.0 {
+                        obj["y0"] = json!(s.y0);
+                    }
+                    if s.rotation != 0.0 {
+                        obj["rotation"] = json!(s.rotation);
+                    }
+                    obj
+                })
+                .collect();
+            grid["systems"] = json!(systems);
+        }
         ctx.model.gui = Some(json!({ "grid": grid }));
     }
-    if let Some(ms) = &ctx.model.mass_source {
-        if ms.elements
-            && ms.joint_masses
-            && ms.loads.is_empty()
-            && ms.lateral_only
-            && ms.lump_at_stories
-        {
-            ctx.model.mass_source = None;
-        }
+    finish_mass_sources(&mut ctx.model, ctx.options.default_source.unwrap_or(0));
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{import, ImportOptions};
+
+    #[test]
+    fn safe_grid_systems_second_moved_and_rotated() {
+        let f2k = r#"
+TABLE:  "GRID DEFINITIONS - GENERAL"
+   Name=G1   Type=Cartesian   Ux=0   Uy=0   Rz=0   "Bubble Size"=1.5   "Datum Name"=Datum   "Model Datum"=0
+   Name=G2   Type=Cartesian   Ux=20   Uy=5   Rz=30   "Bubble Size"=1.5
+
+TABLE:  "GRID DEFINITIONS - GRID LINES"
+   Name=G1   "Grid Line Type"="X (Cartesian)"   ID=A   Ordinate=0   Visible=Yes   "Bubble Location"=End
+   Name=G1   "Grid Line Type"="Y (Cartesian)"   ID=1   Ordinate=0   Visible=Yes   "Bubble Location"=Start
+   Name=G2   "Grid Line Type"="X (Cartesian)"   ID=A2   Ordinate=0   Visible=Yes   "Bubble Location"=End
+   Name=G2   "Grid Line Type"="X (Cartesian)"   ID=B2   Ordinate=4   Visible=Yes   "Bubble Location"=End
+   Name=G2   "Grid Line Type"="Y (Cartesian)"   ID=1   Ordinate=0   Visible=Yes   "Bubble Location"=Start
+   Name=G2   "Grid Line Type"="Y (Cartesian)"   ID=2   Ordinate=6   Visible=Yes   "Bubble Location"=Start
+
+TABLE:  "PROGRAM CONTROL"
+   ProgramName=SAFE   Version=23.3.2   CurrUnits="KN, m, C"
+
+END TABLE DATA
+"#;
+        let out = import(f2k, &ImportOptions::default()).unwrap();
+        let grid = &out.model.gui.as_ref().unwrap()["grid"];
+        assert_eq!(grid["name"], "G1");
+        let systems = grid["systems"].as_array().unwrap();
+        assert_eq!(systems.len(), 1);
+        assert_eq!(systems[0]["name"], "G2");
+        assert_eq!(systems[0]["x0"], 20.0);
+        assert_eq!(systems[0]["y0"], 5.0);
+        assert_eq!(systems[0]["rotation"], 30.0);
+        assert_eq!(systems[0]["x"].as_array().unwrap().len(), 2);
+        assert_eq!(systems[0]["y"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn safe_grid_systems_first_moved_leaves_main_empty() {
+        let f2k = r#"
+TABLE:  "GRID DEFINITIONS - GENERAL"
+   Name=G1   Type=Cartesian   Ux=10   Uy=5   Rz=30   "Bubble Size"=1.25   "Datum Name"=Datum   "Model Datum"=0
+
+TABLE:  "GRID DEFINITIONS - GRID LINES"
+   Name=G1   "Grid Line Type"="X (Cartesian)"   ID=A   Ordinate=0   Visible=Yes   "Bubble Location"=End
+   Name=G1   "Grid Line Type"="Y (Cartesian)"   ID=1   Ordinate=0   Visible=Yes   "Bubble Location"=Start
+
+TABLE:  "PROGRAM CONTROL"
+   ProgramName=SAFE   Version=23.3.2   CurrUnits="KN, m, C"
+
+END TABLE DATA
+"#;
+        let out = import(f2k, &ImportOptions::default()).unwrap();
+        let grid = &out.model.gui.as_ref().unwrap()["grid"];
+        assert!(grid.get("name").is_none());
+        assert!(grid["x"].as_array().unwrap().is_empty());
+        assert!(grid["y"].as_array().unwrap().is_empty());
+        let systems = grid["systems"].as_array().unwrap();
+        assert_eq!(systems.len(), 1);
+        assert_eq!(systems[0]["name"], "G1");
+        assert_eq!(systems[0]["x0"], 10.0);
+        assert_eq!(systems[0]["y0"], 5.0);
+        assert_eq!(systems[0]["rotation"], 30.0);
     }
 }

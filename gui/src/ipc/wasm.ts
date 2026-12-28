@@ -5,7 +5,7 @@
 import type { SolverError } from "../model/types";
 
 /** The solver's commands, and the converter's: "import" takes a text model's bytes, "export" a model with its format. */
-export type SolverCommand = "analyze" | "mesh" | "orient" | "spectrum" | "section" | "section_list" | "stiff_zones" | "estimate" | "import" | "export";
+export type SolverCommand = "analyze" | "acceptance" | "run_log" | "mesh" | "orient" | "spectrum" | "record_spectrum" | "section" | "section_list" | "stiff_zones" | "estimate" | "generated_hinges" | "applied_wall_hinge" | "import" | "export";
 
 export interface Reply<T = unknown> {
   ok?: T;

@@ -13,8 +13,7 @@ at 1 g.
 Checks: the spectrum value between the table's points (linear in the period), before the first and after the
 last point (constant), on a point; the damping correction; each column's tip displacement and base reactions
 (one mode each, so the same for every rule); the base shear of the case, where the two close modes (0.5 and
-0.55 s) tell CQC from SRSS. References: hand and OpenSees (`responseSpectrumAnalysis` mode by mode, combined
-by `checks/opensees_spectrum.py`; the cases whose damping differs from their function's are left out: OpenSees
+0.55 s) tell CQC from SRSS. References: hand and OpenSees (`responseSpectrumAnalysis` mode by mode; the cases whose damping differs from their function's are left out: OpenSees
 has no damping correction).
 
 Reference files: `hand.json` (283 values), `opensees.json` (2,284 values).

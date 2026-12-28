@@ -21,5 +21,5 @@ pub fn estimate_with(
     let mut clock = Clock::new();
     let (prepared, mut notes) = prepare(model)?;
     let setup = Setup::build(&prepared, &mut notes, &mut clock, options, None)?;
-    memory_plan(&prepared, &setup.structure, options, &setup.points).map(|(estimate, _)| estimate)
+    memory_plan(&prepared, &setup.structure, options).map(|(estimate, _)| estimate)
 }

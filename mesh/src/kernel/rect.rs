@@ -1,5 +1,5 @@
-//! Rectangular floor mesh with its default *localized meshing* (Phase 3b step 6f,
-//! docs/phases/PHASE3B_PLAN.md, probe findings 2g). A floor and the objects over it (slab areas, drops, stiff
+//! Rectangular floor mesh with its default *localized meshing* (Phase 3b step 6f).
+//! A floor and the objects over it (slab areas, drops, stiff
 //! zones, openings) share one grid of lines along the floor's local axes 1 and 2:
 //!
 //! 1. Joint objects (supports, columns...) are taken first, last created first: a joint's line is kept
@@ -211,8 +211,8 @@ pub fn lines(inp: &Input) -> Vec<[P2; 2]> {
 /// A cell with one corner cut off by a skew line (a beam, a null frame or a skew edge): five corners
 /// counterclockwise, four edges along the axes and one skew edge. It is split along an axis through
 /// one end of the skew edge, from that end to the opposite side, choosing the end whose split leaves the
-/// wider narrow part (probe findings 2h, nine cells in `n_skew_beam`, `n_skew_steep`, `n_nl_diag`,
-/// `n_nl_fall`). Returns the two parts (four corners each, counterclockwise).
+/// wider narrow part.
+/// Returns the two parts (four corners each, counterclockwise).
 pub fn split_cut_corner(c: &[P2], tol: f64) -> Option<[Vec<P2>; 2]> {
     if c.len() != 5 {
         return None;

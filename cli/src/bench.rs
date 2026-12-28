@@ -23,7 +23,15 @@ pub(super) fn run_bench(args: &[String], mut options: RunOptions) -> Result<(), 
     let checks = bench::run_all(&root, &run)?;
     print!("{}", bench::report(&checks));
     if checks.iter().all(|c| c.pass) {
-        println!("\nall {} values within tolerance", checks.len());
+        let skipped = checks.iter().filter(|c| c.skipped.is_some()).count();
+        if skipped == 0 {
+            println!("\nall {} values within tolerance", checks.len());
+        } else {
+            println!(
+                "\nall {} checked values within tolerance; {skipped} rows not checked (by reason above)",
+                checks.len() - skipped
+            );
+        }
         Ok(())
     } else {
         Err("some benchmark values are outside tolerance".into())

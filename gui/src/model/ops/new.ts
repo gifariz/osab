@@ -1,7 +1,7 @@
 import type { UnitSystem } from "../../units/units";
 import { deckDepth, newDeck } from "../deck";
 import { makeGrid } from "../grid";
-import { MODEL_FORMAT } from "../io/normalize";
+import { FIRST_FORMAT } from "../io/normalize";
 import { rectangle } from "../sections";
 import type { Grid, Model } from "../types";
 import { newDiaphragms } from "./settings";
@@ -27,7 +27,7 @@ export type MaterialRegion = "us" | "metric";
 export function newModel(o: NewModelOptions): Model {
   const grid: Grid = makeGrid(o.xSpacings, o.ySpacings, o.storyHeights);
   return {
-    version: MODEL_FORMAT,
+    version: FIRST_FORMAT,
     title: o.title ?? "",
     dimension: "3D",
     units: { force: "kN", length: "m" },

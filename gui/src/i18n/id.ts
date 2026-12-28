@@ -12,6 +12,7 @@ import { model } from "./id/model";
 import { tables } from "./id/tables";
 import { lateral } from "./id/lateral";
 import { design } from "./id/design";
+import { steps } from "./id/steps";
 
 export const id: Record<Key, string> = {
   ...commands,
@@ -24,4 +25,5 @@ export const id: Record<Key, string> = {
   ...tables,
   ...lateral,
   ...design,
+  ...steps,
 };

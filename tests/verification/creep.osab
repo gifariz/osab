@@ -1,0 +1,31 @@
+{
+ "version": 5,
+ "title": "Concrete column under creep and shrinkage",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [
+  {"id": "C", "E": 30000000.0, "nu": 0.2, "weight": 0.0, "fc": 30000.0, "type": "concrete", "time": {"code": "ceb-fip-90", "aging": false, "creep": true, "shrinkage": true}}
+ ],
+ "sections": [
+  {"id": "C", "A": 0.09, "I22": 0.000675, "I33": 0.000675, "J": 0.001, "notional_size": 0.15, "reinforcement": {"area": 0.0, "E": 200000000.0}}
+ ],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 0.0},
+  {"id": "2", "x": 0.0, "y": 0.0, "z": 4.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"}
+ ],
+ "frames": [
+  {"id": "C", "type": "frame", "nodes": ["1", "2"], "material": "C", "section": "C"}
+ ],
+ "groups": [
+  {"id": "C", "frames": ["C"]}
+ ],
+ "load_patterns": [
+  {"id": "P", "node_loads": [{"node": "2", "fz": -450.0}]}
+ ],
+ "load_cases": [
+  {"id": "LOADED", "nonlinear": {"save_stages": "each", "time_effects": true, "time_steps": 3, "stages": [{"name": "LOAD", "add": [{"group": "C", "age": 28}], "loads": [{"pattern": "P", "on": "all"}]}, {"name": "DAY 10", "days": 10}, {"name": "DAY 30", "days": 20}, {"name": "DAY 100", "days": 70}, {"name": "DAY 300", "days": 200}, {"name": "DAY 1000", "days": 700}]}},
+  {"id": "UNLOADED", "nonlinear": {"save_stages": "each", "time_effects": true, "time_steps": 3, "stages": [{"name": "LOAD", "add": [{"group": "C", "age": 28}], "loads": []}, {"name": "DAY 10", "days": 10}, {"name": "DAY 30", "days": 20}, {"name": "DAY 100", "days": 70}, {"name": "DAY 300", "days": 200}, {"name": "DAY 1000", "days": 700}]}}
+ ]
+}

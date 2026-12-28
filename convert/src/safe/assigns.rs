@@ -2,7 +2,7 @@
 
 use osab_solver::model::{
     AreaCardinal, AreaInsertion, AreaMesh, AreaMeshWord, AreaModifiers, AreaSpringProp, AutoWord,
-    EndOffsets, Fix, FrameInsertion, LineSpringProp, OutputStations, Spring, Support,
+    EndOffsets, Fix, FrameInsertion, LineSpringProp, OneSided, OutputStations, Spring, Support,
 };
 use osab_solver::Id;
 
@@ -10,6 +10,7 @@ use super::import::Ctx;
 use super::objects::{is_floor, object_of};
 use super::rules::SHELL_MODIFIERS;
 use crate::core::import_ctx::factors;
+use crate::core::spring_sides::{point_sides, spaced_side};
 use crate::rules::RowReader;
 
 const DOFS: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
@@ -50,28 +51,32 @@ pub(super) fn spring_prop(ctx: &mut Ctx, row: &mut RowReader) {
                     k[i] = v;
                 }
             }
-            row.choose("Nonlinearity Specification", report);
-            row.choose("Nonlinear Option", report);
-            ctx.point_springs.insert(name, k);
+            let has_source = row.has("Nonlinearity Specification");
+            let quick = row.choose("Nonlinearity Specification", report).is_some() || !has_source;
+            let side = row.choose("Nonlinear Option", report).and_then(spaced_side);
+            ctx.point_springs.insert(name, (k, side.filter(|_| quick)));
         }
         "safe.spring.line" => {
-            row.choose("Stiffness Option", report);
+            let has_source = row.has("Stiffness Option");
+            let user = row.choose("Stiffness Option", report).is_some() || !has_source;
             let u2 = row
                 .take_number("Vertical Stffness", units, report)
                 .unwrap_or(0.0);
             let r1 = row
                 .take_number("Rotational Stffness", units, report)
                 .unwrap_or(0.0);
-            row.choose("Nonlinear Option", report);
+            let side = row.choose("Nonlinear Option", report).and_then(spaced_side);
             ctx.model.line_spring_props.push(LineSpringProp {
                 id: Id(name),
                 u2,
                 r1,
+                one_sided: property_side("u2", side.filter(|_| user && u2 > 0.0)),
                 ..LineSpringProp::default()
             });
         }
         _ => {
-            row.choose("Stiffness Option", report);
+            let has_source = row.has("Stiffness Option");
+            let user = row.choose("Stiffness Option", report).is_some() || !has_source;
             let mut u = [0.0; 3];
             for (i, f) in ["Stiffnes U1", "Stiffnes U2", "Stiffnes U3"]
                 .iter()
@@ -79,15 +84,27 @@ pub(super) fn spring_prop(ctx: &mut Ctx, row: &mut RowReader) {
             {
                 u[i] = row.take_number(f, units, report).unwrap_or(0.0);
             }
-            row.choose("Nonlinear Option for U3", report);
+            let side = row
+                .choose("Nonlinear Option for U3", report)
+                .and_then(spaced_side);
             ctx.model.area_spring_props.push(AreaSpringProp {
                 id: Id(name),
                 u1: u[0],
                 u2: u[1],
                 u3: u[2],
+                one_sided: property_side("u3", side.filter(|_| user && u[2] > 0.0)),
             });
         }
     }
+}
+
+fn property_side(
+    direction: &str,
+    side: Option<OneSided>,
+) -> std::collections::BTreeMap<String, OneSided> {
+    side.map(|side| (direction.to_string(), side))
+        .into_iter()
+        .collect()
 }
 
 /// `JOINT ASSIGNMENTS - SPRINGS`, `FRAME ASSIGNMENTS - LINE SPRINGS`, `AREA ASSIGNMENTS - AREA SPRINGS`: a joint gets
@@ -111,7 +128,7 @@ pub(super) fn spring_assign(ctx: &mut Ctx, row: &mut RowReader) {
         "point" => {
             let node = ctx.model.nodes[k].id.clone();
             row.object = Some(node.0.clone());
-            let Some(s) = ctx.point_springs.get(&prop).copied() else {
+            let Some((s, side)) = ctx.point_springs.get(&prop).copied() else {
                 row.unknown_value(key, &prop, &mut ctx.report);
                 return;
             };
@@ -125,6 +142,7 @@ pub(super) fn spring_assign(ctx: &mut Ctx, row: &mut RowReader) {
                     rx,
                     ry,
                     rz,
+                    one_sided: point_sides(s, side),
                 });
             }
         }
@@ -272,7 +290,7 @@ pub(super) fn area(ctx: &mut Ctx, row: &mut RowReader) {
     match row.rule.id {
         "safe.area.section" => {
             let s = row.take("Section Property").unwrap_or("").to_string();
-            // An opening: no property, of type Opening (measured 2026-11-22); the other types are the property's.
+            // An opening: no property, of type Opening; the other types are the property's.
             if row.take("Property Type") == Some("Opening") {
                 ctx.model.areas[ai].opening = true;
             } else {

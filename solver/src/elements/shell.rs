@@ -24,7 +24,7 @@ const G: f64 = 0.577_350_269_189_625_8;
 /// Gauss points in corner order: (-,-), (+,-), (+,+), (-,+).
 const GAUSS: [[f64; 2]; 4] = [[-G, -G], [G, -G], [G, G], [-G, G]];
 const CORNERS: [[f64; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
-/// Drilling penalty factor (gamma = 0.4 G) and alternating-rotation factor, measured (docs/SOURCES.md).
+/// Drilling penalty factor (gamma = 0.4 G) and alternating-rotation factor (docs/SOURCES.md).
 const DRILLING_FACTOR: f64 = 0.4;
 const ALTERNATING_FACTOR: f64 = 5.0e-5;
 /// Membrane DOFs (u, v, rz) and plate DOFs (w, rx, ry) within a corner's six local DOFs.
@@ -126,7 +126,7 @@ impl ShellMaterial {
     /// Plane-stress matrix times `s` (t for membranes, t^3/12 for bending). Orthotropic: the in-plane
     /// compliance [1/e1, -u12/e2, 0; -u12/e2, 1/e2, 0; 0, 0, 1/g12] inverted (e3, u13 and u23 drop out with
     /// s33 = 0).
-    fn plane(&self, s: f64) -> [[f64; 3]; 3] {
+    pub(crate) fn plane(&self, s: f64) -> [[f64; 3]; 3] {
         match *self {
             ShellMaterial::Isotropic { e, nu } => plane_stress(e, nu, s),
             ShellMaterial::Orthotropic {
@@ -139,6 +139,40 @@ impl ShellMaterial {
                     [0.0, 0.0, g12 * s],
                 ]
             }
+        }
+    }
+
+    /// The material without the Poisson coupling of its two in-plane directions: isotropic E, nu as
+    /// orthotropic e1 = e2 = E, u12 = 0 and every shear modulus E / 2 (1 + nu) (the in-plane shear and the
+    /// transverse shear as before); orthotropic with u12 = 0.
+    pub fn without_poisson(self) -> ShellMaterial {
+        match self {
+            ShellMaterial::Isotropic { e, nu } => {
+                let g = e / (2.0 * (1.0 + nu));
+                ShellMaterial::Orthotropic {
+                    e1: e,
+                    e2: e,
+                    u12: 0.0,
+                    g12: g,
+                    g13: g,
+                    g23: g,
+                }
+            }
+            ShellMaterial::Orthotropic {
+                e1,
+                e2,
+                g12,
+                g13,
+                g23,
+                ..
+            } => ShellMaterial::Orthotropic {
+                e1,
+                e2,
+                u12: 0.0,
+                g12,
+                g13,
+                g23,
+            },
         }
     }
 
@@ -163,8 +197,8 @@ impl ShellMaterial {
 }
 
 /// `c` with the property modifiers on its terms: c11 x a11, c22 x a22, the Poisson coupling
-/// c12 x sqrt(a11 a22) and c33 x a12 (docs/phases/PHASE4_PLAN.md, probe findings 1b).
-fn modified(c: [[f64; 3]; 3], a11: f64, a22: f64, a12: f64) -> [[f64; 3]; 3] {
+/// c12 x sqrt(a11 a22) and c33 x a12.
+pub(crate) fn modified(c: [[f64; 3]; 3], a11: f64, a22: f64, a12: f64) -> [[f64; 3]; 3] {
     let k = (a11 * a22).sqrt();
     [
         [c[0][0] * a11, c[0][1] * k, c[0][2]],
@@ -416,6 +450,7 @@ fn dkq(xy: &Xy, d: &[[f64; 3]; 3]) -> [[f64; 12]; 12] {
 // ---------------------------------------------------------------- element
 
 /// The element's shape and what force recovery needs from it.
+#[derive(Clone)]
 enum Shape {
     /// Quad: local corner coordinates and the corrected membrane strain operators at the Gauss points.
     Quad {
@@ -433,10 +468,12 @@ enum Shape {
 type Thick = Option<Box<shell_thick::ThickPlate>>;
 
 /// One shell element (4 or 3 corners), ready to assemble and to recover forces.
+#[derive(Clone)]
 pub struct Shell {
     pub kind: ShellType,
     pub axes: Axes,
     shape: Shape,
+    membrane: [[f64; 3]; 3],
     mat: ShellMaterial,
     t: f64,
     /// Stiffness modifiers f11 f22 f12 m11 m22 m12 v13 v23 (all 1 for none; the Stiff slab type
@@ -445,9 +482,92 @@ pub struct Shell {
     thick: Thick,
     /// Local stiffness, 6n x 6n row-major (u, v, w, rx, ry, rz per corner).
     k_local: Vec<f64>,
+    /// Without drilling stiffness: the element's own corner turns about its normal from its corners' u, v
+    /// (n x 2n row-major, columns u1 v1 u2 v2 ...), condensed out of its membrane stiffness.
+    drill: Option<Box<[f64]>>,
+}
+
+/// Condenses the corner turns rz (every third of the 3n membrane DOFs u, v, rz) out of a membrane stiffness
+/// `k` (3n x 3n row-major): the stiffness on u, v with the rz rows and columns zero, and the map T (n x 2n)
+/// giving the element's own turns rz = T [u1 v1 u2 v2 ...].
+fn condense_drilling(k: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+    let m = 3 * n;
+    let r: Vec<usize> = (0..n).map(|a| 3 * a + 2).collect();
+    let u: Vec<usize> = (0..n).flat_map(|a| [3 * a, 3 * a + 1]).collect();
+    // Solve K_rr X = K_ru by Gaussian elimination with partial pivoting; T = -X.
+    let mut a: Vec<Vec<f64>> = r
+        .iter()
+        .map(|&i| {
+            r.iter()
+                .map(|&j| k[i * m + j])
+                .chain(u.iter().map(|&j| k[i * m + j]))
+                .collect()
+        })
+        .collect();
+    for c in 0..n {
+        let p = (c..n)
+            .max_by(|&x, &y| a[x][c].abs().total_cmp(&a[y][c].abs()))
+            .unwrap_or(c);
+        a.swap(c, p);
+        for row in 0..n {
+            if row != c {
+                let f = a[row][c] / a[c][c];
+                for col in c..n + 2 * n {
+                    a[row][col] -= f * a[c][col];
+                }
+            }
+        }
+    }
+    let t: Vec<f64> = (0..n)
+        .flat_map(|i| {
+            let d = a[i][i];
+            a[i][n..].iter().map(move |v| -v / d).collect::<Vec<f64>>()
+        })
+        .collect();
+    let mut out = vec![0.0; m * m];
+    for &i in &u {
+        for (q, &j) in u.iter().enumerate() {
+            let kur: f64 = r
+                .iter()
+                .enumerate()
+                .map(|(s, &rs)| k[i * m + rs] * t[s * 2 * n + q])
+                .sum();
+            out[i * m + j] = k[i * m + j] + kur;
+        }
+    }
+    (out, t)
 }
 
 impl Shell {
+    /// The condensed displacement maps are independent of the modulus.
+    pub(crate) fn scale(&mut self, r: f64) {
+        for x in self
+            .k_local
+            .iter_mut()
+            .chain(self.membrane.iter_mut().flatten())
+        {
+            *x *= r
+        }
+        match &mut self.mat {
+            ShellMaterial::Isotropic { e, .. } => *e *= r,
+            ShellMaterial::Orthotropic {
+                e1,
+                e2,
+                g12,
+                g13,
+                g23,
+                ..
+            } => {
+                for x in [e1, e2, g12, g13, g23] {
+                    *x *= r
+                }
+            }
+        }
+        if let Some(p) = &mut self.thick {
+            p.scale(r)
+        }
+    }
+
     /// `p`: corners in analysed order (4 or 3); `axes`: the area's local axes.
     pub fn new(kind: ShellType, p: &[Vec3], axes: Axes, e: f64, nu: f64, t: f64) -> Shell {
         Shell::with_modifiers(
@@ -470,6 +590,35 @@ impl Shell {
         t: f64,
         mods: [f64; 8],
     ) -> Shell {
+        Shell::with_drilling(kind, p, axes, mat, t, mods, true)
+    }
+
+    /// As [`Shell::with_modifiers`]; without `drilling` the corners' turns about the normal (rz) are the
+    /// element's own, condensed out of its membrane stiffness: it keeps its drilling field (and so its
+    /// in-plane accuracy) but gives the joints no stiffness about its normal.
+    pub fn with_drilling(
+        kind: ShellType,
+        p: &[Vec3],
+        axes: Axes,
+        mat: ShellMaterial,
+        t: f64,
+        mods: [f64; 8],
+        drilling: bool,
+    ) -> Shell {
+        Self::build(kind, p, axes, mat, t, mods, drilling, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        kind: ShellType,
+        p: &[Vec3],
+        axes: Axes,
+        mat: ShellMaterial,
+        t: f64,
+        mods: [f64; 8],
+        drilling: bool,
+        fibers: bool,
+    ) -> Shell {
         let xy = crate::area::local_xy(p, &axes);
         let n = xy.len();
         let size = 6 * n;
@@ -484,16 +633,39 @@ impl Shell {
                 }
             }
         };
-        let c = membrane_c(&mat, t, &mods);
+        let c = if fibers {
+            // Horizontal normal strain and in-plane engineering shear in the
+            // wall axes. The plate below keeps the full material.
+            let c = membrane_c(&mat.without_poisson(), t, &mods);
+            let (s, v) = (axes[0][2], axes[1][2]);
+            let h = [v * v, s * s, -s * v];
+            let shear = [2. * v * s, -2. * s * v, v * v - s * s];
+            let horizontal = if v.abs() >= s.abs() { c[0][0] } else { c[1][1] };
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| horizontal * h[i] * h[j] + c[2][2] * shear[i] * shear[j])
+            })
+        } else {
+            membrane_c(&mat, t, &mods)
+        };
         let gt = mat.in_plane_shear() * t * mods[2];
         let d = plate_d(&mat, t, &mods);
         let kgt = mat.transverse(t);
         let kgt = [kgt[0] * mods[6], kgt[1] * mods[7]];
         let mut thick: Thick = None;
+        let mut drill = None;
+        let mut put_membrane = |km: &[f64], put: &mut dyn FnMut(&[f64], [usize; 3])| {
+            if drilling {
+                put(km, MEM);
+            } else {
+                let (kc, t) = condense_drilling(km, n);
+                put(&kc, MEM);
+                drill = Some(t.into_boxed_slice());
+            }
+        };
         let shape = if n == 4 {
             let xy: Xy = xy.try_into().expect("4 corners");
             let (km, mem_b) = membrane(&xy, &c, gt);
-            put(km.as_flattened(), MEM);
+            put_membrane(km.as_flattened(), &mut put);
             match kind {
                 ShellType::ShellThin => put(dkq(&xy, &d).as_flattened(), PLATE),
                 ShellType::ShellThick => {
@@ -510,7 +682,7 @@ impl Shell {
         } else {
             let xy: shell_tri::Xy3 = xy.try_into().expect("3 corners");
             let (km, mean) = shell_tri::membrane(&xy, &c, gt / t, t);
-            put(km.as_flattened(), MEM);
+            put_membrane(km.as_flattened(), &mut put);
             match kind {
                 ShellType::ShellThin => put(shell_tri::dkt(&xy, &d).as_flattened(), PLATE),
                 ShellType::ShellThick => {
@@ -522,16 +694,54 @@ impl Shell {
             }
             Shape::Tri { xy, mean }
         };
+        drop(put_membrane);
+        drop(put);
+        if fibers && drilling {
+            if let Shape::Quad { xy, .. } = &shape {
+                // Fiber walls drop vertical normal membrane rigidity, which leaves the edge-to-edge
+                // drilling mode (orthogonal to both constant rotation and the alternating term)
+                // with zero strain energy. Stabilize it with the same small factor.
+                let area: f64 = GAUSS.iter().map(|p| jacobian(xy, p[0], p[1]).0).sum();
+                let alt = ALTERNATING_FACTOR * gt * area;
+                let h = if axes[1][2].abs() >= axes[0][2].abs() {
+                    [-1.0, 1.0, 1.0, -1.0]
+                } else {
+                    [-1.0, -1.0, 1.0, 1.0]
+                };
+                for (i, hi) in h.iter().enumerate() {
+                    for (j, hj) in h.iter().enumerate() {
+                        k_local[(6 * i + 5) * size + (6 * j + 5)] += alt * hi * hj;
+                    }
+                }
+            }
+        }
         Shell {
             kind,
             axes,
             shape,
             mat,
+            membrane: c,
             t,
             mods,
             thick,
             k_local,
+            drill,
         }
+    }
+
+    /// The membrane DOFs u, v, rz of each corner from the local displacements `ul` (6 per corner); without
+    /// drilling stiffness the element's own turns rz from its corners' u, v.
+    fn membrane_dofs(&self, ul: &[f64]) -> Vec<f64> {
+        let n = self.corners();
+        let mut um: Vec<f64> = (0..n).flat_map(|a| MEM.map(|d| ul[6 * a + d])).collect();
+        if let Some(t) = &self.drill {
+            for a in 0..n {
+                um[3 * a + 2] = (0..2 * n)
+                    .map(|q| t[a * 2 * n + q] * um[3 * (q / 2) + q % 2])
+                    .sum();
+            }
+        }
+        um
     }
 
     /// Number of corners (4 or 3).
@@ -549,7 +759,7 @@ impl Shell {
 
     /// For a Membrane element, the plate-bending stiffness of a Shell-Thin element of the same
     /// thickness (global, 6n x 6n). Membrane elements get this stiffness times a vanishing
-    /// factor (probes m_cant, m_tri: joints held only by Membrane floors follow it); the solver uses it
+    /// factor (joints held only by Membrane floors follow it); the solver uses it
     /// only to place such joints, which it otherwise holds at zero.
     pub fn membrane_plate_global(&self) -> Option<Vec<f64>> {
         if self.kind != ShellType::Membrane {
@@ -660,8 +870,8 @@ impl Shell {
         match &self.shape {
             Shape::Quad { xy, mem_b } => {
                 let ul = self.to_local(u_global);
-                let um: Vec<f64> = (0..4).flat_map(|a| MEM.map(|d| ul[6 * a + d])).collect();
-                let c = membrane_c(&self.mat, self.t, &self.mods);
+                let um = self.membrane_dofs(&ul);
+                let c = self.membrane;
                 for (gp, p) in GAUSS.iter().enumerate() {
                     let b = &mem_b[gp];
                     let e: [f64; 3] =
@@ -676,7 +886,7 @@ impl Shell {
             }
             Shape::Tri { xy, .. } => {
                 // A triangle: the mean of its membrane forces, and three quarters of the stiffness this
-                // gives (measured, docs/SOURCES.md).
+                // gives (docs/SOURCES.md).
                 let (area, dl) = shell_tri::geometry(xy);
                 let forces = self.corner_forces(u_global);
                 let s: [f64; 3] =
@@ -693,9 +903,9 @@ impl Shell {
     pub fn corner_forces(&self, u_global: &[f64]) -> Vec<[f64; 8]> {
         let ul = self.to_local(u_global);
         let n = self.corners();
-        let um: Vec<f64> = (0..n).flat_map(|a| MEM.map(|d| ul[6 * a + d])).collect();
+        let um = self.membrane_dofs(&ul);
         let up: Vec<f64> = (0..n).flat_map(|a| PLATE.map(|d| ul[6 * a + d])).collect();
-        let c = membrane_c(&self.mat, self.t, &self.mods);
+        let c = self.membrane;
         let (xy, mem_b) = match &self.shape {
             Shape::Quad { xy, mem_b } => (xy, mem_b),
             Shape::Tri { xy, mean } => {
@@ -807,6 +1017,37 @@ mod tests {
     }
 
     #[test]
+    fn without_poisson_the_two_directions_are_uncoupled_with_the_same_shear() {
+        let (e, nu, t) = (25e6, 0.2, 0.3);
+        let g = e / (2.0 * (1.0 + nu));
+        let m = ShellMaterial::Isotropic { e, nu }.without_poisson();
+        let c = m.plane(t);
+        let want = [[e * t, 0.0, 0.0], [0.0, e * t, 0.0], [0.0, 0.0, g * t]];
+        for (r, w) in c.iter().zip(want) {
+            for (x, y) in r.iter().zip(w) {
+                assert!((x - y).abs() <= 1e-9 * e * t, "{c:?}");
+            }
+        }
+        // The shear terms as the isotropic material's: in plane (drilling) and across.
+        let iso = ShellMaterial::Isotropic { e, nu };
+        assert!((m.in_plane_shear() - iso.in_plane_shear()).abs() <= 1e-9 * g);
+        for (a, b) in m.transverse(t).iter().zip(iso.transverse(t)) {
+            assert!((a - b).abs() <= 1e-9 * b);
+        }
+        // An orthotropic material keeps its moduli and loses u12.
+        let o = ShellMaterial::Orthotropic {
+            e1: 30e6,
+            e2: 20e6,
+            u12: 0.25,
+            g12: 9e6,
+            g13: 8e6,
+            g23: 7e6,
+        };
+        let c = o.without_poisson().plane(1.0);
+        assert_eq!(c, [[30e6, 0.0, 0.0], [0.0, 20e6, 0.0], [0.0, 0.0, 9e6]]);
+    }
+
+    #[test]
     fn rigid_body_motion_gives_no_force_and_stiffness_is_symmetric() {
         let p = [
             [0.0, 0.0, 0.0],
@@ -847,6 +1088,66 @@ mod tests {
                         assert!(v.abs() < 1e-6, "{kind:?}: rigid motion gives force {v}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn without_drilling_the_joints_get_no_stiffness_about_the_normal() {
+        // A flat quad and a triangle in the X-Y plane: local rz is global RZ.
+        let quad = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.2, 0.0],
+            [2.3, 1.5, 0.0],
+            [0.1, 1.2, 0.0],
+        ];
+        let tri = [[0.0, 0.0, 0.0], [2.0, 0.2, 0.0], [0.4, 1.5, 0.0]];
+        for p in [&quad[..], &tri[..]] {
+            let n = p.len();
+            for kind in [ShellType::ShellThin, ShellType::Membrane] {
+                let ax = area_axes(p, 0.0);
+                let mat = ShellMaterial::Isotropic { e: 25e6, nu: 0.2 };
+                let on = Shell::with_modifiers(kind, p, ax, mat, 0.2, [1.0; 8]);
+                let off = Shell::with_drilling(kind, p, ax, mat, 0.2, [1.0; 8], false);
+                let (k, size) = (off.k_global(), 6 * n);
+                let big = k.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                for a in 0..n {
+                    for j in 0..size {
+                        assert_eq!(k[(6 * a + 5) * size + j], 0.0);
+                    }
+                }
+                for i in 0..size {
+                    for j in 0..size {
+                        assert!((k[i * size + j] - k[j * size + i]).abs() < 1e-9 * big);
+                    }
+                }
+                // A rigid turn about Z (corners' rz left at zero): no force, and the element's own turns
+                // follow it.
+                let mut u = vec![0.0; size];
+                for a in 0..n {
+                    u[6 * a] = -p[a][1];
+                    u[6 * a + 1] = p[a][0];
+                }
+                for i in 0..size {
+                    let f: f64 = (0..size).map(|j| k[i * size + j] * u[j]).sum();
+                    assert!(f.abs() < 1e-8 * big, "{kind:?} row {i}: {f}");
+                }
+                for c in off.corner_forces(&u) {
+                    for v in &c[..3] {
+                        assert!(v.abs() < 1e-6 * big, "{kind:?}: {v}");
+                    }
+                }
+                // Translations alone: the drilling field's own turns make the element no stiffer than the
+                // element with drilling under the same corner motion (condensing takes energy out).
+                let mut w = vec![0.0; size];
+                w[0] = 1e-3;
+                let energy = |s: &Shell| {
+                    let k = s.k_global();
+                    (0..size)
+                        .map(|i| w[i] * (0..size).map(|j| k[i * size + j] * w[j]).sum::<f64>())
+                        .sum::<f64>()
+                };
+                assert!(energy(&off) <= energy(&on) * (1.0 + 1e-12));
             }
         }
     }
@@ -930,5 +1231,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fiber_wall_with_drilling_has_no_extra_zero_energy_mode() {
+        // Vertical 1 m x 3 m x 0.25 m fiber-wall quad with drilling stiffness enabled.
+        // Without stabilizing the edge-to-edge drilling mode, rz = [-1, +1, +1, -1] has zero
+        // energy (only 3 rigid-body modes should exist in-plane).
+        let p = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 3.0],
+            [0.0, 0.0, 3.0],
+        ];
+        let ax = area_axes(&p, 0.0);
+        let iso = ShellMaterial::Isotropic {
+            e: 25_811.0,
+            nu: 0.167,
+        };
+        let s = Shell::build(
+            ShellType::ShellThin,
+            &p,
+            ax,
+            iso,
+            0.25,
+            [1.0; 8],
+            true,
+            true,
+        );
+        let n = 24;
+        let k = &s.k_local;
+        let big = k.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        // Rigid-body in-plane rotation (rz = 1 at all 4 corners, translations about center) gives zero force.
+        let mut rig = [0.0; 24];
+        let c = [0.5, 1.5];
+        let xy = crate::area::local_xy(&p, &ax);
+        for a in 0..4 {
+            rig[6 * a] = -(xy[a][1] - c[1]);
+            rig[6 * a + 1] = xy[a][0] - c[0];
+            rig[6 * a + 5] = 1.0;
+        }
+        for i in 0..n {
+            let f: f64 = (0..n).map(|j| k[i * n + j] * rig[j]).sum();
+            assert!(f.abs() < 1e-8 * big, "rigid rotation row {i}: {f}");
+        }
+        // Edge-to-edge drilling mode must carry positive strain energy.
+        let h = if ax[1][2].abs() >= ax[0][2].abs() {
+            [-1.0, 1.0, 1.0, -1.0]
+        } else {
+            [-1.0, -1.0, 1.0, 1.0]
+        };
+        let mut mode = [0.0; 24];
+        for (a, ha) in h.iter().enumerate() {
+            mode[6 * a + 5] = *ha;
+        }
+        let energy: f64 = (0..n)
+            .map(|i| mode[i] * (0..n).map(|j| k[i * n + j] * mode[j]).sum::<f64>())
+            .sum();
+        assert!(
+            energy > 1e-6 * big,
+            "edge-to-edge drilling mode energy too small: {energy} (big={big})"
+        );
     }
 }

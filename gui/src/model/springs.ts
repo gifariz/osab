@@ -1,9 +1,9 @@
-// Line and area springs (Define > Spring Properties, Assign > Frame > Line Springs, Assign > Shell > Area
+// Line and area springs (Define > Spring Properties, Assign > Frame Assignments > Line Springs, Assign > Area Assignments > Area
 // Springs): named properties of stiffness per unit length or area, assigned to frames and areas. The
-// solver lumps them at each analysis element's joints (docs/phases/LINE_AREA_SPRINGS_PLAN.md).
+// solver lumps them at each analysis element's joints.
 
 import { EditError, checkNewId } from "./ops";
-import type { AreaSpringProp, Id, LineSpringProp, Model } from "./types";
+import type { AreaSpringProp, Id, LineSpringProp, Model, OneSided } from "./types";
 
 const clone = <T>(v: T): T => structuredClone(v);
 
@@ -11,6 +11,12 @@ export type SpringKind = "line" | "area";
 
 /** The stiffness keys of each kind's properties. */
 export const SPRING_KEYS = { line: ["u1", "u2", "u3", "r1"], area: ["u1", "u2", "u3"] } as const;
+
+/**
+ * The directions that may act one way only in nonlinear static cases (docs/MODEL_FORMAT.md, file format 2): a line
+ * spring's U2 and U3, an area spring's U3 (the soil side is then fixed by the area's local 3 axis).
+ */
+export const ONE_SIDED_KEYS = { line: ["u2", "u3"], area: ["u3"] } as const;
 
 type Prop<K extends SpringKind> = K extends "line" ? LineSpringProp : AreaSpringProp;
 
@@ -24,7 +30,8 @@ export function springUsers(m: Model, kind: SpringKind, id: Id): Id[] {
 
 /**
  * Adds a spring property, or replaces `oldId` (renaming it on the objects that use it). Values must be
- * numbers >= 0; zero ones are left out.
+ * numbers >= 0; zero ones are left out. `one_sided`, when given, sets the directions that act one way only ({}:
+ * none); when absent the edited property's are kept where the direction keeps a stiffness.
  */
 export function upsertSpringProp<K extends SpringKind>(m: Model, kind: K, oldId: Id | null, prop: Prop<K>): Model {
   const id = prop.id.trim();
@@ -44,6 +51,19 @@ export function upsertSpringProp<K extends SpringKind>(m: Model, kind: K, oldId:
   const model = clone(m);
   const next = [...listOf(model, kind)];
   const at = oldId === null ? -1 : next.findIndex((p) => p.id === oldId);
+  // A one-sided direction needs positive stiffness; clean contains only positive stiffness entries. Given sides are
+  // checked (a direction this version takes, with a stiffness); kept ones go with their stiffness.
+  const given = prop.one_sided as Record<string, OneSided | undefined> | undefined;
+  if (given) {
+    for (const [d, side] of Object.entries(given)) {
+      if (side === undefined) continue;
+      if (!(ONE_SIDED_KEYS[kind] as readonly string[]).includes(d)) throw new EditError("spr.errSideDir", { dir: d.toUpperCase(), list: ONE_SIDED_KEYS[kind].map((k) => k.toUpperCase()).join(", ") });
+      if (side !== "compression" && side !== "tension") throw new EditError("spr.errSideKind", { dir: d.toUpperCase() });
+      if (typeof clean[d] !== "number") throw new EditError("spr.errSideStiffness", { dir: d.toUpperCase() });
+    }
+  }
+  const sides = Object.entries(given ?? next[at]?.one_sided ?? {}).filter(([d, s]) => s !== undefined && typeof clean[d] === "number");
+  if (sides.length) clean.one_sided = Object.fromEntries(sides);
   if (at >= 0) next[at] = clean as unknown as Prop<K>;
   else next.push(clean as unknown as Prop<K>);
   if (kind === "line") model.line_spring_props = next as LineSpringProp[];
@@ -70,7 +90,7 @@ export function deleteSpringProp(m: Model, kind: SpringKind, id: Id): Model {
   return model;
 }
 
-/** Assign > Frame > Line Springs: the property on these frames (null: none). Null frames get none. */
+/** Assign > Frame Assignments > Line Springs: the property on these frames (null: none). Null frames get none. */
 export function assignLineSpring(m: Model, frames: Id[], id: Id | null): Model {
   if (id && !(m.line_spring_props ?? []).some((p) => p.id === id)) throw new EditError("spr.errUnknown", { id });
   const set = new Set(frames);
@@ -83,7 +103,7 @@ export function assignLineSpring(m: Model, frames: Id[], id: Id | null): Model {
   return model;
 }
 
-/** Assign > Shell > Area Springs: the property on these areas (null: none). Openings get none. */
+/** Assign > Area Assignments > Area Springs: the property on these areas (null: none). Openings get none. */
 export function assignAreaSpring(m: Model, areas: Id[], id: Id | null): Model {
   if (id && !(m.area_spring_props ?? []).some((p) => p.id === id)) throw new EditError("spr.errUnknown", { id });
   const set = new Set(areas);

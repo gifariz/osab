@@ -1,5 +1,4 @@
-//! How the program that reads a slab text model treats walls, named in the report of a SAFE text read or written
-//! (measured 2026-11-25 by the program's own analysis tables; docs/SOURCES.md): a Membrane floor's share on a
+//! How a slab text model treats walls, named in the report of a SAFE text read or written: a Membrane floor's share on a
 //! wall's top edge goes to the edge's two end joints (B39, B56), and a wall's height is cut into the nearest whole
 //! number of rows of the mesh size where OSAB rounds up (B34, B56: 3 m at 1.25 m gives 2 rows, not 3; B39: 3.5 m
 //! gives 3 in both).

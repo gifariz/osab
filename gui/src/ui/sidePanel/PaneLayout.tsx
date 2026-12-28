@@ -162,7 +162,7 @@ function FoldButton({ pane, label }: { pane: string; label: string }) {
   const name = t(folded ? "side.unfoldPane" : "side.foldPane", { pane: label });
   return (
     <button
-      className="icon-button"
+      className="icon-button pane-fold"
       aria-label={name}
       title={name}
       aria-expanded={!folded}

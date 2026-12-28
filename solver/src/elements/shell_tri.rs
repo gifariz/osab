@@ -1,5 +1,4 @@
-//! Flat 3-node shell element (Shell-Thin and Membrane triangles). Found by the
-//! triangle probe (checks/tri_probe.py); it is checked
+//! Flat 3-node shell element (Shell-Thin and Membrane triangles), checked
 //! to round-off on single elements.
 //!
 //! - Membrane: linear triangle + Allman drilling field (midside normal offsets (l/8)(rz_j - rz_i) on the

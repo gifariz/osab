@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use osab_solver::{api, Model, RunOptions, Setting};
+use osab_solver::{api, RunOptions, Setting};
 
 use crate::{memory, order, threads, USAGE};
 
@@ -16,6 +16,9 @@ pub(super) fn mesh(args: &[String], mut options: RunOptions) -> Result<(), Strin
             "--timing" => timing = true,
             // The memory the analysis will need and how it will be run, without running it.
             "--estimate" => estimate = true,
+            "--histories-at-once" => {
+                options.history_side_by_side = Setting::Value(crate::histories(it.next())?)
+            }
             "--threads" => options.resources.threads = Setting::Value(threads(it.next())?),
             "--order" => options.resources.order = Setting::Value(order(it.next())?),
             "--memory" => options.resources.available = Setting::Value(Some(memory(it.next())?)),
@@ -24,13 +27,12 @@ pub(super) fn mesh(args: &[String], mut options: RunOptions) -> Result<(), Strin
         }
     }
     let input = input.ok_or(USAGE)?;
-    let text = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let model: Model = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let (model, _) = osab_engine::records::read_model(&input)?;
     if timing {
         osab_solver::timing::record();
     }
     let mesh_and_report = || {
-        let m = osab_mesh::mesh(&model);
+        let m = osab_engine::mesh_drawn(&osab_mesh::StandardMesher, &model);
         if timing {
             print!(
                 "time per phase:
@@ -54,7 +56,16 @@ pub(super) fn mesh(args: &[String], mut options: RunOptions) -> Result<(), Strin
         println!("note: {note}");
     }
     if let Some(out) = output {
-        let json = api::model_to_json(&m.model);
+        // Every area marked as one element, so that solving the file meshes nothing again.
+        let file = osab_mesh::analysis_file(&m.model);
+        let checks = |m: &osab_solver::Model| m.acceptance.as_ref().map_or(0, |a| a.checks.len());
+        let left_out = checks(&m.model) - checks(&file);
+        if left_out > 0 {
+            println!(
+                "note: {left_out} acceptance check(s) left out of the analysis model: they name frames cut in pieces or capacity-only hinges"
+            );
+        }
+        let json = api::model_to_json(&file);
         std::fs::write(
             &out,
             json + "

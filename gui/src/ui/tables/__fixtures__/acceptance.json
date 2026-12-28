@@ -1,0 +1,549 @@
+{
+  "checks": [
+    {
+      "id": "CHK_COMP",
+      "quantity": "components",
+      "limit_state": "IO",
+      "over": "MEAN_SET",
+      "statistic": "mean",
+      "status": "ok",
+      "largest_ratio": 2.312446581795908,
+      "above_one": 2,
+      "components": [
+        {
+          "kind": "link",
+          "element": "L1",
+          "direction": "U1",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.0,
+          "limit": 0.005,
+          "usage_ratio": 0.0,
+          "exceeds": false,
+          "governing_case": "TH1"
+        },
+        {
+          "kind": "link",
+          "element": "L1",
+          "direction": "U1",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.01156223290897954,
+          "limit": 0.005,
+          "usage_ratio": 2.312446581795908,
+          "exceeds": true,
+          "governing_case": "TH1",
+          "governing_step": 10,
+          "governing_time": 0.1
+        },
+        {
+          "kind": "hinge",
+          "element": "C1",
+          "hinge": 0,
+          "at": 0.1,
+          "direction": "R3",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 6.617444900424222e-24,
+          "limit": 0.002,
+          "usage_ratio": 3.3087224502121107e-21,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 4,
+          "governing_time": 0.04
+        },
+        {
+          "kind": "hinge",
+          "element": "C1",
+          "hinge": 0,
+          "at": 0.1,
+          "direction": "R3",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.0030013608616060576,
+          "limit": 0.002,
+          "usage_ratio": 1.5006804308030288,
+          "exceeds": true,
+          "governing_case": "TH1",
+          "governing_step": 10,
+          "governing_time": 0.1
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 3,
+          "position": 0.75,
+          "material": "C30",
+          "direction": "concrete",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.000023770332936828546,
+          "limit": 0.001,
+          "usage_ratio": 0.023770332936828547,
+          "exceeds": false,
+          "information": true,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 1,
+          "position": -0.75,
+          "material": "C30",
+          "direction": "concrete",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.00002377033293682854,
+          "limit": 0.002,
+          "usage_ratio": 0.01188516646841427,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 5,
+          "position": 0.5,
+          "material": "R400",
+          "direction": "steel",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.000015846888624552364,
+          "limit": 0.01,
+          "usage_ratio": 0.0015846888624552362,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 4,
+          "position": -0.5,
+          "material": "R400",
+          "direction": "steel",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.000015846888624552357,
+          "limit": 0.005,
+          "usage_ratio": 0.003169377724910471,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        }
+      ]
+    },
+    {
+      "id": "CHK_DRIFT",
+      "quantity": "story_drift",
+      "limit": 0.003,
+      "over": "MEAN_SET",
+      "statistic": "max",
+      "status": "ok",
+      "largest_ratio": 1.2846925454421712,
+      "above_one": 1,
+      "drifts": [
+        {
+          "story": "S1",
+          "dir": "X",
+          "node": "2",
+          "demand": 0.003854077636326513,
+          "limit": 0.003,
+          "usage_ratio": 1.2846925454421712,
+          "exceeds": true,
+          "governing_case": "TH1"
+        },
+        {
+          "story": "S1",
+          "dir": "Y",
+          "node": "2",
+          "demand": 0.0,
+          "limit": 0.003,
+          "usage_ratio": 0.0,
+          "exceeds": false,
+          "governing_case": "TH1"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "case": "TH1",
+      "status": "ok",
+      "largest_ratio": 2.312446581795908,
+      "above_one": 2,
+      "components": [
+        {
+          "kind": "link",
+          "element": "L1",
+          "direction": "U1",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.0,
+          "limit": 0.005,
+          "usage_ratio": 0.0,
+          "exceeds": false,
+          "governing_case": "TH1"
+        },
+        {
+          "kind": "link",
+          "element": "L1",
+          "direction": "U1",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.01156223290897954,
+          "limit": 0.005,
+          "usage_ratio": 2.312446581795908,
+          "exceeds": true,
+          "governing_case": "TH1",
+          "governing_step": 10,
+          "governing_time": 0.1
+        },
+        {
+          "kind": "hinge",
+          "element": "C1",
+          "hinge": 0,
+          "at": 0.1,
+          "direction": "R3",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 6.617444900424222e-24,
+          "limit": 0.002,
+          "usage_ratio": 3.3087224502121107e-21,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 4,
+          "governing_time": 0.04
+        },
+        {
+          "kind": "hinge",
+          "element": "C1",
+          "hinge": 0,
+          "at": 0.1,
+          "direction": "R3",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.0030013608616060576,
+          "limit": 0.002,
+          "usage_ratio": 1.5006804308030288,
+          "exceeds": true,
+          "governing_case": "TH1",
+          "governing_step": 10,
+          "governing_time": 0.1
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 3,
+          "position": 0.75,
+          "material": "C30",
+          "direction": "concrete",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.000023770332936828546,
+          "limit": 0.001,
+          "usage_ratio": 0.023770332936828547,
+          "exceeds": false,
+          "information": true,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 1,
+          "position": -0.75,
+          "material": "C30",
+          "direction": "concrete",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.00002377033293682854,
+          "limit": 0.002,
+          "usage_ratio": 0.01188516646841427,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 5,
+          "position": 0.5,
+          "material": "R400",
+          "direction": "steel",
+          "sign": "+",
+          "limit_state": "IO",
+          "demand": 0.000015846888624552364,
+          "limit": 0.01,
+          "usage_ratio": 0.0015846888624552362,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "fiber": 4,
+          "position": -0.5,
+          "material": "R400",
+          "direction": "steel",
+          "sign": "-",
+          "limit_state": "IO",
+          "demand": 0.000015846888624552357,
+          "limit": 0.005,
+          "usage_ratio": 0.003169377724910471,
+          "exceeds": false,
+          "governing_case": "TH1",
+          "governing_step": 5,
+          "governing_time": 0.05
+        }
+      ]
+    }
+  ],
+  "bands": [
+    {
+      "over": "MEAN_SET",
+      "status": "ok",
+      "components": [
+        {
+          "kind": "link",
+          "element": "L1",
+          "direction": "U1",
+          "set": [
+            {
+              "statistic": "mean",
+              "band": "IO",
+              "demand": 0.01156223290897954,
+              "governing_case": "TH1",
+              "governing_step": 10,
+              "governing_time": 0.1
+            }
+          ],
+          "records": [
+            {
+              "case": "TH1",
+              "band": "IO",
+              "demand": 0.01156223290897954,
+              "governing_step": 10,
+              "governing_time": 0.1
+            }
+          ]
+        },
+        {
+          "kind": "hinge",
+          "element": "C1",
+          "hinge": 0,
+          "at": 0.1,
+          "direction": "R3",
+          "set": [
+            {
+              "statistic": "mean",
+              "band": "IO",
+              "demand": 0.0030013608616060576,
+              "governing_case": "TH1",
+              "governing_step": 10,
+              "governing_time": 0.1
+            }
+          ],
+          "records": [
+            {
+              "case": "TH1",
+              "band": "IO",
+              "demand": 0.0030013608616060576,
+              "governing_step": 10,
+              "governing_time": 0.1
+            }
+          ]
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "material": "C30",
+          "direction": "concrete",
+          "sign": "-",
+          "set": [
+            {
+              "statistic": "mean",
+              "band": null,
+              "demand": 0.00002377033293682854,
+              "governing_case": "TH1",
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 1,
+              "position": -0.75
+            }
+          ],
+          "records": [
+            {
+              "case": "TH1",
+              "band": null,
+              "demand": 0.00002377033293682854,
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 1,
+              "position": -0.75
+            }
+          ]
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "material": "R400",
+          "direction": "steel",
+          "sign": "+",
+          "set": [
+            {
+              "statistic": "mean",
+              "band": null,
+              "demand": 0.000015846888624552364,
+              "governing_case": "TH1",
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 5,
+              "position": 0.5
+            }
+          ],
+          "records": [
+            {
+              "case": "TH1",
+              "band": null,
+              "demand": 0.000015846888624552364,
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 5,
+              "position": 0.5
+            }
+          ]
+        },
+        {
+          "kind": "wall_fiber",
+          "element": "W1",
+          "material": "R400",
+          "direction": "steel",
+          "sign": "-",
+          "set": [
+            {
+              "statistic": "mean",
+              "band": null,
+              "demand": 0.000015846888624552357,
+              "governing_case": "TH1",
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 4,
+              "position": -0.5
+            }
+          ],
+          "records": [
+            {
+              "case": "TH1",
+              "band": null,
+              "demand": 0.000015846888624552357,
+              "governing_step": 5,
+              "governing_time": 0.05,
+              "fiber": 4,
+              "position": -0.5
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "checks": [
+      {
+        "id": "CHK_COMP",
+        "quantity": "components",
+        "over": "MEAN_SET",
+        "statistic": "mean",
+        "limit_state": "IO",
+        "status": "ok",
+        "total": 7,
+        "above_one": 2,
+        "largest_ratio": 2.312446581795908,
+        "governing": {
+          "target": "L1 U1 (-)",
+          "element": "L1",
+          "direction": "U1",
+          "sign": "-",
+          "demand": 0.01156223290897954,
+          "usage_ratio": 2.312446581795908,
+          "governing_case": "TH1",
+          "governing_step": 10,
+          "governing_time": 0.1
+        }
+      },
+      {
+        "id": "CHK_DRIFT",
+        "quantity": "story_drift",
+        "over": "MEAN_SET",
+        "statistic": "max",
+        "status": "ok",
+        "total": 2,
+        "above_one": 1,
+        "largest_ratio": 1.2846925454421712,
+        "governing": {
+          "target": "S1 X",
+          "element": "2",
+          "story": "S1",
+          "direction": "X",
+          "demand": 0.003854077636326513,
+          "usage_ratio": 1.2846925454421712,
+          "governing_case": "TH1"
+        }
+      }
+    ],
+    "drift_profiles": [
+      {
+        "check": "CHK_DRIFT",
+        "over": "MEAN_SET",
+        "statistic": "max",
+        "limit": 0.003,
+        "status": "ok",
+        "stories": [
+          {
+            "story": "S1",
+            "dir": "X",
+            "demand": 0.003854077636326513,
+            "usage_ratio": 1.2846925454421712,
+            "governing_case": "TH1",
+            "records": [
+              {
+                "case": "TH1",
+                "demand": 0.003854077636326513
+              }
+            ]
+          },
+          {
+            "story": "S1",
+            "dir": "Y",
+            "demand": 0.0,
+            "usage_ratio": 0.0,
+            "governing_case": "TH1",
+            "records": [
+              {
+                "case": "TH1",
+                "demand": 0.0
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "records": [
+      {
+        "case": "TH1",
+        "finished": true,
+        "status": "ok"
+      }
+    ]
+  }
+}

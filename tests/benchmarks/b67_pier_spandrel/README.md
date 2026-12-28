@@ -8,6 +8,6 @@ its top cut along the whole wall (6 x 0.2 m2), both centred at x = 3; the spandr
 ends at x = 2 and x = 4.
 
 - Hand: the pier by statics (the whole structure is the pier, so its forces are the load moved to the cuts'
-  centroids, checks/make_pier_benchmark.py).
+  centroids).
 
 Reference files: `hand.json` (84 values).

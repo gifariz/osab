@@ -1,5 +1,5 @@
 // Renaming objects: new names for joints, frames, links and areas, carried into everything that refers
-// to them (members' and areas' joints, supports, springs, joint masses, loads and the wind pressure
+// to them (members' and areas' joints, supports, springs, joint masses, monitors, loads and the wind pressure
 // coefficients by area). Used to give the
 // bundled example models the names of objects drawn in the app (1, M, K, A and a number).
 
@@ -47,10 +47,34 @@ export function renameObjects(m: Model, r: Renames): Model {
     })),
   };
   if (m.masses) out.masses = m.masses.map((x) => ({ ...x, node: node(x.node) }));
+  if (m.groups)
+    out.groups = m.groups.map((g) => ({
+      ...g,
+      ...(g.nodes ? { nodes: g.nodes.map(node) } : {}),
+      ...(g.frames ? { frames: g.frames.map(frame) } : {}),
+      ...(g.links ? { links: g.links.map(link) } : {}),
+      ...(g.areas ? { areas: g.areas.map(area) } : {}),
+    }));
+  if (m.monitors)
+    out.monitors = m.monitors.map((x) => ({
+      ...x,
+      ...(x.joint !== undefined ? { joint: node(x.joint) } : {}),
+      ...(x.link !== undefined ? { link: link(x.link) } : {}),
+      ...(x.wall !== undefined ? { wall: area(x.wall) } : {}),
+      ...(x.frame !== undefined ? { frame: frame(x.frame) } : {}),
+      ...(x.strain ? { strain: { joints: [node(x.strain.joints[0]), node(x.strain.joints[1])] as [string, string] } } : {}),
+      ...(x.terms ? { terms: x.terms.map((t) => ({ ...t, joint: node(t.joint) })) } : {}),
+    }));
   assertUnique(out.nodes.map((n) => n.id), "joints");
   assertUnique([...out.frames.map((f) => f.id), ...out.links.map((l) => l.id)], "frames or links");
   assertUnique(out.areas.map((a) => a.id), "areas");
   return out;
+}
+
+/** Mutates `m` in place to rename objects across all references (including groups and monitors). */
+export function renameObjectsInPlace(m: Model, r: Renames): void {
+  const next = renameObjects(m, r);
+  Object.assign(m, next);
 }
 
 /** New names for every object in file order, as objects drawn in the app get: joints 1…, frames M1…, links K1…, areas A1…. */

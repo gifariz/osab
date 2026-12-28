@@ -35,6 +35,7 @@ pub(super) fn analysis_joints(build: &mut Build<'_>) {
             nodes: [obj.nodes[x].id.clone(), obj.nodes[y].id.clone()],
             property: None,
             angle: 0.0,
+            direction: None,
         });
     }
     let taken: HashSet<Id> = obj.nodes.iter().map(|n| n.id.clone()).collect();
@@ -116,11 +117,15 @@ pub(super) fn shells(build: &mut Build<'_>) {
                 spandrel: a.spandrel.clone(),
                 cracking: a.cracking,
                 load_set: a.load_set.clone(),
+                wall_reinforcement: a.wall_reinforcement.clone(),
+                creep_reinforcement: a.creep_reinforcement.clone(),
+                hinges: a.hinges.clone(),
                 diaphragm: a.diaphragm.clone(),
                 opening: false,
                 mesh: None,
                 edge_restraints: None,
                 user_mesh: None,
+                object: None,
             });
             parent.insert(id.clone(), a.id.clone());
             // Every area covering the element loads it (overlapping areas' loads add up).

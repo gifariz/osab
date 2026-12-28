@@ -97,4 +97,16 @@ describe("language files", () => {
     ].filter((line) => names.test(line.slice(line.indexOf(": ") + 2)));
     expect(named).toEqual(allowed);
   });
+
+  it("no UI text speaks of other programs, except to close them when memory is short", () => {
+    const others = {
+      en: /(?<!\bclos(?:e|ing) )\b(?:other|another) (?:programs?|software)\b|\b(?:programs|software) (?:that|which)\b/i,
+      id: /(?<!\bmenutup |\btutup )\b(?:program|perangkat lunak) lain(?:nya)?\b|\b(?:program|perangkat lunak)(?:-program)? yang\b/i,
+    };
+    const found = [
+      ...Object.entries(en).filter(([, v]) => others.en.test(v)).map(([k]) => `en ${k}`),
+      ...Object.entries(id).filter(([, v]) => others.id.test(v)).map(([k]) => `id ${k}`),
+    ];
+    expect(found).toEqual([]);
+  });
 });

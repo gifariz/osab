@@ -1,4 +1,4 @@
-// Groups by clicking (docs/phases/GROUPS_PLAN.md): a group made in Define > Groups, the selection put in,
+// Groups by clicking: a group made in Define > Groups, the selection put in,
 // then the group's objects selected, hidden, shown and shown alone; the group in the model and its tables.
 
 import { expect, test } from "@playwright/test";

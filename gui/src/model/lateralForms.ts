@@ -1,5 +1,5 @@
 // The code lateral load windows' contents (Define > Load Patterns): a pattern's settings as the texts and choices
-// of a window, and back. Kept apart from the windows so that every pattern of the reference probes can be read
+// of a window, and back. Kept apart from the windows so that every pattern of the test models can be read
 // into a window and saved again (lateralForms.test.ts). Lengths are typed in display units; everything else as
 // the model format has it (wind speed in mph for ASCE 7, V0 in m/s for KDS 41 12 00).
 

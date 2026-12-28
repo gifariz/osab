@@ -37,8 +37,9 @@ impl Session<'_> {
         state: Option<&RunState>,
         requests: &mut dyn FnMut(&Session<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        model.check_drawn_loads()?;
         let meshed = mesher.mesh(model)?;
-        let objects = Objects::new(&meshed, &model.frames);
+        let objects = Objects::new(&meshed, &model.frames, Default::default());
         osab_solver::with_results_context(&meshed.model, state, &mut |derive| {
             requests(&Session {
                 derive,
@@ -50,7 +51,29 @@ impl Session<'_> {
     /// A kind of a case from its analysis-joint displacements, told in objects. `u` holds every DOF of
     /// every analysis joint, in the analysis model's order (as stored by the run).
     pub fn derive(&self, id: &Id, kind: Kind, u: &[f64]) -> Result<CaseResults, Error> {
-        let mut case = (self.derive)(id, kind, u)?;
+        self.derive_level(id, kind, u, None)
+    }
+
+    /// [`Session::derive`] of a saved step of a case with steps, at its `level`:
+    /// its loads at that level.
+    pub fn derive_at(
+        &self,
+        id: &Id,
+        kind: Kind,
+        u: &[f64],
+        level: f64,
+    ) -> Result<CaseResults, Error> {
+        self.derive_level(id, kind, u, Some(level))
+    }
+
+    fn derive_level(
+        &self,
+        id: &Id,
+        kind: Kind,
+        u: &[f64],
+        level: Option<f64>,
+    ) -> Result<CaseResults, Error> {
+        let mut case = (self.derive)(id, kind, u, level)?;
         self.objects.case(&mut case);
         Ok(case)
     }
@@ -64,6 +87,6 @@ pub fn with_results_context(
     requests: &mut dyn FnMut(&Derive<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     Session::with(model, state, &mut |session| {
-        requests(&|id, kind, u| session.derive(id, kind, u))
+        requests(&|id, kind, u, level| session.derive_level(id, kind, u, level))
     })
 }

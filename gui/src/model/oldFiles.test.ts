@@ -1,6 +1,6 @@
 // Files written before load patterns (loads on the cases) and files the analysis wrote (frames split by its mesh
 // step): each case's cracked settings and stated type are kept, and a frame piece's frame object (`object`), which
-// Divide keeps, Merge compares and Replicate's copies drop. Probe g3e, read this way, gives the file's own results
+// Divide keeps, Merge compares and Replicate's copies drop. A file read this way gives its own results
 // (gui/src/model/outputStations.test.ts).
 
 import { describe, expect, it } from "vitest";

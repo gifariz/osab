@@ -37,8 +37,12 @@ function Part(props: { title: string; lines: string[]; open?: boolean }) {
   );
 }
 
+type Warning = NonNullable<ConvertReport["warnings"]>[number];
 type Ignored = NonNullable<ConvertReport["ignored"]>[number];
 type NotWritten = NonNullable<ConvertReport["not_written"]>[number];
+
+/** A converter warning item in words (shown first, before other report sections). */
+export const warningLine = (w: Warning) => `${w.what} (${w.count}×) - ${t("rp.effect")}: ${w.effect}`;
 
 /** An ignored item in words (the rule's key stays in the saved report). */
 export const ignoredLine = (g: Ignored) => `${g.reason} (${g.count}×)`;
@@ -46,10 +50,11 @@ export const ignoredLine = (g: Ignored) => `${g.reason} (${g.count}×)`;
 /** A not-written item in words where the converter gives them. */
 export const notWrittenLine = (n: NotWritten) => `${n.words || n.what} (${n.count}×) - ${n.reason}`;
 
-/** The converter's report: what was left out first, then the checks and notes, the rest folded. */
-function ReportView(props: { report: ConvertReport; source: boolean }) {
+/** The converter's report: warnings first, then what was left out, then checks and notes, the rest folded. */
+export function ReportView(props: { report: ConvertReport; source: boolean }) {
   const r = props.report;
   const more = (xs?: string[]) => (xs?.length ? `: ${xs.slice(0, 20).join(", ")}${xs.length > 20 ? ", …" : ""}` : "");
+  const warnings = (r.warnings ?? []).map(warningLine);
   const unknown = (r.unknown ?? []).map((u) => `${t("rp.line", { n: u.line })}: ${[u.section, u.keyword, u.key, u.value].filter(Boolean).join(" ")} (${u.what}) - ${u.effect}${u.count > 1 ? ` (${u.count}×)` : ""}`);
   const notConverted = (r.not_converted ?? []).map(
     (n) =>
@@ -62,11 +67,12 @@ function ReportView(props: { report: ConvertReport; source: boolean }) {
   const checks = (r.checks ?? []).map((c) => `${c.name}: ${c.source} / ${c.osab} (${c.verdict})`);
   const ignored = (r.ignored ?? []).map(ignoredLine);
   const converted = Object.entries(r.converted ?? {}).map(([k, n]) => `${k}: ${n}`);
-  const clean = !unknown.length && !notConverted.length && !notWritten.length;
+  const clean = !warnings.length && !unknown.length && !notConverted.length && !notWritten.length;
   return (
     <div className="convert-report">
       {props.source && <p>{t("rp.source", { format: r.source.program || r.source.format, version: r.source.version, units: r.source.units.join(" ") })}</p>}
       {clean && <p>{t("rp.clean")}</p>}
+      <Part title={t("rp.warnings")} lines={warnings} />
       <Part title={t("rp.unknown")} lines={unknown} />
       <Part title={t("rp.notConverted")} lines={notConverted} />
       <Part title={t("rp.notWritten")} lines={notWritten} />

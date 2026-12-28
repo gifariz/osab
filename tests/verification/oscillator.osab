@@ -1,0 +1,36 @@
+{
+ "version": 5,
+ "title": "Oscillator under a load that grows and stays",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [],
+ "sections": [],
+ "frames": [],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 0.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": ["uy", "uz", "rx", "ry", "rz"]}
+ ],
+ "springs": [
+  {"node": "1", "ux": 400.0}
+ ],
+ "masses": [
+  {"node": "1", "ux": 10.132118364233778}
+ ],
+ "mass_source": {"elements": false, "joint_masses": true, "lateral_only": true, "lump_at_stories": false},
+ "modal": {"id": "MODES", "modes": 1},
+ "load_patterns": [
+  {"id": "P", "type": "other", "node_loads": [{"node": "1", "fx": 40.0}]}
+ ],
+ "time_functions": [
+  {"id": "RAMP", "points": [[0.0, 0.0], [0.3, 1.0], [10.0, 1.0]]}
+ ],
+ "monitors": [
+  {"id": "U", "joint": "1", "dof": "UX"}
+ ],
+ "history_cases": [
+  {"id": "MODAL", "type": "modal", "loads": [{"pattern": "P", "function": "RAMP"}], "steps": {"count": 200, "dt": 0.01}, "modal": "MODES", "damping": {"modal": {"ratio": 0.0}}},
+  {"id": "COARSE", "type": "direct", "loads": [{"pattern": "P", "function": "RAMP"}], "steps": {"count": 20, "dt": 0.1}},
+  {"id": "FINE", "type": "direct", "loads": [{"pattern": "P", "function": "RAMP"}], "steps": {"count": 200, "dt": 0.01}}
+ ]
+}

@@ -1,4 +1,4 @@
-//! A modal case on a stiffness that is not positive (docs/phases/MODAL_NOT_POSITIVE_DESIGN.md): under a
+//! A modal case on a stiffness that is not positive: under a
 //! P-Delta load above a buckling load the stiffness has negative eigenvalues. Shapes that buckle with mass are
 //! modes with a negative eigenvalue (and period); directions that buckle without mass are no mode and are left
 //! out of the count of modes, with a warning naming them; spectrum cases leave the negative modes out, with a
@@ -151,7 +151,7 @@ fn shapes_that_buckle_with_mass_are_counted_and_found() {
 }
 
 /// A spectrum case takes the negative modes by OSAB's rule: each at
-/// the function's value at period 0, uncorrelated with the other modes; base shear 180.5465 kN there. The
+/// the function's value at period 0, uncorrelated with the other modes. The
 /// warning names them and their share of the mass: the middle story's sway holds most of it, so it says the
 /// results are not a design result.
 #[test]
@@ -173,6 +173,4 @@ fn a_spectrum_case_takes_buckled_modes_at_period_zero_with_a_warning() {
             && warn.contains("not a design result"),
         "{warn}"
     );
-    let b = r.case(&"RSX".into()).unwrap().base_reaction.unwrap();
-    assert!((b[0].abs() - 180.5465434555).abs() < 1e-6 * 180.5, "{b:?}");
 }

@@ -1,4 +1,4 @@
-// Mouse (ROADMAP 19f): Shift + middle drag rotates the 3D view; the middle button alone pans.
+// Mouse: Shift + middle drag rotates the 3D view; the middle button alone pans.
 
 import { expect, test } from "@playwright/test";
 

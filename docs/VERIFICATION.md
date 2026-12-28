@@ -1,11 +1,11 @@
 # Verification
 
-OSAB is checked on 80 benchmark models (`tests/benchmarks/`) against:
+OSAB is checked on 88 benchmark models (`tests/benchmarks/`) against:
 
 - **Hand calculations** and closed-form results (textbooks, statics, patch tests);
 - **OpenSees**, an open-source finite element program, run as a black box.
 
-`osab bench` compares every stored value: 12,305 hand and 26,162 OpenSees values. A value
+`osab bench` compares every stored value: 14,048 hand and 26,162 OpenSees values. A value
 passes when it is within 0.1 % of the reference, plus a small absolute floor for values near zero. Most
 agree far closer than that, often to round-off.
 
@@ -97,20 +97,29 @@ extrapolated from a mesh-convergence study.
 | B78 | Nonprismatic frame sections: tapered cantilevers (cubic 2 : 1 and 5 : 1, parabolic), a jump with an absolute and a variable length, variable lengths 1 : 2, end offsets, end-section modifiers, a haunched fixed beam; tip forces and moments in every direction, uniform, point and self-weight loads; the modal case (half of each frame's mass at its tip) | 675 | - |
 | B79 | Orthotropic materials (e1 / e2 = 4, g12 neither isotropic value): a cantilever (e1, g12); Membrane and Shell-Thin patches with their material axes at 0, 30, 45 and 90 degrees under uniform in-plane forces, shear and moments (one element reproduces the constant state exactly), two with modifiers; Shell-Thick strips at 0, 30, 90 degrees (g13, g23), one with v13 and v23 modifiers; the drilling stiffness at 0 and 45 degrees; a wall joined by a beam at 0 and 90 degrees (the frame-to-wall spring) | 912 | - |
 | B80 | Twisting tower on a podium (the web demo's example): 15 stories and a machine room, an oval tower turning 4 degrees a story on sloped round columns round a walled core with doors, a podium with raked columns and an atrium; stored floor meshes, rigid diaphragm, ASCE 7-16 seismic and wind, modal and spectrum cases, combinations, piers and spandrels | 6 | - |
-| | **Total** | **12,305** | **26,162** |
+| B81 | P-Delta with chord-only geometric stiffness (`p_delta.geometric_stiffness: "chord-only"`): frames with `P / l` on transverse end translations only, no rotation terms | 20 | - |
+| B82 | Insertion offsets moving the drawing only (`insertion_offsets: "drawing-only"`): B62's offset cantilevers and T-beam floors without stiffness transform | - | - |
+| B83 | Shells without drilling stiffness (`drilling_stiffness: "off"`): corner normal rotations condensed out of shell membranes | 48 | - |
+| B84 | Edge constraints off (`edge_ties: "off"`): meshed Shell-Thin floor on a Membrane wall without automatic edge ties | 3 | - |
+| B85 | Split frame mass at pieces' ends (`mass_source.frame_mass: "pieces"`): square ring of split beams lumping half of each piece's mass at each piece end | 10 | - |
+| B86 | Walls without in-plane Poisson coupling (`wall_poisson: "off"`): wall panels with zero in-plane Poisson coupling and unchanged shear modulus `G` | 26 | - |
+| B87 | Frame output stations (`st_output_stations`): five models checking station coordinates and reported forces | 773 | - |
+| B88 | Largest station spacing on meshed beams (`st2_max_spacing_meshed`): six 6 m beams checking station spacing across mesh cuts | 863 | - |
+| | **Total** | **14,048** | **26,162** |
 
 Each benchmark folder has a README with the model, the load cases and how its references were made.
 
 ## Not included
 - Partial fixity springs at frame ends (full releases are included).
-- Nonlinear static cases (P-Delta or large displacements per case). Eigen and Ritz vectors are included (B71,
-  B72), and so is response spectrum analysis (since 2026-10-30): user and ASCE 7-16 functions, CQC / SRSS /
-  absolute, SRSS / absolute / CQC3, constant damping with its correction, eccentricity, story drifts and forces
-  (B63, B64). So is P-Delta (since 2026-10-30): none, from the mass, iterative from loads, frames and shells, for
-  every case (B68-B70).
-- Compression-only and tension-only line and area springs, area springs from a soil profile; nonlinear links
-  (gaps, hooks, dampers, isolators). Linear links are included (each direction fixed, a spring or free; B77).
-- Load combination types Absolute Add and Range Add (Linear Add, Envelope and SRSS are included).
+- Time effects in slabs, fiber walls, frames with fiber hinges and nonprismatic frames.
+- Large displacements of floors and walls (they keep P-Delta), and of frames together with frame hinges, fiber walls
+  or construction stages.
+- Links that act by speed or friction: viscous dampers and isolators (gaps, hooks, multilinear and plastic links are
+  included).
+- Frame hinges with a typed P-M2-M3 surface (fiber hinges are included).
+- Area springs from a soil profile.
+- The design of members and walls by a code, beyond the bars of cracked floors and the acceptance checks.
+- Load combination types Absolute Add and Range Add (Linear Add, Envelope, SRSS and the mean over a record set are included).
 
 OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking its
 results and for the design decisions made with them.

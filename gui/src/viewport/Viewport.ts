@@ -20,6 +20,12 @@ export interface ClickEvent {
   ctrl: boolean;
 }
 
+/**
+ * A selection box dragged right to left takes what it touches (a crossing box, drawn dashed); dragged left to
+ * right, what lies wholly inside it. Shift makes either take objects off the selection instead of adding them.
+ */
+export const isCrossingBox = (fromX: number, toX: number) => toX < fromX;
+
 export interface BoxEvent {
   picks: PickRef[];
   /** Dragged right-to-left: everything the box touches (crossing selection). */
@@ -75,7 +81,18 @@ export interface DrawSizes {
   symbol: number;
 }
 
-export const DEFAULT_DRAW_SIZES: DrawSizes = { text: [8, 12], joint: 3, line: 1, symbol: 20 };
+/**
+ * Where a view looks from, whatever the view's size on screen: the point it turns about (`target`), the direction it
+ * looks (`forward`, towards the scene) and its up, and `half` the height it shows at the target (model units).
+ */
+export interface ViewCamera {
+  target: Vec3;
+  forward: Vec3;
+  up: Vec3;
+  half: number;
+}
+
+export const DEFAULT_DRAW_SIZES: DrawSizes ={ text: [8, 12], joint: 3, line: 1, symbol: 10 };
 /** The width the drawing data gives a member's line, and the size of a joint dot (the sizes above scale them). */
 export const FRAME_LINE_PX = 3;
 export const JOINT_DOT_PX = 6;
@@ -91,6 +108,21 @@ export interface Viewport {
   setStyles(styles: Map<string, PickStyle>): void;
   /** Mode animation: the results' displacements drawn at this fraction (-1..1) of their full size. */
   setSwing(swing: number): void;
+  /**
+   * How the results' contour colours follow the swing (a swinging shape's: `ResultsScene.contourSwing`); null: they
+   * stay as built.
+   */
+  setContourSwing(s: { size: boolean; low: number } | null): void;
+  /** The results' items (a `live` scene) have new `motion`: draw it (nothing else is built again). */
+  refreshMotion(): void;
+  /** The view's size in device pixels. */
+  viewSize(): { width: number; height: number };
+  /**
+   * The view drawn now into a picture of `width` x `height` pixels (an animation's frame): the same camera with the
+   * view fitted (what it shows stays in, a different shape shows more), lines, dots and texts grown in step with
+   * it, on `background`, the shape at `swing` when given. The view on screen is left as it was.
+   */
+  captureFrame(o: { width: number; height: number; background: string; swing?: number }): HTMLCanvasElement;
   /** Background colour and the colour of hover highlights, snap marker and rubber band. */
   setColors(background: string, hover: string): void;
   /** Sizes of texts, joint dots, lines and symbols. */
@@ -103,6 +135,13 @@ export interface Viewport {
   zoomToFit(): void;
   /** Shows the view `factor` times larger (below 1: smaller) about its middle. */
   zoomBy(factor: number): void;
+  /** Where the view looks from now. */
+  getCamera(): ViewCamera;
+  /**
+   * Looks from `camera` (a camera got before, kept in the model file). A plan or elevation view takes only its target,
+   * on its own plane, and the height it shows; it keeps its own direction.
+   */
+  setCamera(camera: ViewCamera): void;
   /** The object at a screen point (CSS pixels, relative to the viewport), as a click would pick it. */
   objectAt(x: number, y: number): PickRef | null;
   /** Screen position (CSS pixels, relative to the viewport) of a world point, or null if hidden. */

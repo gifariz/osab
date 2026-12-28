@@ -1,12 +1,14 @@
 // Every menu/toolbar command in one place, with its shortcut and when it is available.
 
+import { DOC_PAGES, HELP_DOCUMENTS, helpItems } from "../docs";
+import { casesWithSteps } from "../model/pushoverCurve";
 import { planLevels } from "../model/grid";
 import { usePrefs } from "../state/prefs";
-import { importFile, openFile, runAnalysis, saveFile, selectAllInView, storeSelectedMeshes } from "../actions";
-import { deleteSelection, mergeSelectedFrames, removeSelectedStoredMeshes } from "../commands/objects";
+import { deleteCaseResults, importFile, openFile, runAnalysis, saveFile, selectAllInView, storeSelectedMeshes } from "../actions";
+import { runCommand, runCommandOut } from "../commands/registry";
 import { backend } from "../ipc/backend";
 import { t, type Key } from "../i18n";
-import { gridOf } from "../model/ops";
+import { gridOf, runCaseIds } from "../model/ops";
 import { isDemo } from "../demo";
 import { selectionCount, useStore, type DialogName, type DisplayMode, type ViewKind } from "../state/store";
 import { allOn, setAll, type ViewOptions } from "../scene/viewOptions";
@@ -20,6 +22,22 @@ export interface Command {
 }
 
 const s = () => useStore.getState();
+
+/** Edit > Delete on the selection. */
+function deleteSelection() {
+  const { selection } = s();
+  if (!selectionCount(selection)) return;
+  runCommand("objects.delete", { nodes: selection.nodes, frames: selection.frames, links: selection.links, areas: selection.areas });
+}
+
+/**
+ * Edit > Merge Frames: silent (no window, no message); the frames it makes and the selected frames left as they
+ * were are selected.
+ */
+function mergeSelectedFrames() {
+  const done = runCommandOut("frames.merge", { frames: s().selection.frames });
+  if (done?.out.merged) s().select(done.out.ids.map((id) => ({ kind: "frame" as const, id })), "replace");
+}
 const dialog = (d: DialogName) => () => s().openDialog(d);
 const hasSelection = () => selectionCount(s().selection) > 0;
 const hasNodes = () => s().selection.nodes.length > 0;
@@ -112,7 +130,7 @@ export const commands = {
   mergeFloorAreas: { run: dialog("mergeFloorAreas"), enabled: () => s().selection.areas.length > 1 },
   storeMesh: { run: () => void storeSelectedMeshes(), enabled: hasAreas },
   removeStoredMesh: {
-    run: removeSelectedStoredMeshes,
+    run: () => runCommand("areas.removeStoredMeshes", { areas: s().selection.areas }),
     enabled: () => s().selection.areas.some((id) => s().model.areas.find((a) => a.id === id)?.user_mesh),
   },
   editGrid: { run: dialog("grid") },
@@ -196,17 +214,25 @@ export const commands = {
   frameAssign: { run: dialog("frameAssign"), enabled: hasFrames },
   frameModifiers: { run: dialog("frameModifiers"), enabled: hasFrames },
   frameReleases: { run: dialog("frameReleases"), enabled: hasFrames },
+  frameHinges: { run: dialog("frameHinges"), enabled: hasFrames },
+  areaHinges: { run: dialog("areaHinges"), enabled: hasAreas },
   frameOffsets: { run: dialog("frameOffsets"), enabled: hasFrames },
   frameInsertion: { run: dialog("frameInsertion"), enabled: hasFrames },
   areaInsertion: { run: dialog("areaInsertion"), enabled: hasAreas },
   storyData: { run: dialog("storyData") },
   diaphragms: { run: dialog("diaphragms") },
-  massSource: { run: dialog("massSource") },
+  massSources: { run: dialog("massSources") },
+  monitors: { run: dialog("monitors") },
   pDelta: { run: dialog("pDelta") },
   cracking: { run: dialog("cracking") },
   spectrumFunctions: { run: dialog("spectrumFunctions") },
+  timeFunctions: { run: dialog("timeFunctions") },
+  groundMotions: { run: dialog("groundMotions") },
+  recordSets: { run: dialog("recordSets") },
+  acceptance: { run: dialog("acceptance") },
   lineSpringProps: { run: dialog("lineSpringProps") },
   linkProps: { run: dialog("linkProps") },
+  hingeProps: { run: dialog("hingeProps") },
   toolbars: { run: dialog("toolbars") },
   sidePanel: { run: () => usePrefs.getState().set({ panelHidden: !usePrefs.getState().panelHidden }), checked: () => !usePrefs.getState().panelHidden },
   areaSpringProps: { run: dialog("areaSpringProps") },
@@ -219,8 +245,8 @@ export const commands = {
   areaAssign: { run: dialog("areaAssign"), enabled: hasAreas },
   areaLoads: { run: dialog("areaLoads"), enabled: hasAreas },
   areaMesh: { run: dialog("areaMesh"), enabled: hasAreas },
-  areaCracking: { run: dialog("areaCracking"), enabled: hasAreas },
-  frameCracking: { run: dialog("frameCracking"), enabled: hasFrames },
+  // Whether cracked load cases crack the selected floors and beams.
+  objectCracking: { run: dialog("objectCracking"), enabled: () => hasAreas() || hasFrames() },
   frameOutputStations: { run: dialog("frameOutputStations"), enabled: hasFrames },
   loadSets: { run: dialog("loadSets") },
   assignLoadSet: { run: dialog("assignLoadSet"), enabled: hasAreas },
@@ -228,22 +254,40 @@ export const commands = {
   specialJoint: { run: dialog("specialJoint"), enabled: hasNodes },
 
   run: { shortcut: "F5", run: () => void runAnalysis(), enabled: () => !s().running },
+  runFromStart: { run: () => void runAnalysis(false, false, true), enabled: () => !s().running },
+  stopRun: { run: () => backend.stop(), enabled: () => s().running && backend.canStop },
   check: { run: () => s().openDialog("check") },
 
   showModel: { shortcut: "F4", run: defaultView, checked: () => s().display.mode === "model" },
   showDeformed: { shortcut: "F6", run: display("deformed"), enabled: hasResults, checked: () => s().display.mode === "deformed" },
   showForces: { shortcut: "F7", run: display("forces"), enabled: hasResults, checked: () => s().display.mode === "forces" },
   showModes: { run: display("modes"), enabled: () => !!s().results?.modal, checked: () => s().display.mode === "modes" },
+  showBuckling: { run: display("buckling"), enabled: () => !!s().results?.buckling?.length, checked: () => s().display.mode === "buckling" },
   showShellForces: { run: display("shells"), enabled: hasResults, checked: () => s().display.mode === "shells" },
   showReactions: { shortcut: "F8", run: display("reactions"), enabled: hasResults, checked: () => s().display.mode === "reactions" },
+  showHingeStates: {
+    run: display("hinges"),
+    enabled: () =>
+      hasResults() &&
+      (s().model.frames.some((f) => !!f.hinges?.length) ||
+        (s().model.link_properties ?? []).some((p) => p.nonlinear && Object.values(p.nonlinear).some((l) => "limits" in l && !!l.limits && Object.keys(l.limits).length > 0)) ||
+        s().model.materials.some((mat) => mat.nonlinear?.limits && Object.keys(mat.nonlinear.limits).length > 0) ||
+        !!s().acceptance?.bands?.length),
+    checked: () => s().display.mode === "hinges",
+  },
   showLateralLoads: { run: display("lateral"), enabled: () => !!s().results?.cases.some((c) => c.lateral_loads?.length), checked: () => s().display.mode === "lateral" },
   showLoads: { run: dialog("showLoads"), enabled: () => s().model.load_patterns.length > 0 },
   hideLoads: { run: () => s().setDisplay({ loadsPattern: null }), enabled: () => s().display.loadsPattern !== null },
   tables: { shortcut: "Ctrl+T", run: dialog("tables") },
+  pushoverCurve: { run: dialog("pushoverCurve"), enabled: () => casesWithSteps(s().results).length > 0 },
+  histories: { run: dialog("histories"), enabled: () => casesWithSteps(s().results).length > 0 },
+  // The animation the active view plays (a history case's steps, a deformed, mode or buckling shape's swing).
+  exportAnimation: { run: dialog("exportAnimation"), enabled: () => !!s().results && ["deformed", "modes", "buckling"].includes(s().display.mode) },
 
   preferences: { run: dialog("preferences") },
   angleLimits: { run: dialog("angleLimits") },
-  beamTorsion: { run: dialog("beamTorsion") },
+  // Analysis settings that have no window of their own (the beam torsion factor first).
+  otherOptions: { run: dialog("otherOptions") },
   analysisOptions: { run: dialog("analysisOptions") },
   // The results worked out after the run (member and shell forces, story results) deleted to free disk space;
   // the primary results stay and the rest are worked out again when shown.
@@ -252,27 +296,51 @@ export const commands = {
       void backend.deleteDerived().then(
         () => {
           s().dropDerivedKinds();
-          s().notify(t("msg.derivedDeleted"));
+          s().notify(t(backend.kind === "desktop" ? "msg.derivedDeleted" : "msg.derivedCleared"));
         },
         (e) => s().notify(e instanceof Error ? e.message : String(e), "error"),
       ),
-    enabled: () => s().results !== null && backend.kind === "desktop",
+    enabled: () => s().results !== null,
   },
   runCases: { run: dialog("runCases") },
+  // Every case's results deleted (as Load Cases to Run's Delete All Results).
+  deleteAllResults: { run: () => void deleteCaseResults(runCaseIds(s().model)), enabled: () => s().results !== null },
+  // The last run's messages (notes and warnings), in a window of their own.
+  analysisMessages: { run: dialog("analysisMessages"), enabled: () => s().results !== null || s().messages.length > 0 },
+  // The run log: written while the run goes, kept after it.
+  runLog: { run: dialog("runLog"), enabled: () => s().running || s().runLog.length > 0 },
   meshSettings: { run: dialog("meshSettings") },
 
+  // The help documents bundled with the app (docs.ts): each in a window of its own (the desktop app) or a new tab.
+  userGuide: { run: () => void openDocument("userGuide") },
+  technicalReference: { run: () => void openDocument("technicalReference") },
+  designCodeReference: { run: () => void openDocument("designCodeReference") },
+  verification: { run: () => void openDocument("verification") },
   about: { run: dialog("about") },
   welcome: { run: dialog("welcome") },
 } satisfies Record<string, Command>;
 
 export type CommandName = keyof typeof commands;
 
+/** Opens a help document, its title the command's text; a failure is said in the status bar. */
+async function openDocument(name: "userGuide" | "technicalReference" | "designCodeReference" | "verification") {
+  try {
+    await backend.openDocument(DOC_PAGES[name], t(`cmd.${name}` as Key));
+  } catch (e) {
+    s().notify(String(e instanceof Error ? e.message : e), "error");
+  }
+}
+
 /** Menu text of a command, in the current language. */
 export const cmdLabel = (name: CommandName) => t(`cmd.${name}` as Key);
 
-export const menus: { title: Key; items: (CommandName | "-")[] }[] = [
+/** A menu's entry: a command, a separator, or a submenu of commands. */
+export type MenuEntry = CommandName | "-" | { sub: Key; items: (CommandName | "-")[] };
+
+export const menus: { title: Key; items: MenuEntry[] }[] = [
   { title: "menu.file", items: ["newModel", "open", "openExample", "-", "import", "export", "-", "save", "saveAs"] },
   { title: "menu.edit", items: ["undo", "redo", "-", "del", "-", "move", "replicate", "-", "divideFrames", "mergeFrames", "-", "divideAreas", "mergeFloorAreas", "storeMesh", "removeStoredMesh", "-", "editGrid", "jointCoords"] },
+  // The views first; the rest in submenus by what they do.
   {
     title: "menu.view",
     items: [
@@ -281,42 +349,70 @@ export const menus: { title: Key; items: (CommandName | "-")[] }[] = [
       "viewPlan",
       "viewXZ",
       "viewYZ",
-      "-",
       "viewUp",
       "viewDown",
-      "fit",
-      "zoomIn",
-      "zoomOut",
       "-",
-      "addView",
-      "closeView",
-      "viewTabs",
-      "-",
-      "hideSelection",
-      "showOnlySelection",
-      "invertVisibility",
-      "restoreVisibility",
-      "showAll",
+      { sub: "menu.viewZoom", items: ["fit", "zoomIn", "zoomOut"] },
+      { sub: "menu.viewViews", items: ["addView", "closeView", "viewTabs"] },
+      { sub: "menu.viewVisibility", items: ["hideSelection", "showOnlySelection", "invertVisibility", "restoreVisibility", "showAll"] },
+      { sub: "menu.viewShow", items: ["showGrid", "labels", "localAxes", "extrude", "showMesh"] },
+      { sub: "menu.viewPanels", items: ["toolbars", "sidePanel", "explorer"] },
       "-",
       "displayOptions",
-      "toolbars",
-      "sidePanel",
-      "showGrid",
-      "labels",
-      "localAxes",
-      "extrude",
-      "showMesh",
-      "explorer",
+      "measure",
     ],
   },
-  { title: "menu.define", items: ["storyData", "-", "materials", "sections", "areaSections", "diaphragms", "lineSpringProps", "areaSpringProps", "linkProps", "spectrumFunctions", "patterns", "loadSets", "cases", "combos", "massSource", "pDelta", "-", "groups", "pierLabels", "spandrelLabels"] },
-  { title: "menu.draw", items: ["select", "drawJoint", "drawFrame", "drawArea", "drawLink", "-", "jointByCoords", "-", "snapOptions", "measure"] },
+  // The model's properties, then the loads and cases, then the names that gather objects; families in submenus.
+  {
+    title: "menu.define",
+    items: [
+      "storyData",
+      "-",
+      "materials",
+      { sub: "menu.defineSections", items: ["sections", "areaSections"] },
+      "hingeProps",
+      { sub: "menu.defineSprings", items: ["lineSpringProps", "areaSpringProps", "linkProps"] },
+      "diaphragms",
+      "-",
+      "patterns",
+      "cases",
+      "combos",
+      "loadSets",
+      { sub: "menu.defineFunctions", items: ["spectrumFunctions", "timeFunctions", "groundMotions", "recordSets"] },
+      "massSources",
+      "pDelta",
+      { sub: "menu.defineNonlinear", items: ["monitors", "acceptance"] },
+      "-",
+      "groups",
+      "pierLabels",
+      "spandrelLabels",
+    ],
+  },
+  { title: "menu.draw", items: ["select", "drawJoint", "drawFrame", "drawArea", "drawLink", "-", "jointByCoords", "-", "snapOptions"] },
   { title: "menu.select", items: ["selectByType", "selectByGroup", "-", "selectAll", "clearSelection"] },
-  { title: "menu.assign", items: ["restraints", "springs", "jointLoads", "jointMasses", "assignDiaphragm", "specialJoint", "-", "frameAssign", "frameModifiers", "frameReleases", "frameOffsets", "frameOutputStations", "frameInsertion", "lineSprings", "frameLoads", "frameCracking", "-", "areaAssign", "areaModifiers", "areaInsertion", "areaSprings", "areaLoads", "assignLoadSet", "areaMesh", "areaCracking", "-", "floorMeshing", "-", "assignPier", "assignSpandrel"] },
-  { title: "menu.analyze", items: ["analysisOptions", "meshSettings", "cracking", "runCases", "-", "run", "check", "-", "deleteDerived"] },
-  { title: "menu.display", items: ["showLoads", "hideLoads", "-", "showModel", "showDeformed", "showForces", "showShellForces", "showReactions", "showLateralLoads", "showModes", "-", "tables"] },
-  { title: "menu.options", items: ["preferences", "angleLimits", "beamTorsion"] },
-  { title: "menu.help", items: isDemo ? ["welcome", "about"] : ["about"] },
+  // Each object's own assignments in its submenu; then the loads; then what joints, frames and areas share.
+  {
+    title: "menu.assign",
+    items: [
+      { sub: "menu.assignJoint", items: ["restraints", "springs", "jointMasses", "specialJoint"] },
+      { sub: "menu.assignFrame", items: ["frameAssign", "frameModifiers", "frameReleases", "frameHinges", "frameOffsets", "frameOutputStations", "frameInsertion", "lineSprings"] },
+      { sub: "menu.assignArea", items: ["areaAssign", "areaModifiers", "areaHinges", "areaInsertion", "areaSprings", "assignLoadSet", "areaMesh"] },
+      "-",
+      "jointLoads",
+      "frameLoads",
+      "areaLoads",
+      "-",
+      "assignDiaphragm",
+      "floorMeshing",
+      "objectCracking",
+      "assignPier",
+      "assignSpandrel",
+    ],
+  },
+  { title: "menu.analyze", items: ["analysisOptions", "meshSettings", "cracking", "otherOptions", "-", "runCases", "run", "runFromStart", "stopRun", "check", "analysisMessages", "runLog", "-", "deleteAllResults", "deleteDerived"] },
+  { title: "menu.display", items: ["showLoads", "hideLoads", "-", "showModel", "showDeformed", "showForces", "showShellForces", "showReactions", "showHingeStates", "showLateralLoads", "showModes", "showBuckling", "-", "tables", "histories", "pushoverCurve", "-", "exportAnimation"] },
+  { title: "menu.options", items: ["preferences", "angleLimits"] },
+  { title: "menu.help", items: helpItems(HELP_DOCUMENTS, isDemo) as (CommandName | "-")[] },
 ];
 
 /** Keyboard shortcut -> command (key names as in KeyboardEvent.key, with Ctrl+/Shift+ prefixes). */

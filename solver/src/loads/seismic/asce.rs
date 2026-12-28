@@ -47,7 +47,7 @@ pub fn asce716_cu(sd1: f64) -> f64 {
     interpolate(&[0.1, 0.15, 0.2, 0.3, 0.4], &[1.7, 1.6, 1.5, 1.4, 1.4], sd1)
 }
 
-/// ASCE 7-22 Table 12.8-1 (the same as 7-16's; also measured for KDS 41 17 00:2022): Cu by SD1.
+/// ASCE 7-22 Table 12.8-1 (the same as 7-16's, and for KDS 41 17 00:2022 too): Cu by SD1.
 pub fn cu(sd1: f64) -> f64 {
     asce716_cu(sd1)
 }

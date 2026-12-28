@@ -1,4 +1,4 @@
-//! Point, frame and area objects (CONVERTER_PLAN.md, section 5).
+//! Point, frame and area objects.
 //!
 //! The file names each object by a unique name per kind: points, frames (beams, braces and columns share
 //! one set of names: the assignment tables name a frame without its kind) and areas (floors and walls).
@@ -307,16 +307,45 @@ pub(super) fn node_index(id: &Id) -> usize {
     id.0.parse::<usize>().map(|n| n - 1).unwrap_or(usize::MAX)
 }
 
-/// The length of a frame.
-pub(super) fn frame_length(ctx: &Ctx, frame: usize) -> f64 {
+/// The vector from end i to end j of a frame, and its length.
+pub(super) fn frame_delta(ctx: &Ctx, frame: usize) -> ([f64; 3], f64) {
     let [a, b] = &ctx.model.frames[frame].nodes;
     match (
         ctx.model.nodes.get(node_index(a)),
         ctx.model.nodes.get(node_index(b)),
     ) {
         (Some(a), Some(b)) => {
-            ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
+            let d = [b.x - a.x, b.y - a.y, b.z - a.z];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            (d, len)
         }
-        _ => 0.0,
+        _ => ([0.0; 3], 0.0),
+    }
+}
+
+/// The unit normal of an area (Newell's vector over its corner joints).
+pub(super) fn area_normal(ctx: &Ctx, area: usize) -> [f64; 3] {
+    let pts: Vec<[f64; 3]> = ctx.model.areas[area]
+        .nodes
+        .iter()
+        .filter_map(|id| ctx.model.nodes.get(node_index(id)))
+        .map(|n| [n.x, n.y, n.z])
+        .collect();
+    if pts.len() < 3 {
+        return [0.0, 0.0, 1.0];
+    }
+    let mut n = [0.0; 3];
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if l > 0.0 {
+        [n[0] / l, n[1] / l, n[2] / l]
+    } else {
+        [0.0, 0.0, 1.0]
     }
 }

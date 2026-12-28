@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { setUnitSystem } from "../commands/settings";
+import { runCommand } from "../commands/registry";
 import { addNode, newModel, setFrameLoads } from "../model/ops";
 import type { Model, Results } from "../model/types";
 import { buildModelScene } from "../scene/buildModelScene";
@@ -65,7 +65,7 @@ describe("switching display units", () => {
     const s = useStore.getState();
     s.edit((m) => addNode(m, [0, 0, 0]).model);
     s.setResults(results);
-    setUnitSystem("MKS");
+    runCommand("settings.units", { system: "MKS" });
     let st = useStore.getState();
     expect(st.model.gui?.units).toBe("MKS");
     expect(st.results).toBe(results);

@@ -70,7 +70,7 @@ pub(super) fn definitions<'a>(
             ("UnitWeight", number(mat.weight)),
         ];
         if let Some(o) = mat.orthotropic {
-            // The program's fields (`checks/safe_orthotropic_text.cs`); a thermal coefficient per axis.
+            // The program's fields; a thermal coefficient per axis.
             for (k, v) in ["E1", "E2", "E3"].into_iter().zip(o.e) {
                 r.push((k, number(v)));
             }
@@ -532,14 +532,13 @@ const REBAR: &str = "OSAB_REBAR";
 /// Bars of 29,000 ksi in kN/m2: the modulus the program's cracked cases use for every bar.
 pub(super) const REBAR_E_KN_M2: f64 = 199_947_961.501_882_5;
 
-/// The design code whose preferences carry the covers, bar size and inner layer of cracked floors (the one
-/// OSAB's cracked rules were measured with).
+/// The design code whose preferences carry the covers, bar size and inner layer of cracked floors.
 pub(super) const CRACK_CODE: &str = "ACI 318-14";
 
-/// A deck property's row, as the program writes it (measured, `checks/safe_title_deck.cs`): the fill's
+/// A deck property's row, as the program writes it: the fill's
 /// `"Slab Material"` and `"Slab Depth"` for a filled or solid slab deck, the `"Deck Material"` and the ribs,
 /// shear thickness and unit weight for a filled or unfilled one; then the modifiers. The shear studs are
-/// design data (OSAB has none): not written, the program reads a deck without them (measured).
+/// design data (OSAB has none): not written, the program reads a deck without them.
 fn deck_row(
     s: &osab_solver::model::AreaSection,
     d: &osab_solver::model::Deck,

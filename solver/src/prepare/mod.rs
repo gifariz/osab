@@ -18,6 +18,12 @@ pub(crate) fn prepare(model: &Model) -> Result<(Model, Vec<String>), Error> {
     let (fitted, load_note) = model.with_fitted_frame_loads();
     let model = &*fitted;
     model.validate()?;
+    // Built step by step in 0.4.0-a3: the format first, the analysis after.
+    if let Some(what) = model.time_cases_not_built() {
+        return Err(Error::Invalid(format!(
+            "{what}: not analysed by this development version yet"
+        )));
+    }
     let (run, run_note) = model.for_run()?;
     let model = &*run.with_patterns()?;
     // Members follow the end-order rule (end i at the lower Z, then X, then Y), so end i/j results are

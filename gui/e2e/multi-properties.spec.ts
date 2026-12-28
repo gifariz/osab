@@ -1,4 +1,4 @@
-// Properties of several objects (ROADMAP 19a): shared values, or Varies; an edit applies to all of them.
+// Properties of several objects: shared values, or Varies; an edit applies to all of them.
 
 import { expect, test } from "@playwright/test";
 

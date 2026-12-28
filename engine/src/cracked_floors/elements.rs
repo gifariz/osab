@@ -207,7 +207,9 @@ pub(super) fn stress_unit(model: &Model) -> f64 {
 
 /// What [`elements`] gives: the cracking elements, the materials of floors and beams left out for having no
 /// concrete type or no f'c, and the sections of beams left out (not a rectangle).
-type Elements = (Vec<Element>, Vec<String>, Vec<String>);
+/// The elements that crack, the materials and the beam sections left out (noted), and how many floors and beams
+/// could crack but are not considered (`cracking` not set to yes).
+type Elements = (Vec<Element>, Vec<String>, Vec<String>, usize);
 
 /// The elements that crack: horizontal (within the floor angle limit) Shell-Thin or Shell-Thick areas of a
 /// concrete section with f'c, other than Stiff ones, their section values from `settings`; with
@@ -230,10 +232,8 @@ pub(super) fn elements(
     let limit = model.angle_limits().beam_floor;
     let mut out = Vec::new();
     let mut left_out: Vec<String> = Vec::new();
+    let mut not_considered = 0;
     for (i, a) in model.areas.iter().enumerate() {
-        if a.cracking == Some(false) {
-            continue;
-        }
         let Some(sec) = model.area_section(&a.section) else {
             continue;
         };
@@ -274,6 +274,11 @@ pub(super) fn elements(
         ];
         let horiz = (nrm[0] * nrm[0] + nrm[1] * nrm[1]).sqrt();
         if horiz.atan2(nrm[2].abs()).to_degrees() > limit + 1e-9 {
+            continue;
+        }
+        // A floor that could crack, left at its full stiffness unless it is considered.
+        if !model.area_considered_in_cracking(a) {
+            not_considered += 1;
             continue;
         }
         // Orthotropic materials do not crack: their floors keep their stiffness (noted).
@@ -347,7 +352,7 @@ pub(super) fn elements(
     let mut beams_left_out: Vec<String> = Vec::new();
     if settings.crack_beams {
         for (i, f) in model.frames.iter().enumerate() {
-            if f.cracking == Some(false) || f.kind != osab_solver::model::FrameKind::Frame {
+            if f.kind != osab_solver::model::FrameKind::Frame {
                 continue;
             }
             let Some(sec) = model.section(&f.section) else {
@@ -370,6 +375,10 @@ pub(super) fn elements(
             let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let run = (d[0] * d[0] + d[1] * d[1]).sqrt();
             if d[2].abs().atan2(run).to_degrees() > limit + 1e-9 {
+                continue;
+            }
+            if !model.frame_considered_in_cracking(f) {
+                not_considered += 1;
                 continue;
             }
             if mat.orthotropic.is_some() {
@@ -454,7 +463,7 @@ pub(super) fn elements(
             });
         }
     }
-    Ok((out, left_out, beams_left_out))
+    Ok((out, left_out, beams_left_out, not_considered))
 }
 
 #[cfg(test)]
@@ -469,12 +478,12 @@ mod tests {
             beam_points(24.0, [0.0, 0.0], Some(OutputStations::MaxSpacing(10.0))),
             (12.0, 12.0)
         );
-        // Probe g3b, S1-1: stations 12 and 24; the element's middle is the station at 12.
+        // Stations 12 and 24; the element's middle is the station at 12.
         assert_eq!(
             beam_points(24.0, [12.0, 0.0], Some(OutputStations::MaxSpacing(12.0))),
             (12.0, 12.0)
         );
-        // g3d, S2b-1 (offset 6): stations 6, 15, 24: bars at 15, moment at 12; S2c-1 (offset 18): stations 18
+        // Offset 6: stations 6, 15, 24: bars at 15, moment at 12; offset 18: stations 18
         // and 24: bars at 18, moment at 12, inside the offset.
         assert_eq!(
             beam_points(24.0, [6.0, 0.0], Some(OutputStations::MaxSpacing(12.0))),
@@ -484,7 +493,7 @@ mod tests {
             beam_points(24.0, [18.0, 0.0], Some(OutputStations::MaxSpacing(12.0))),
             (18.0, 12.0)
         );
-        // g3e, S2b-1 at 5: stations 6, 10.5, 15, 19.5, 24: bars at 10.5.
+        // The same at spacing 5: stations 6, 10.5, 15, 19.5, 24: bars at 10.5.
         let (x, m) = beam_points(24.0, [6.0, 0.0], Some(OutputStations::MaxSpacing(5.0)));
         assert!((x - 10.5).abs() < 1e-12 && m == 12.0);
         // The same at end j (an element drawn the other way).
@@ -501,7 +510,7 @@ mod tests {
             beam_points(24.0, [20.0, 0.0], Some(OutputStations::MaxSpacing(12.0))),
             (20.0, 12.0)
         );
-        // At least 4 stations: S2b-1's clear part 6..24 gives 6, 12, 18, 24: the element's middle is one.
+        // At least 4 stations: the clear part 6..24 gives 6, 12, 18, 24: the element's middle is one.
         assert_eq!(
             beam_points(24.0, [6.0, 0.0], Some(OutputStations::MinNumber(4))),
             (12.0, 12.0)

@@ -1,4 +1,4 @@
-// Assign > Frame > Insertion Point and Assign > Shell > Insertion Point: where a frame's section or a
+// Assign > Frame Assignments > Insertion Point and Assign > Area Assignments > Insertion Point: where a frame's section or a
 // shell sits relative to its joints, and whether that changes the stiffness (model/insertion.ts).
 
 import { useState } from "react";
@@ -27,7 +27,7 @@ function OkApplyCancel({ apply }: { apply(ok: boolean): void }) {
 
 const POINTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
-/** Assign > Frame > Insertion Point. */
+/** Assign > Frame Assignments > Insertion Point. */
 export function FrameInsertionDialog() {
   const model = useStore((s) => s.model);
   const frames = useStore((s) => s.selection.frames);
@@ -98,7 +98,7 @@ export function FrameInsertionDialog() {
   );
 }
 
-/** Assign > Shell > Insertion Point. */
+/** Assign > Area Assignments > Insertion Point. */
 export function AreaInsertionDialog() {
   const model = useStore((s) => s.model);
   const areas = useStore((s) => s.selection.areas);

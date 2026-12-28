@@ -1,5 +1,5 @@
-//! A run plans itself around the free memory (`osab_solver::memory::plan`, docs/phases/MEMORY_DESIGN.md
-//! Part D): fewer cases solved together, fewer threads in the factorizations, combinations' parts in a
+//! A run plans itself around the free memory (`osab_solver::memory::plan`):
+//! fewer cases solved together, fewer threads in the factorizations, combinations' parts in a
 //! temporary file. None of it changes a result: every benchmark model with combinations gives the same
 //! results byte for byte with room to spare and with the smallest plan, on 1 and 4 threads, and with 5
 //! cases solved together, with each fill-reducing order. One test: the settings are the whole process's.

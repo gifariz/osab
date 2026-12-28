@@ -69,6 +69,7 @@ impl From<Error> for ErrorReport {
         r.kind = match e {
             Error::Json(_) => "json",
             Error::Invalid(_) => "invalid",
+            Error::Write(_) => "io",
             Error::Unstable { node, dof } => {
                 (r.node, r.dof) = (Some(node), Some(dof));
                 "unstable"
@@ -166,6 +167,67 @@ pub fn spectrum_value(function: serde_json::Value) -> Result<SpectrumPoints, Err
         points: f.table(),
         asce7_16,
         kds41_17_00,
+    })
+}
+
+/// The input of [`record_spectrum_value`]: one time function or a pair (as a model's would be; a record file's
+/// values given in it), the pair's rule, the damping ratio and the periods (s).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct RecordSpectrumInput {
+    pub functions: Vec<crate::model::history::TimeFunction>,
+    #[serde(default)]
+    pub rule: crate::model::history::PairSpectrum,
+    #[serde(default = "five_percent")]
+    pub damping: f64,
+    pub periods: Vec<f64>,
+}
+
+fn five_percent() -> f64 {
+    0.05
+}
+
+/// A record's response spectrum: per period, the spectral displacement and the pseudo-acceleration.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordSpectrum {
+    pub periods: Vec<f64>,
+    pub displacement: Vec<f64>,
+    pub pseudo_acceleration: Vec<f64>,
+}
+
+/// The response spectrum of one time function or of a pair, given as JSON.
+pub fn record_spectrum_value(input: serde_json::Value) -> Result<RecordSpectrum, ErrorReport> {
+    let i: RecordSpectrumInput = serde_json::from_value(input).map_err(Error::Json)?;
+    let bad = |m: &str| -> ErrorReport { Error::Invalid(format!("record spectrum: {m}")).into() };
+    if !(1..=2).contains(&i.functions.len()) {
+        return Err(bad("give one time function or a pair"));
+    }
+    for f in &i.functions {
+        crate::check::check_function(f, &format!("time function {}", f.id))?;
+    }
+    let curves: Vec<crate::cases::history::function::Curve> = i
+        .functions
+        .iter()
+        .map(|f| {
+            crate::cases::history::function::Curve::of(f).ok_or_else(|| {
+                bad(&format!(
+                    "time function {} has no values (read its record file first)",
+                    f.id
+                ))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    if !(i.damping.is_finite() && i.damping >= 0.0) {
+        return Err(bad("the damping ratio is 0 or more"));
+    }
+    if i.periods.is_empty() || i.periods.iter().any(|t| !(t.is_finite() && *t > 0.0)) {
+        return Err(bad("give periods above 0"));
+    }
+    let s =
+        crate::cases::history::spectrum::record_spectrum(&curves, i.rule, i.damping, &i.periods);
+    Ok(RecordSpectrum {
+        periods: i.periods,
+        displacement: s.iter().map(|o| o.displacement).collect(),
+        pseudo_acceleration: s.iter().map(|o| o.pseudo_acceleration).collect(),
     })
 }
 
@@ -321,6 +383,7 @@ mod memory_report_tests {
     #[test]
     fn size_errors_report_their_numbers() {
         let r = ErrorReport::from(Error::TooBigForMemory {
+            stages: String::new(),
             needed: 41.25,
             free: 27.5,
             factor: 9.0,

@@ -1,4 +1,4 @@
-//! An opening that lies in no floor or wall cuts nothing (the real models 12 and 13: openings drawn where the
+//! An opening that lies in no floor or wall cuts nothing (real models: openings drawn where the
 //! floor already leaves the hole, only touching its edge, or at a level with no floor under them). Such models
 //! are valid; OSAB meshes them with a note, and the results are those of the model
 //! without them.

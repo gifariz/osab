@@ -1,4 +1,4 @@
-//! User wind loads through the mesh step (docs/phases/LOAD_PATTERNS_PLAN.md): on a semi-rigid diaphragm
+//! User wind loads through the mesh step: on a semi-rigid diaphragm
 //! the load at (x, y) goes into the floor element under the point exactly like a joint load on a joint
 //! left out of the mesh (the rule B41 checks); on a rigid one it acts
 //! through the constraint. Neither adds a joint or changes the mesh.
@@ -50,7 +50,7 @@ fn base_shear(r: &Results) -> (f64, f64) {
 #[test]
 fn on_a_semi_rigid_floor_it_acts_like_a_joint_load_left_out_of_the_mesh() {
     let a = run(&with_user_wind(floor(true), 1.3, 1.1)).unwrap();
-    // The reference: a joint at the point with nothing attached (not in the mesh) and the same load.
+    // To compare with: a joint at the point with nothing attached (not in the mesh) and the same load.
     let mut m = floor(true);
     m["nodes"]
         .as_array_mut()

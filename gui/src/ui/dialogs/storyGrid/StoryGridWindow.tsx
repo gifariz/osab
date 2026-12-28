@@ -8,14 +8,14 @@
 
 import { useState } from "react";
 
-import { editStoryGrid } from "../../../commands/storyGrid";
+import { gridArgs, runCommandOut } from "../../../commands/registry";
 import { t } from "../../../i18n";
 import { editErrorText } from "../../../i18n/editError";
 import { round } from "../../../model/grid";
 import { EditError, gridOf } from "../../../model/ops";
 import { gridTableOf } from "../../../model/ops/settings";
 import { storyLevels, storyObjects, storyTableOf } from "../../../model/stories";
-import { DEFAULT_BUBBLE, DEFAULT_GRID_SPACING } from "../../../model/gridSystems";
+import { DEFAULT_BUBBLE, DEFAULT_GRID_SPACING, mainSystem, mainUnused } from "../../../model/gridSystems";
 import type { GeneralLine, GridLine, GridSystem } from "../../../model/types";
 import { useStore } from "../../../state/store";
 import { useUnits } from "../../../units/useUnits";
@@ -107,10 +107,13 @@ export function StoryGridDialog() {
     general: toGeneral(sys.general),
   });
   const [systems, setSystems] = useState<SystemState[]>(() => [
-    toState({ name: g.name ?? "G1", x: g.x, y: g.y, general: g.general }),
+    toState(mainSystem(g)),
     ...(g.systems ?? []).map(toState),
   ]);
-  const [sel, setSel] = useState(0);
+  const [sel, setSel] = useState(mainUnused(g) ? 1 : 0);
+  /** The main grid's row is left out while it holds nothing beside other systems. */
+  const noMain = ([main, ...others]: SystemState[]) =>
+    mainUnused({ name: main.name.trim(), x: main.xs, y: main.ys, general: main.general, systems: others });
   const [glue, setGlue] = useState(false);
   const [bubble, setBubble] = useState(U.show(g.bubble ?? DEFAULT_BUBBLE, "distance"));
   const sys = systems[Math.min(sel, systems.length - 1)];
@@ -241,8 +244,10 @@ export function StoryGridDialog() {
       if (!(e instanceof EditError)) throw e;
       return setError(editErrorText(e));
     }
-    const e = editStoryGrid(table, grid);
-    if (e === false) return;
+    // Nothing changed: no edit, the window goes on as after one.
+    const done = table || grid ? runCommandOut("storyGrid.set", { stories: table, grid: gridArgs(grid) }) : { out: null };
+    if (!done) return;
+    const e = done.out;
     // A plan view at a story's level follows the story.
     const view = useStore.getState().view;
     if (table && view.kind === "plan") {
@@ -494,16 +499,18 @@ export function StoryGridDialog() {
             <legend>{t("sg.systems")}</legend>
             <div className="row">
               <select aria-label={t("sg.system")} value={sel} onChange={(e) => setSel(Number(e.target.value))}>
-                {systems.map((x, k) => (
-                  <option key={k} value={k}>
-                    {x.name || "?"}
-                  </option>
-                ))}
+                {systems.map((x, k) =>
+                  k === 0 && sel !== 0 && noMain(systems) ? null : (
+                    <option key={k} value={k}>
+                      {x.name || "?"}
+                    </option>
+                  ),
+                )}
               </select>
               <button
                 onClick={() => {
                   const used = new Set(systems.map((x) => x.name));
-                  let k = systems.length + 1;
+                  let k = systems.length + (noMain(systems) ? 0 : 1);
                   while (used.has(`G${k}`)) k++;
                   const zero = U.show(0, "distance");
                   const six = U.show(DEFAULT_GRID_SPACING, "distance");
@@ -529,8 +536,11 @@ export function StoryGridDialog() {
               <button
                 disabled={sel === 0}
                 onClick={() => {
-                  setSystems(systems.filter((_, k) => k !== sel));
-                  setSel(0);
+                  const left = systems.filter((_, k) => k !== sel);
+                  // The last further system gone: the main grid is the grid again.
+                  if (left.length === 1 && !left[0].name.trim()) left[0] = { ...left[0], name: "G1" };
+                  setSystems(left);
+                  setSel(noMain(left) ? 1 : 0);
                 }}
               >
                 {t("sg.deleteSystem")}

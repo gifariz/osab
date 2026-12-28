@@ -1,0 +1,70 @@
+{
+ "version": 5,
+ "title": "Oscillator that yields under a sudden load",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [],
+ "sections": [],
+ "frames": [],
+ "nodes": [
+  {"id": "1", "x": 0, "y": 0, "z": 0},
+  {"id": "2", "x": 1, "y": 0, "z": 0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"},
+  {"node": "2", "fix": ["uy", "uz", "rx", "ry", "rz"]}
+ ],
+ "link_properties": [
+  {
+   "id": "Y",
+   "stiffness": {"U1": 400.0},
+   "nonlinear": {
+    "U1": {
+     "law": "plastic",
+     "hysteresis": "kinematic",
+     "points": [
+      [-1.125, -50.0],
+      [-0.125, -50.0],
+      [0, 0],
+      [0.125, 50.0],
+      [1.125, 50.0]
+     ]
+    }
+   }
+  }
+ ],
+ "links": [
+  {"id": "S", "type": "linear", "nodes": ["1", "2"], "property": "Y"}
+ ],
+ "masses": [
+  {"node": "2", "ux": 10.132118364233778}
+ ],
+ "mass_source": {"elements": false, "joint_masses": true, "lateral_only": true, "lump_at_stories": false},
+ "load_patterns": [
+  {
+   "id": "P",
+   "type": "other",
+   "node_loads": [
+    {"node": "2", "fx": 40.0}
+   ]
+  }
+ ],
+ "time_functions": [
+  {"id": "SUDDEN", "points": [[0, 1], [3, 1]]}
+ ],
+ "monitors": [
+  {"id": "MOVED", "joint": "2", "dof": "UX"},
+  {"id": "LEFT", "link": "S", "measure": "plastic.U1"},
+  {"id": "FORCE", "link": "S", "measure": "force.P"}
+ ],
+ "history_cases": [
+  {
+   "id": "YIELD",
+   "type": "direct",
+   "nonlinear": true,
+   "loads": [
+    {"pattern": "P", "function": "SUDDEN"}
+   ],
+   "steps": {"count": 3000, "dt": 0.001}
+  }
+ ]
+}

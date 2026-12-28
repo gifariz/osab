@@ -12,6 +12,8 @@ use std::borrow::Cow;
 use super::frame_el::Elem;
 use super::hidden::{EdgeTie, WallJoint};
 use super::shell_el::ShellEl;
+use super::simplified_slab_el::SimplifiedSlabEl;
+use super::simplified_wall_el::SimplifiedWallEl;
 use super::springs::JointSprings;
 use super::Structure;
 use crate::dof::NDF;
@@ -39,19 +41,28 @@ pub(crate) trait Element {
     /// Borrowed where the element keeps it, so assembly does not copy it.
     fn stiffness(&self) -> Option<Cow<'_, [f64]>>;
     /// The forces from `u`, the displacements of every joint of the structure (6 per joint).
-    fn joint_forces(&self, u: &[f64], input: Self::Input<'_>) -> Self::Forces;
+    fn joint_forces(&self, u: &[f64], input: Self::Input<'_>) -> Self::Forces {
+        self.forces_at(&gather(self.joints(), u), input)
+    }
+    /// Forces from displacements already gathered in local joint order, global axes.
+    fn forces_at(&self, u: &[f64], input: Self::Input<'_>) -> Self::Forces;
     /// The element's name in messages; `index` is its place in its own list of the model.
     fn name(&self, _model: &Model, _index: usize) -> String {
         LINK_OR_SPRING.to_string()
     }
 }
 
-/// K u of one element or spring at its joints: `k` over `joints` times their part of `u`.
-fn k_u(joints: &[usize], k: &[f64], u: &[f64]) -> Vec<f64> {
-    let size = NDF * joints.len();
-    let local_u: Vec<f64> = (0..size)
-        .map(|a| u[joints[a / NDF] * NDF + a % NDF])
-        .collect();
+/// Joint displacements in the order of an element's stiffness rows.
+pub(crate) fn gather(joints: &[usize], u: &[f64]) -> Vec<f64> {
+    joints
+        .iter()
+        .flat_map(|&n| &u[n * NDF..(n + 1) * NDF])
+        .copied()
+        .collect()
+}
+
+fn k_u(k: &[f64], local_u: &[f64]) -> Vec<f64> {
+    let size = local_u.len();
     (0..size)
         .map(|a| (0..size).map(|b| k[a * size + b] * local_u[b]).sum::<f64>())
         .collect()
@@ -66,8 +77,8 @@ impl Element for Elem {
     fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
         Some(Cow::Borrowed(self.k_global.as_flattened()))
     }
-    fn joint_forces(&self, u: &[f64], (fixed, loads): Self::Input<'_>) -> Self::Forces {
-        self.end_forces(u, fixed, loads)
+    fn forces_at(&self, u: &[f64], (fixed, loads): Self::Input<'_>) -> Self::Forces {
+        self.end_forces_at(u.try_into().expect("two joints"), fixed, loads)
     }
     fn name(&self, model: &Model, index: usize) -> String {
         format!("frame {}", model.frames[index].id)
@@ -83,11 +94,45 @@ impl Element for ShellEl {
     fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
         Some(Cow::Borrowed(&self.k_global))
     }
-    fn joint_forces(&self, u: &[f64], (): ()) -> Vec<f64> {
-        k_u(&self.nodes, &self.k_global, u)
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        k_u(&self.k_global, u)
     }
-    fn name(&self, model: &Model, index: usize) -> String {
-        format!("area {}", model.areas[index].id)
+    fn name(&self, model: &Model, _index: usize) -> String {
+        format!("area {}", model.areas[self.area].id)
+    }
+}
+
+impl Element for SimplifiedWallEl {
+    type Input<'a> = ();
+    type Forces = Vec<f64>;
+    fn joints(&self) -> &[usize] {
+        &self.nodes
+    }
+    fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
+        Some(Cow::Borrowed(&self.k_global))
+    }
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        k_u(&self.k_global, u)
+    }
+    fn name(&self, model: &Model, _index: usize) -> String {
+        format!("area {}", model.areas[self.area].id)
+    }
+}
+
+impl Element for SimplifiedSlabEl {
+    type Input<'a> = ();
+    type Forces = Vec<f64>;
+    fn joints(&self) -> &[usize] {
+        &self.nodes
+    }
+    fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
+        Some(Cow::Borrowed(&self.k_global))
+    }
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        k_u(&self.k_global, u)
+    }
+    fn name(&self, model: &Model, _index: usize) -> String {
+        format!("area {}", model.areas[self.area].id)
     }
 }
 
@@ -100,8 +145,8 @@ impl Element for EdgeTie {
     fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
         Some(Cow::Borrowed(&self.k))
     }
-    fn joint_forces(&self, u: &[f64], (): ()) -> Vec<f64> {
-        k_u(&self.nodes, &self.k, u)
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        k_u(&self.k, u)
     }
     fn name(&self, model: &Model, index: usize) -> String {
         let constraint = &model.edge_constraints[index];
@@ -121,8 +166,8 @@ impl Element for WallJoint {
     fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
         Some(Cow::Borrowed(&self.k))
     }
-    fn joint_forces(&self, u: &[f64], (): ()) -> Vec<f64> {
-        k_u(&self.nodes, &self.k, u)
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        k_u(&self.k, u)
     }
     fn name(&self, model: &Model, _: usize) -> String {
         format!(
@@ -144,8 +189,8 @@ impl Element for LinearLink {
     fn stiffness(&self) -> Option<Cow<'_, [f64]>> {
         self.stiffness().map(Cow::Owned)
     }
-    fn joint_forces(&self, u: &[f64], (): ()) -> Vec<f64> {
-        self.end_forces_global(u)
+    fn forces_at(&self, u: &[f64], (): ()) -> Vec<f64> {
+        self.end_forces_at(u.try_into().expect("two joints"), &[None; 6])
     }
 }
 
@@ -187,13 +232,16 @@ impl Element for JointSpring<'_> {
         Some(Cow::Owned(flat))
     }
     /// Force the spring applies to the structure.
-    fn joint_forces(&self, u: &[f64], (): ()) -> Self::Forces {
+    fn joint_forces(&self, u: &[f64], input: Self::Input<'_>) -> Self::Forces {
+        self.forces_at(&u[self.node * NDF..(self.node + 1) * NDF], input)
+    }
+    fn forces_at(&self, u: &[f64], (): ()) -> Self::Forces {
         let n = self.node;
         let mut f = [0.0; 6];
         for d in 0..NDF {
-            f[d] = -self.springs.spring[n][d] * u[n * NDF + d]
+            f[d] = -self.springs.spring[n][d] * u[d]
                 - (0..NDF)
-                    .map(|c| self.springs.spread[n][d][c] * u[n * NDF + c])
+                    .map(|c| self.springs.spread[n][d][c] * u[c])
                     .sum::<f64>();
         }
         f
@@ -225,8 +273,11 @@ impl Element for Added<'_> {
         Some(Cow::Owned(flat))
     }
     /// The force in direction `d`, read as the joint reaction is accumulated.
-    fn joint_forces(&self, u: &[f64], d: usize) -> f64 {
-        self.mass_springs[self.node][d] * u[self.node * NDF + d]
+    fn joint_forces(&self, u: &[f64], input: Self::Input<'_>) -> Self::Forces {
+        self.forces_at(&u[self.node * NDF..(self.node + 1) * NDF], input)
+    }
+    fn forces_at(&self, u: &[f64], d: usize) -> f64 {
+        self.mass_springs[self.node][d] * u[d]
     }
 }
 
@@ -247,6 +298,8 @@ pub(crate) enum Order {
 pub(crate) enum ElementRef<'a> {
     Frame(usize, &'a Elem),
     Shell(usize, &'a ShellEl),
+    SimplifiedWall(usize, &'a SimplifiedWallEl),
+    SimplifiedSlab(usize, &'a SimplifiedSlabEl),
     EdgeTie(usize, &'a EdgeTie),
     WallJoint(usize, &'a WallJoint),
     Link(usize, &'a LinearLink),
@@ -267,6 +320,8 @@ impl ElementRef<'_> {
         match self {
             Self::Frame(_, el) => matrix(*el),
             Self::Shell(_, el) => matrix(*el),
+            Self::SimplifiedWall(_, el) => matrix(*el),
+            Self::SimplifiedSlab(_, el) => matrix(*el),
             Self::EdgeTie(_, el) => matrix(*el),
             Self::WallJoint(_, el) => matrix(*el),
             Self::Link(_, el) => matrix(*el),
@@ -282,6 +337,8 @@ impl ElementRef<'_> {
 pub(crate) enum Group<'a> {
     Frames(&'a [Elem]),
     Shells(&'a [ShellEl]),
+    SimplifiedWalls(&'a [SimplifiedWallEl]),
+    SimplifiedSlabs(&'a [SimplifiedSlabEl]),
     EdgeTies(&'a [EdgeTie]),
     WallJoints(&'a [WallJoint]),
     Links(&'a [LinearLink]),
@@ -301,6 +358,16 @@ impl<'a> Group<'a> {
             Self::Shells(els) => {
                 for (i, el) in els.iter().enumerate() {
                     visit(ElementRef::Shell(i, el));
+                }
+            }
+            Self::SimplifiedWalls(els) => {
+                for (i, el) in els.iter().enumerate() {
+                    visit(ElementRef::SimplifiedWall(i, el));
+                }
+            }
+            Self::SimplifiedSlabs(els) => {
+                for (i, el) in els.iter().enumerate() {
+                    visit(ElementRef::SimplifiedSlab(i, el));
                 }
             }
             Self::EdgeTies(els) => {
@@ -343,8 +410,12 @@ impl<'a> Group<'a> {
 pub(crate) struct Elements<'a> {
     /// One element per frame.
     pub(crate) frames: &'a [Elem],
-    /// One element per area.
+    /// Shell elements (all areas when `wall_element` is `shell`, floors only when `simplified`).
     pub(crate) shells: &'a [ShellEl],
+    /// Simplified wall elements (wall areas when `wall_element` is `simplified`; empty otherwise).
+    pub(crate) simplified_walls: &'a [SimplifiedWallEl],
+    /// Simplified slab elements (floor areas when `slab_element` is `simplified`; empty otherwise).
+    pub(crate) simplified_slabs: &'a [SimplifiedSlabEl],
     /// The joints tied to an area's edge.
     pub(crate) edges: &'a [EdgeTie],
     /// The rotational springs at the wall corners frames meet.
@@ -365,6 +436,8 @@ impl<'a> Elements<'a> {
     ) {
         visit(Group::Frames(self.frames));
         visit(Group::Shells(self.shells));
+        visit(Group::SimplifiedWalls(self.simplified_walls));
+        visit(Group::SimplifiedSlabs(self.simplified_slabs));
         match order {
             Order::Assembly => {
                 visit(Group::EdgeTies(self.edges));
@@ -387,6 +460,8 @@ impl Structure<'_> {
         Elements {
             frames: &self.frames,
             shells: &self.shells,
+            simplified_walls: &self.simplified_walls,
+            simplified_slabs: &self.simplified_slabs,
             edges: &self.edge_ties,
             walls: &self.wall_joints,
             links: &self.linear_links,
@@ -395,6 +470,7 @@ impl Structure<'_> {
     }
     /// Visit every element in `order`, group by group: `include` decides per group (a cut may skip
     /// whole groups it does not cross), `visit` gets each element of an included group.
+    #[cfg(test)]
     pub(crate) fn each<'a>(
         &'a self,
         order: Order,
@@ -408,28 +484,35 @@ impl Structure<'_> {
             }
         });
     }
-
     /// The name of stiffness block `b` for a message, counted in the assembly order (frames, shells,
-    /// edge ties, frame-to-wall joints; any later block is a link or a spring).
+    /// simplified walls, edge ties, frame-to-wall joints; any later block is a link or a spring).
     pub(crate) fn block_name(&self, b: usize) -> String {
         let model = self.model;
         let block_counts = [
             self.frames.len(),
             self.shells.len(),
+            self.simplified_walls.len(),
+            self.simplified_slabs.len(),
             self.edge_ties.len(),
             self.wall_joints.len(),
         ];
-        let [frames, areas, ties, joints] = block_counts;
+        let [frames, areas, swalls, sslabs, ties, joints] = block_counts;
         if b < frames {
             self.frames[b].name(model, b)
         } else if b < frames + areas {
             let i = b - frames;
             self.shells[i].name(model, i)
-        } else if b < frames + areas + ties {
+        } else if b < frames + areas + swalls {
             let i = b - frames - areas;
+            self.simplified_walls[i].name(model, i)
+        } else if b < frames + areas + swalls + sslabs {
+            let i = b - frames - areas - swalls;
+            self.simplified_slabs[i].name(model, i)
+        } else if b < frames + areas + swalls + sslabs + ties {
+            let i = b - frames - areas - swalls - sslabs;
             self.edge_ties[i].name(model, i)
-        } else if b < frames + areas + ties + joints {
-            let i = b - frames - areas - ties;
+        } else if b < frames + areas + swalls + sslabs + ties + joints {
+            let i = b - frames - areas - swalls - sslabs - ties;
             self.wall_joints[i].name(model, i)
         } else {
             LINK_OR_SPRING.to_string()
@@ -479,6 +562,8 @@ mod tests {
                     entries.push(match el {
                         ElementRef::Frame(i, _) => ("frame", i),
                         ElementRef::Shell(i, _) => ("shell", i),
+                        ElementRef::SimplifiedWall(i, _) => ("simplified_wall", i),
+                        ElementRef::SimplifiedSlab(i, _) => ("simplified_slab", i),
                         ElementRef::EdgeTie(i, _) => ("tie", i),
                         ElementRef::WallJoint(i, _) => ("wall", i),
                         ElementRef::Link(i, _) => ("link", i),

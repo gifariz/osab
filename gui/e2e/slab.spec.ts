@@ -73,7 +73,7 @@ test("slab on columns B24 by clicking matches the benchmark values", async ({ pa
   await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
   await shot(page, "b24-plan-loads");
 
-  // The reference was run with No Auto Mesh: one element per area (Assign > Area Mesh Options, the
+  // No mesh: one element per area (Assign > Area Mesh Options, the
   // areas still selected).
   await menu(page, "Assign", "Area Mesh Options");
   await page.getByRole("dialog").getByLabel(/No mesh/).check();

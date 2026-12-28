@@ -2,6 +2,7 @@
 // object and is not stored. Define > Groups makes them; they select, show and hide objects by name.
 
 import { EditError, checkNewId } from "./ops";
+import { renameGroupInStages, stageGroupUses } from "./stages";
 import type { Group, Id, Model } from "./types";
 
 /** The kinds of objects a group holds. */
@@ -52,13 +53,17 @@ export function setGroup(m: Model, oldId: Id | null, g: { id: Id; color?: string
   const list = (model.groups ??= []);
   const i = oldId === null ? -1 : list.findIndex((x) => x.id === oldId);
   const color = g.color || (i >= 0 ? list[i].color : undefined) || GROUP_COLORS[list.length % GROUP_COLORS.length];
-  if (i >= 0) list[i] = { ...list[i], id, color };
-  else list.push({ id, color });
+  if (i >= 0) {
+    list[i] = { ...list[i], id, color };
+    if (oldId !== null && oldId !== id) renameGroupInStages(model, oldId, id);
+  } else list.push({ id, color });
   return model;
 }
 
-/** Deletes a group; its objects stay. */
+/** Deletes a group; its objects stay. Refused while a construction stage names it. */
 export function deleteGroup(m: Model, id: Id): Model {
+  const stageUsers = stageGroupUses(m, id);
+  if (stageUsers.length) throw new EditError("err.groupInStage", { id, list: stageUsers.join(", ") });
   const model = structuredClone(m);
   model.groups = groupsOf(model).filter((g) => g.id !== id);
   if (!model.groups.length) delete model.groups;

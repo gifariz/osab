@@ -16,6 +16,8 @@
 //! structure/   the joints, elements and equations the analysis solves, the masses
 //! elements/    element stiffness in local coordinates
 //! loads/       a load case's loads, generated seismic and wind loads
+//! nonlinear/   the solution loop of nonlinear cases: load steps, constant-stiffness and Newton
+//!              iterations, the state carried, the factors solved with (P-Delta from loads so far)
 //! cases/       cases that take more than one solve: P-Delta, the modal case, response spectrum
 //! recovery/    results from displacements: element forces, then each kind of results
 //! results/     the result types, combinations, results worked out later (later)
@@ -45,6 +47,7 @@ pub mod geometry;
 pub mod links;
 mod loads;
 pub mod model;
+mod nonlinear;
 pub mod numerics;
 pub mod piers;
 mod prepare;
@@ -52,24 +55,34 @@ mod recovery;
 pub mod results;
 mod run;
 mod structure;
+mod time;
 
 // Paths at the crate root; the modules themselves stay where they are.
+pub mod damping {
+    pub use crate::cases::history::damping::{coefficients, has_stiffness_part};
+}
 pub use cases::pdelta::geometric as pdelta;
 pub use cases::reanalysis::Reanalysis;
 pub use cases::spectrum::rule as spectrum;
+pub use cases::state::{EndPointStore, EndPoints};
 pub use constraints::rigid;
 pub use geometry::{area, arms, axes};
-pub use numerics::{eigen, order, parallel, ritz, sparse, timing};
+pub use numerics::{eigen, log, order, parallel, ritz, sparse, timing};
 pub use recovery::stories as story;
 pub use results::{combine, later};
 pub use run::memory;
-pub use run::options::{RunOptions, Setting, Share};
+pub use run::options::{
+    HistoryCaseSink, HistoryRestart, HistoryRestartComponent, HistoryRestartCounters,
+    HistoryRestartEnvelope, HistoryRestartFactor, HistorySink, RunOptions, Setting, Share,
+};
 pub use structure::{mass, numbering as dof};
 
-pub use crate::run::context::with_results_context;
+pub use crate::run::context::{named_cases, with_results_context};
 pub use crate::run::estimate::estimate;
 pub use crate::run::replay::replay;
-pub use crate::run::{analyze, analyze_each, without_modal};
+pub use crate::run::{
+    analyze, analyze_each, leaving_out_not_analysed, not_analysed, without_failed, without_modal,
+};
 pub use loads::{seismic, wind};
 pub use model::{Id, Model};
 pub use results::Results;
@@ -86,6 +99,9 @@ pub enum Error {
     /// The model breaks a rule of the format or the analysis; the text says which.
     #[error("invalid model: {0}")]
     Invalid(String),
+    /// The results could not be written (a full disk, a folder that is gone); the text says where and why.
+    #[error("{0}")]
+    Write(String),
     /// The factorization of the stiffness failed at this joint's DOF: the structure is a mechanism there.
     #[error(
         "structure is unstable (a mechanism) at node {node}, DOF {dof}: add supports or members"
@@ -121,9 +137,11 @@ pub enum Error {
         "the analysis needs about {needed:.1} GB of memory and {free:.1} GB is free \
          ({equations} equations; the factorized stiffness alone is {factor:.1} GB, working out the \
          combinations with a maximum and a minimum {combinations:.1} GB): use a coarser mesh, or \
-         close other programs"
+         close other programs{stages}"
     )]
     TooBigForMemory {
+        /// Timed case and its saved steps, when present.
+        stages: String,
         /// The most the run would hold at once.
         needed: f64,
         /// The free memory it may use.

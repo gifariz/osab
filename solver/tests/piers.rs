@@ -1,5 +1,5 @@
 //! Pier and spandrel labels in the model and forces from the solver alone (no mesh step: every area its
-//! own element). The rules: docs/phases/PIER_SPANDREL_PLAN.md.
+//! own element).
 
 use osab_solver::model::Id;
 use osab_solver::Model;

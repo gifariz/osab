@@ -3,8 +3,6 @@ import { defineConfig } from "@playwright/test";
 // Runs the app UI in Chromium against `npm run dev:web` (the real solver, as WebAssembly in a worker).
 export default defineConfig({
   testDir: "e2e",
-  // The static build's own check runs in playwright.web.config.ts.
-  testIgnore: "webbuild.spec.ts",
   timeout: 180_000,
   reporter: [["list"]],
   use: {

@@ -1,4 +1,4 @@
-//! Groups (docs/phases/GROUPS_PLAN.md): kept in the model, checked against its objects, left out of the
+//! Groups: kept in the model, checked against its objects, left out of the
 //! analysis model (the mesh step's pieces have other names) so a run gives the same results.
 
 use osab_solver::Model;

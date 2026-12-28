@@ -1,14 +1,13 @@
 /target/
 /tmp/
-checks/.venv/
-checks/.csi/
 __pycache__/
 # Desktop app (gui/)
 gui/node_modules/
 gui/dist/
-gui/dist-web/
 gui/src-tauri/gen/schemas/
 gui/test-results/
 gui/playwright-report/
 # Solver as WebAssembly, built by `npm run build:wasm`
 gui/src/ipc/osab.wasm
+# The help documents copied for the app at build time (gui/scripts/docs.mjs)
+gui/public/docs/

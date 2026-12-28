@@ -1,4 +1,4 @@
-// The lists beside the Plan and Elevation toolbar buttons (ROADMAP 19q, 19r): a plan at a chosen story; one
+// The lists beside the Plan and Elevation toolbar buttons: a plan at a chosen story; one
 // Elevation button whose list switches between X-Z and Y-Z and picks the grid line.
 
 import { expect, test } from "@playwright/test";

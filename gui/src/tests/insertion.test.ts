@@ -52,7 +52,7 @@ describe("insertion points", () => {
   });
 
   it("put the centroid where the solver's rigid arms do", () => {
-    // A beam along +X: local 2 = +Z, local 3 = -Y. The probe's element offsets for the 0.6 x 0.3 section.
+    // A beam along +X: local 2 = +Z, local 3 = -Y. Offsets by hand for the 0.6 x 0.3 section.
     let m = model([[0, 0, 3], [4, 0, 3]]);
     m = addFrame(m, m.nodes.at(-2)!.id, m.nodes.at(-1)!.id, props).model;
     const f = (insertion: Model["frames"][number]["insertion"]) => frameCentroidOffsets(m, { ...m.frames[0], insertion });

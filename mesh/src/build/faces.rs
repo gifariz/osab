@@ -201,7 +201,7 @@ pub(super) fn pass_2(build: &mut Build<'_>) -> Result<(), Error> {
             // with grading its edges follow the size field.
             let graded = !h.hot.is_empty() && {
                 let loop2: Vec<P2> = f.outer.iter().map(|&v| arr.verts[v]).collect();
-                let c = mapped::corners(&loop2, 1e-6);
+                let c = mapped::corners_off_sides(&loop2, 1e-6, tol);
                 let n = loop2.len();
                 let convex = c.iter().all(|&k| {
                     let a = geom::sub(loop2[k], loop2[(k + n - 1) % n]);

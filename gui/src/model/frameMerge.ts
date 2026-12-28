@@ -36,7 +36,7 @@ function shared(f: Frame, varying: boolean): string {
   if (varying) delete r.nonprismatic_part;
   if (r.angle === 0) delete r.angle;
   if (r.in_mesh === true) delete r.in_mesh;
-  if (r.cracking === true) delete r.cracking;
+  if (r.cracking === false) delete r.cracking;
   if (r.modifiers) {
     const mods = Object.fromEntries(Object.entries(r.modifiers as Record<string, number>).filter(([, v]) => v !== 1));
     if (Object.keys(mods).length) r.modifiers = mods;

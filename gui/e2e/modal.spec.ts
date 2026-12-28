@@ -1,7 +1,7 @@
 // Modal analysis by clicking: B52 is opened without its joint masses, they are assigned through Assign >
 // Joint Masses, and every reference period, mass ratio and mode shape value is compared; the mode shape view
-// and the modal tables are used. B53 is opened without its mass source, which Define > Mass Source and
-// Modal Case sets, and every benchmark value is compared.
+// and the modal tables are used. B53 is opened without its mass source, which Define > Mass Sources sets,
+// and every benchmark value is compared; B72's modal case is turned to Ritz vectors in Define > Load Cases.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -65,14 +65,20 @@ test("mass source of B53 set in the dialog matches the benchmark values", async 
   delete plain.mass_source;
   await page.evaluate((m) => window.__osab!.open(m, "b53.json"), plain);
 
-  await menu(page, "Define", "Mass Source and Modal Case");
+  // Define > Mass Sources: the default source, its load pattern added.
+  await menu(page, "Define", "Mass Sources");
   const dlg = page.getByRole("dialog");
   await expect(dlg.getByLabel("Lump lateral mass at story levels")).toBeChecked();
   await dlg.getByRole("button", { name: "Add load pattern" }).click();
   await dlg.getByLabel("Mass load pattern 1").selectOption("SDL");
   await fill(page, "Mass scale 1", "1");
+  await dlg.getByRole("button", { name: "Apply", exact: true }).click();
+  await dlg.getByRole("button", { name: "Close", exact: true }).click();
+  // The modal case is the file's: 12 modes (Define > Load Cases).
+  await menu(page, "Define", "Load Cases");
+  await dlg.getByLabel("Load cases", { exact: true }).selectOption("Modal");
   await expect(dlg.getByLabel("Number of modes")).toHaveValue("12");
-  await dlg.getByRole("button", { name: "OK", exact: true }).click();
+  await dlg.getByRole("button", { name: "Close", exact: true }).click();
   const m = await page.evaluate(() => window.__osab!.state().model);
   // The file names a load case (written before load patterns); the app keeps the pattern of that name.
   expect(m.mass_source).toEqual({ loads: model.mass_source.loads.map((l: { case: string; scale: number }) => ({ pattern: l.case, scale: l.scale })) });
@@ -89,9 +95,11 @@ test("B72: a Ritz modal case set in the dialog matches the benchmark values; loa
   plain.modal = { id: "Modal", modes: 12 };
   await page.evaluate((m) => window.__osab!.open(m, "b72.json"), plain);
 
-  await menu(page, "Define", "Mass Source and Modal Case");
+  // Define > Load Cases: the modal case turned to Ritz vectors.
+  await menu(page, "Define", "Load Cases");
   const dlg = page.getByRole("dialog");
-  await dlg.getByLabel(/Ritz vectors/).check();
+  await dlg.getByLabel("Load cases", { exact: true }).selectOption("Modal");
+  await dlg.getByLabel("Vectors", { exact: true }).selectOption("ritz");
   await fill(page, "Number of modes", "5");
   // The default starts are UX, UY, UZ; put UZ first, then move it back to the end.
   await dlg.getByLabel("Starting load 1", { exact: true }).selectOption("UZ");
@@ -100,7 +108,8 @@ test("B72: a Ritz modal case set in the dialog matches the benchmark values; loa
   await dlg.getByRole("button", { name: "Move starting load 2 down" }).click();
   await dlg.getByLabel("Starting load 1", { exact: true }).selectOption("UX");
   await dlg.getByLabel("Starting load 2", { exact: true }).selectOption("UY");
-  await dlg.getByRole("button", { name: "OK", exact: true }).click();
+  await dlg.getByRole("button", { name: "Apply", exact: true }).click();
+  await dlg.getByRole("button", { name: "Close", exact: true }).click();
   expect(await page.evaluate(() => window.__osab!.state().model.modal)).toEqual(model.modal);
 
   await page.keyboard.press("F5");

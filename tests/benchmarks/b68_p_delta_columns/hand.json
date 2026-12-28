@@ -1,5 +1,5 @@
 {
-  "source": "Closed form with the consistent geometric stiffness of each element (pd / 30 l [36, 3l, -36, 3l; ...], with shear deformation the Timoshenko element's shape functions), small solves of 2 x 2 or chains of cantilevers (checks/make_pdelta_benchmarks.py, checks/pdelta_findings.py): tips, base moments H L + P u, the beam-column's end turns and mid-span moment.",
+  "source": "Closed form with the consistent geometric stiffness of each element (pd / 30 l [36, 3l, -36, 3l; ...], with shear deformation the Timoshenko element's shape functions), small solves of 2 x 2 or chains of cantilevers (checks/make_pdelta_benchmarks.py): tips, base moments H L + P u, the beam-column's end turns and mid-span moment.",
   "values": [
     {
       "case": "LAT",

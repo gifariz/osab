@@ -1,6 +1,4 @@
-//! Plate part of the Shell-Thick element, identified from black-box runs of single elements
-//! (docs/elements/SHELL_THICK.md; Python reference for quads
-//! checks/thick_q9_law.py).
+//! Plate part of the Shell-Thick element.
 //!
 //! The element is a thin *bending part* in series with a *shear part* that moves w only (like the
 //! shear deformation of a frame): nodal w = w_bending + w_shear, rotations from the bending part only.
@@ -339,6 +337,7 @@ fn bending_energy(
 }
 
 /// What the force recovery needs from a thick plate.
+#[derive(Clone)]
 pub struct ThickPlate {
     /// Plate stiffness on (w, rx, ry) per corner, 3n x 3n.
     pub k: Vec<f64>,
@@ -357,6 +356,17 @@ pub struct ThickPlate {
 }
 
 impl ThickPlate {
+    pub(super) fn scale(&mut self, r: f64) {
+        for x in self
+            .k
+            .iter_mut()
+            .chain(self.d.iter_mut().flatten())
+            .chain(&mut self.kgt)
+        {
+            *x *= r
+        }
+    }
+
     /// Moments (M = -D kappa, positive = tension at the bottom) at the recovery points and the constant shears
     /// [V13, V23] = kappa G t grad(w_shear) from the plate displacements (w, rx, ry per corner).
     pub fn forces(&self, u: &[f64]) -> (Vec<[f64; 3]>, [f64; 2]) {
@@ -472,8 +482,8 @@ fn quad_beta(
     let mids: Vec<(f64, [f64; 2])> = (0..4)
         .map(|k| (h[k], cart(&inv, dh[0][k], dh[1][k])))
         .collect();
-    // Internal order: tangential4, normal4, bubble(x,y). The research reference
-    // interleaves edge components; this permutation does not change the field.
+    // Internal order: tangential4, normal4, bubble(x,y). The order
+    // of the internal terms does not change the field.
     let mut be = beta_from(22, &nodal, &mids, dirs);
     let bubble = (1.0 - xi * xi) * (1.0 - eta * eta);
     let db = cart(
@@ -500,8 +510,8 @@ fn quad_shear(xy: &[[f64; 2]; 4], kgt: [f64; 2]) -> (Mat, [Vec<f64>; 2]) {
     let hx: f64 = (0..4).map(|a| h[a] * xy[a][0]).sum();
     let hy: f64 = (0..4).map(|a| h[a] * xy[a][1]).sum();
     let g: Vec<f64> = (0..4).map(|a| h[a] - hx * b[a][0] - hy * b[a][1]).collect();
-    // This degree-five square cubature reproduces the measured reference hourglass
-    // coefficient; the exact integral of the distorted-quad energy density does not.
+    // The hourglass coefficient is defined by this degree-five square cubature, not by the exact
+    // integral of the distorted quad's energy density.
     let mut c = 0.0;
     for &(xi, eta, weight) in &SHEAR_POINTS {
         let (_, det, inv) = jacobian(xy, xi, eta);

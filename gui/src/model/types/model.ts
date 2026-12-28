@@ -37,6 +37,35 @@ export interface Material {
   fr?: number;
   /** Orthotropic moduli in the material axes (an area's local axes); `E`, `G` and `nu` are then e1, g12 and u12. */
   orthotropic?: Orthotropic;
+  /** Uniaxial nonlinear stress-strain curve and hysteresis (file format 5). */
+  nonlinear?: NonlinearMaterial;
+  /** Time-dependent concrete properties (creep, shrinkage and strength gain; file format 5). */
+  time?: MaterialTime;
+}
+
+/** Time-dependent concrete model code (file format 5). */
+export type TimeCode = "ceb-fip-90" | "ceb-fip-2010";
+
+/** Time-dependent concrete properties (creep, shrinkage and strength gain; file format 5). */
+export interface MaterialTime {
+  code: TimeCode;
+  aging?: boolean;
+  creep?: boolean;
+  shrinkage?: boolean;
+  humidity?: number;
+  shrinkage_start?: number;
+  cement_s?: number;
+  shrinkage_coefficient?: number;
+}
+
+/** Uniaxial stress-strain backbone and hysteresis rule for fiber sections (file format 5). */
+export interface NonlinearMaterial {
+  points: [number, number][];
+  from?: Record<string, unknown>;
+  hysteresis: "concrete" | "kinematic" | "isotropic" | "takeda" | "pivot" | "degrading" | "brb";
+  energy_factor?: number;
+  pivot?: PivotParams;
+  limits?: Record<Id, { compression?: number; tension?: number }>;
 }
 
 /** e1 e2 e3, u12 u13 u23 (u12: the strain along 1 from a stress s22 along 2 is -u12 s22 / e2), g12 g13 g23. */
@@ -101,8 +130,18 @@ export interface Section {
   stiff_zone?: boolean;
   /** Bars of a concrete beam in cracked load cases (with the cracking settings' `crack_beams`). */
   beam_bars?: BeamBars;
+  /** Notional size h_0 = 2 A_c / u for creep and shrinkage (file format 5). */
+  notional_size?: number;
+  /** Longitudinal bars of a frame section for creep and shrinkage (file format 5). */
+  reinforcement?: SectionReinforcement;
   /** A nonprismatic section: segments from a start to an end section (it has no properties of its own; A, I and J are 0). */
   nonprismatic?: Nonprismatic;
+}
+
+/** Longitudinal bars of a frame section for creep and shrinkage (file format 5). */
+export interface SectionReinforcement {
+  area?: number;
+  E?: number;
 }
 
 /** A concrete beam's bars in cracked load cases: the depths of the top and bottom bars' centres from those faces, and their areas (absent: 0.33% of width x depth). */
@@ -212,11 +251,11 @@ export interface Frame {
   pier?: Id;
   /** Spandrel label (horizontal frames). */
   spandrel?: Id;
-  /** Consider in cracked load cases (a concrete beam, when the cracking settings let beams crack): false keeps it at its full stiffness there. Absent = yes. */
+  /** Consider in cracked load cases (a concrete beam, when the cracking settings let beams crack): true cracks it there. Absent = no: it keeps its full stiffness (file format 4; an older file's absent is read as true). */
   cracking?: boolean;
   /** A piece of a nonprismatic object: the part of its variation (shares of the object's clear length). Kept as read. */
   nonprismatic_part?: { from: number; to: number; length: number };
-  /** Output stations along each of its elements (Assign > Frame > Output Stations). Absent = the middle of the clear length. */
+  /** Output stations along each of its elements (Assign > Frame Assignments > Output Stations). Absent = the middle of the clear length. */
   output_stations?: OutputStations;
   /**
    * A piece of a frame the analysis's mesh step split (a file the analysis wrote): the frame object it belongs to,
@@ -224,6 +263,192 @@ export interface Frame {
    * read; a copy made by Replicate gets none.
    */
   object?: Id;
+  /** Frame hinges along the clear length (file format 5). */
+  hinges?: FrameHinge[];
+}
+
+/** A hinge assigned to a frame along its clear length (`at` in 0..1, or omitted for capacity-only whole member; file format 5). */
+export interface FrameHinge {
+  property: Id;
+  at?: number;
+  yield?: HingeYield;
+}
+
+/** Internal force or moment direction a frame hinge acts in. */
+export type HingeDirection = "P" | "V2" | "V3" | "T" | "M2" | "M3";
+
+/** Hinge formulation type in the hinge library (file format 5). */
+export type HingeKind = "single" | "moment-rotation" | "force-deformation" | "fiber-frame" | "fiber-wall" | "p-m-m";
+
+/** Deformation-controlled (`backbone`, default) or force-controlled (`capacity`). */
+export type HingeBehaviour = "backbone" | "capacity";
+
+/** A named source for a rule input (`{"from": "section"}`, `"rebar"`, `"design"`). */
+export interface RuleSource {
+  from: string;
+}
+
+/** A rule input: either a typed value or taken from a named source. */
+export type RuleValue<T> = T | RuleSource;
+
+/** What a wall capacity-only entry is checked over. */
+export type CapacityOver = "wall" | "pier";
+
+/** Fiber-wall layout: uniform strips (`even`) or explicit fibers (`listed`). */
+export type FiberWallLayout = "even" | "listed";
+
+/** One explicit fiber of a `"layout": "listed"` `fiber-wall` definition. */
+export interface ListedWallFiber {
+  x: number;
+  area: number;
+  material: Id;
+}
+
+/** Longitudinal rebar layout on a rectangular `fiber-frame` hinge section (H1). */
+export interface FiberFrameBars {
+  area: number;
+  count: [number, number];
+}
+
+/** Rectangular concrete + rebar section for a typed `fiber-frame` definition (H1). */
+export interface FiberFrameRect {
+  b: number;
+  h: number;
+  concrete: Id;
+  steel: Id;
+  cover: number;
+  bars: FiberFrameBars;
+  fibers?: [number, number];
+  bars_out_of_concrete?: boolean;
+}
+
+/** Rectangular section for a `fiber-frame` rule (`hinge_rules`), allowing `{"from": "section"}`. */
+export interface FiberFrameRectRule {
+  b?: RuleValue<number>;
+  h?: RuleValue<number>;
+  concrete?: RuleValue<Id>;
+  steel?: RuleValue<Id>;
+  cover?: number;
+  bars?: FiberFrameBars;
+  fibers?: [number, number];
+  bars_out_of_concrete?: boolean;
+}
+
+/** One explicit fiber `{y, z, area, material}` of a listed `fiber-frame` hinge (H1). */
+export interface ListedFrameFiber {
+  y: number;
+  z: number;
+  area: number;
+  material: Id;
+}
+
+/** Section of a typed `fiber-frame` definition: either a rectangle with bars or listed fibers. */
+export interface FiberFrameSection {
+  rectangle?: FiberFrameRect;
+  fibers?: ListedFrameFiber[];
+}
+
+/** Section of a `fiber-frame` rule (`hinge_rules`). */
+export interface FiberFrameSectionRule {
+  rectangle?: FiberFrameRectRule;
+  fibers?: ListedFrameFiber[];
+}
+
+/** Where on a wall a capacity-only hinge is checked (`top`, `bottom`, or missing = larger end). */
+export type WallHingeAt = "top" | "bottom";
+
+/** A hinge assignment on a wall area (`areas[].hinges`) or area section (`area_sections[].hinges`). */
+export interface AreaHinge {
+  property: Id;
+  at?: WallHingeAt;
+}
+
+/** Hysteresis rule for plastic links and frame hinges (file format 5). */
+export type Hysteresis = "kinematic" | "isotropic" | "takeda" | "pivot";
+
+/** Pivot hysteresis factors (file format 5). */
+export interface PivotParams {
+  alpha1: number;
+  alpha2: number;
+  beta1: number;
+  beta2: number;
+  eta?: number;
+}
+
+/** Yield values scaling a relative hinge backbone (file format 5). */
+export interface HingeYield {
+  moment?: number;
+  force?: number;
+  rotation?: number;
+  deformation?: number;
+}
+
+/** A user-defined hinge library entry (`hinge_properties`, file format 5). */
+export interface HingeProperty {
+  id: Id;
+  type?: HingeKind;
+  behaviour?: HingeBehaviour;
+  direction?: HingeDirection;
+  relative?: { moment?: boolean; force?: boolean; rotation?: boolean; deformation?: boolean };
+  yield?: HingeYield;
+  points?: [number, number][];
+  negative?: [number, number][];
+  beyond_last?: "extrapolate" | "zero";
+  hysteresis?: Hysteresis;
+  pivot?: PivotParams;
+  negative_limit?: { ratio: number; relative_length?: number };
+  limits?: Record<Id, number>;
+  /** Capacity value for `"behaviour": "capacity"` entries. */
+  capacity?: RuleValue<number>;
+  /** For wall capacity-only entries: `"wall"` (default) or `"pier"`. */
+  over?: CapacityOver;
+  /** Optional horizontal reinforcement ratio stored as data on capacity-only wall shear entries (F2). */
+  horizontal?: number;
+  /** For `fiber-wall`: `"even"` (default) or `"listed"`. */
+  layout?: FiberWallLayout;
+  /** For `fiber-wall` even layout: typed wall thickness. */
+  thickness?: number;
+  /** For `fiber-wall` even layout: vertical steel reinforcement ratio. */
+  vertical?: number;
+  /** For `fiber-wall` even layout: concrete and steel strip counts. */
+  strips?: { concrete?: number; steel?: number };
+  /** For `fiber-wall` even layout: concrete material id. */
+  concrete?: Id;
+  /** For `fiber-wall` even layout: steel material id. */
+  steel?: Id;
+  /** For `fiber-wall` even layout: subtract steel area from concrete (default true). */
+  bars_out_of_concrete?: boolean;
+  /** For `fiber-wall` listed layout: section width checked against the wall panel width. */
+  width?: number;
+  /** For `fiber-wall` listed layout: explicit fibers `{x, area, material}`. */
+  fibers?: ListedWallFiber[];
+  /** For `fiber-frame` (H1): active coupled actions (`["P", "M2", "M3"]`, `["P", "M3"]`, or `["P", "M2"]`). */
+  actions?: HingeDirection[];
+  /** For `fiber-frame` (H1): plastic hinge length `L_p`. */
+  length?: number;
+  /** For `fiber-frame` (H1): rectangular section with bars or listed `{y, z, area, material}` fibers. */
+  section?: FiberFrameSection;
+}
+
+/** A hinge rule (`hinge_rules`, file format 5): inputs either typed or taken from a named source. */
+export interface HingeRule {
+  id: Id;
+  type: HingeKind;
+  behaviour?: HingeBehaviour;
+  direction?: HingeDirection;
+  actions?: HingeDirection[];
+  length?: number;
+  section?: FiberFrameSectionRule;
+  capacity?: RuleValue<number>;
+  over?: CapacityOver;
+  horizontal?: RuleValue<number>;
+  layout?: FiberWallLayout;
+  thickness?: RuleValue<number>;
+  vertical?: RuleValue<number>;
+  strips?: { concrete?: number; steel?: number };
+  concrete?: RuleValue<Id>;
+  steel?: RuleValue<Id>;
+  bars_out_of_concrete?: boolean;
 }
 
 /**
@@ -239,7 +464,12 @@ export interface LineSpringProp {
   u2?: number;
   u3?: number;
   r1?: number;
+  /** Directions (u2, u3) that act one way only in nonlinear static cases (file format 2); absent = none. */
+  one_sided?: Partial<Record<"u2" | "u3", OneSided>>;
 }
+
+/** The sense a one-sided spring direction resists in a nonlinear static case (both ways in linear cases). */
+export type OneSided = "compression" | "tension";
 
 /** Area spring property: stiffness per unit area along local 1, 2, 3 (u3: the subgrade modulus). Absent = 0. */
 export interface AreaSpringProp {
@@ -247,6 +477,8 @@ export interface AreaSpringProp {
   u1?: number;
   u2?: number;
   u3?: number;
+  /** Directions (u3) that act one way only in nonlinear static cases (file format 2); absent = none. */
+  one_sided?: Partial<Record<"u3", OneSided>>;
 }
 
 export type EndOffsets = "auto" | { i: number; j: number };
@@ -287,18 +519,71 @@ export interface Support {
 export type NodeLoad = { node: Id; step?: number } & Partial<Record<ForceName, number>>;
 
 /** Joint spring stiffness in global axes: ux uy uz force/length, rx ry rz force·length/rad. */
-export type Spring = { node: Id } & Partial<Record<Dof, number>>;
+export type Spring = {
+  node: Id;
+  /** Directions (ux, uy, uz) that act one way only in nonlinear static cases (file format 2); absent = none. */
+  one_sided?: Partial<Record<"ux" | "uy" | "uz", OneSided>>;
+} & Partial<Record<Dof, number>>;
 
 /** Added joint mass: translations in mass units, rotations as inertia. */
 export type JointMass = { node: Id } & Partial<Record<Dof, number>>;
 
 /** Mass source. Absent fields are the defaults (all true, no load patterns). */
+/** A joint direction in global axes (a monitor's). */
+export type MonitorDof = "UX" | "UY" | "UZ" | "RX" | "RY" | "RZ";
+/** A base reaction component, forces then moments about the origin. */
+export type BaseComponent = "FX" | "FY" | "FZ" | "MX" | "MY" | "MZ";
+/** A link's deformation or force in its local axes (the UI picker's measures). */
+export type LinkMeasure =
+  | "deformation.U1" | "deformation.U2" | "deformation.U3" | "deformation.R1" | "deformation.R2" | "deformation.R3"
+  | "force.P" | "force.V2" | "force.V3" | "force.T" | "force.M2" | "force.M3";
+
+/** Plastic deformation measures on a link or frame hinge (file format 5). */
+export type PlasticMeasure =
+  | "plastic.U1" | "plastic.U2" | "plastic.U3" | "plastic.R1" | "plastic.R2" | "plastic.R3";
+
+/** Fiber strain measures on a reinforced wall (file format 5). */
+export type FiberMeasure =
+  | "fiber.concrete_compression" | "fiber.concrete_tension" | "fiber.steel_compression" | "fiber.steel_tension";
+
+/** Joint kinematic measures (relative velocity or acceleration, file format 5; displacement omits `measure`). */
+export type JointMeasure = "velocity" | "acceleration";
+
+/** Any measure a link, frame hinge, wall fiber, or joint kinematic monitor can carry. */
+export type MonitorMeasure = LinkMeasure | PlasticMeasure | FiberMeasure | JointMeasure;
+
+/**
+ * A monitor (file format 3; fiber and hinge monitors in file format 5): a name and exactly one measure: a joint's
+ * displacement (`joint` and `dof`), a story's largest drift in a direction, a base reaction component, a link's
+ * deformation, plastic deformation or force, a wall's fiber strain, a frame hinge's measure, a strain gauge between
+ * two joints, or a sum of joint displacements times factors. Monitors change no result; a case's histories follow them.
+ */
+export interface Monitor {
+  id: Id;
+  joint?: Id;
+  dof?: MonitorDof;
+  story_drift?: { story: Id; direction: "X" | "Y" };
+  base?: BaseComponent;
+  link?: Id;
+  wall?: Id;
+  frame?: Id;
+  hinge?: number;
+  measure?: MonitorMeasure;
+  strain?: { joints: [Id, Id] };
+  /** `factor` absent = 1. */
+  terms?: { joint: Id; dof: MonitorDof; factor?: number }[];
+}
+
 export interface MassSource {
+  /** Its name, in the list `mass_sources` (file format 3); the single `mass_source` has none. */
+  id?: Id;
   elements?: boolean;
   joint_masses?: boolean;
   loads?: { pattern: Id; scale: number }[];
   lateral_only?: boolean;
   lump_at_stories?: boolean;
+  /** Where a split frame's mass goes: its object's two ends (missing, the default) or each analysis piece's own ends. */
+  frame_mass?: "pieces";
 }
 
 /**
@@ -309,7 +594,18 @@ export interface PDelta {
   method: "none" | "mass" | "loads";
   /** The P-Delta load of the `loads` method. */
   loads?: { pattern: Id; scale: number }[];
+  /** The frames' geometric stiffness: consistent (absent), the chord's only, or the chord from joint to joint. */
+  geometric_stiffness?: GeometricStiffness;
 }
+
+/**
+ * The frames' geometric stiffness: consistent (the default, from the member's bent shape), the chord over the
+ * flexible length only, or the chord over the whole member from joint to joint, its end offsets included.
+ */
+export type GeometricStiffness = "consistent" | "chord-only" | "chord-joint-to-joint";
+
+/** The geometric stiffnesses other than the default, the ones a file keeps. */
+export const CHORD_STIFFNESSES = ["chord-only", "chord-joint-to-joint"] as const;
 
 /** Ground accelerations a Ritz case may start from. */
 export const RITZ_ACCELS = ["UX", "UY", "UZ", "RX", "RY", "RZ"] as const;
@@ -322,7 +618,16 @@ export interface ModalCase {
   type?: "eigen" | "ritz";
   /** Ritz starting loads, in order. */
   starts?: RitzStart[];
+  /** The mass source it uses (an id of `mass_sources`); absent = the default (first) one. File format 3. */
+  mass_source?: Id;
+  /** Starts on the stiffness at the end of this nonlinear static case. File format 3. */
+  stiffness_from?: Id;
+  /** "unstressed": first order, without the model's P-Delta; absent = the model's stiffness. File format 3. */
+  stiffness?: CaseStiffness;
 }
+
+/** A case's own stiffness when it names no case: the unstressed one (absent = the model's, with its P-Delta). */
+export type CaseStiffness = "unstressed";
 
 /**
  * One Ritz starting load: a ground acceleration (a rotation RX, RY, RZ turns about the centre of mass) or a load
@@ -347,6 +652,8 @@ export interface Link {
   property?: Id;
   /** A linear link's local axes 2 and 3 turned about 1, degrees (absent = 0). */
   angle?: number;
+  /** Direction of local axis 1 for a zero-length link (ends at the same point). */
+  direction?: Vec3;
 }
 
 /** The six directions of a linear link, in its local axes. */
@@ -361,6 +668,57 @@ export interface LinkProperty {
   /** Where the shears U2 and U3 are measured, as a distance from end j (absent = 0). */
   dj2?: number;
   dj3?: number;
+  /** Gap and hook laws (U1 only) for nonlinear static cases (file format 2); the linear cases use `stiffness`. */
+  nonlinear?: Partial<Record<LinkDir, LinkLaw>>;
+}
+
+/** A gap or hook law on a link direction: its stiffness once engaged and the free movement before (absent = 0). */
+export interface GapHookLaw {
+  law: "gap" | "hook";
+  stiffness: number;
+  opening?: number;
+}
+
+/**
+ * A multilinear elastic law (file format 3): points (deformation, force), deformations strictly increasing, two or
+ * more, one at (0, 0); the same curve loading and unloading, the end segments going on beyond the last points.
+ */
+export interface MultilinearLaw {
+  law: "multilinear";
+  points: [number, number][];
+}
+
+/** A plastic law on any link direction (file format 5): backbone points, hysteresis rule, optional pivot, limits, and static stops. */
+export interface PlasticLaw {
+  law: "plastic";
+  points: [number, number][];
+  hysteresis: Hysteresis;
+  pivot?: PivotParams;
+  limits?: Record<Id, number>;
+  static_stops?: { at: number; kind?: string }[];
+}
+
+/** A law on a link direction for nonlinear static cases. */
+export type LinkLaw = GapHookLaw | MultilinearLaw | PlasticLaw;
+
+/** Displacement control of a nonlinear static case (file format 3): a joint's direction or a monitor, to a target. */
+export interface CaseControl {
+  /** "displacement": each step moves the monitored displacement; "conjugate": the work-weighted displacement. */
+  type: "displacement" | "conjugate";
+  joint?: Id;
+  dof?: MonitorDof;
+  /** A monitor of a joint's displacement or of a generalized displacement, in place of `joint` and `dof`. */
+  monitor?: Id;
+  /** The change of the monitored displacement from the case's start to its end (from zero for a case that does
+   * not continue another); not 0. */
+  target: number;
+}
+
+/** The steps a case with steps saves (file format 3); the solver's defaults 10, 100 and false. */
+export interface SaveSteps {
+  min_steps?: number;
+  max_steps?: number;
+  positive_only?: boolean;
 }
 
 /** Global X/Y/Z or local 1/2/3. */
@@ -426,6 +784,28 @@ export interface AreaSection {
    * total depth (for drawing); weight and stiffness come from the deck (model/deck.ts).
    */
   deck?: Deck;
+  /** Uniform vertical wall reinforcement for fiber sections (file format 5). */
+  wall_reinforcement?: WallReinforcement;
+  /** Wall reinforcement ratios and modulus for creep and shrinkage (file format 5). */
+  creep_reinforcement?: CreepReinforcement;
+  /** Hinge library assignments applied to every area of this section (file format 5). */
+  hinges?: AreaHinge[];
+}
+
+/** Wall reinforcement ratios and modulus for creep and shrinkage (file format 5). */
+export interface CreepReinforcement {
+  vertical?: number;
+  horizontal?: number;
+  E?: number;
+}
+
+/** Uniform vertical wall reinforcement for fiber sections (file format 5). */
+export interface WallReinforcement {
+  vertical?: number;
+  concrete?: Id;
+  steel?: Id;
+  fibers?: { concrete?: number; steel?: number };
+  bars_out_of_concrete?: boolean;
 }
 
 /** Mesh option of one area: "none" (one element: 3 or 4 corners, convex) or its own maximum size. */
@@ -480,10 +860,16 @@ export interface Area {
   pier?: Id;
   /** Spandrel label (vertical walls). */
   spandrel?: Id;
-  /** Consider in cracked load cases: false keeps this floor at its full stiffness there. Absent = yes. */
+  /** Consider in cracked load cases: true cracks this floor there. Absent = no: it keeps its full stiffness (file format 4; an older file's absent is read as true). */
   cracking?: boolean;
+  /** Hinge library assignments on this area; replaces the section's list as a whole (file format 5). */
+  hinges?: AreaHinge[];
   /** Shell load set (one of the model's `shell_load_sets`): its pressures act here, downward, in their patterns. */
   load_set?: Id;
+  /** Uniform vertical wall reinforcement overriding the section's (file format 5). */
+  wall_reinforcement?: WallReinforcement;
+  /** Wall reinforcement ratios and modulus for creep and shrinkage overriding the section's (file format 5). */
+  creep_reinforcement?: CreepReinforcement;
 }
 
 /** Floor mesh types. */
@@ -778,12 +1164,97 @@ export interface LoadPattern {
   reversible?: boolean;
 }
 
+/** Nonlinear static step iteration caps (file format 5). */
+export interface NonlinearIterations {
+  constant?: number;
+  newton?: number;
+  stall?: number;
+}
+
+/** Nonlinear direct-history substep iteration caps (file format 5). */
+export interface HistoryIterations {
+  newton?: number;
+  stall?: number | "off";
+}
+
+/** How long a nonlinear direct history keeps a factor. */
+export type FactorPolicy = "exact" | "kept";
+
+/** Line search controls for a nonlinear direct history. */
+export interface LineSearchControl {
+  trials?: number;
+  tolerance?: number;
+}
+
+/** Action when a nonlinear direct history finds no balance at the smallest substep. */
+export type OnNoBalance = "stop" | { action: "carry"; limit: number; in_a_row: number };
+
+/** A group added in a construction stage (with optional future fields such as `age`). */
+export interface StageAdd {
+  group: Id;
+  age?: number;
+}
+
+/** A group removed in a construction stage. */
+export interface StageRemove {
+  group: Id;
+}
+
+/** A group whose section changes in a construction stage (`loads`: "keep" default or "drop"). */
+export interface StageChange {
+  group: Id;
+  section: Id;
+  loads?: "keep" | "drop";
+}
+
+/** Where a load pattern acts in a construction stage: everything built so far, only what was added in this stage, or a named group. */
+export type StageLoadOn = "all" | "added" | { group: Id };
+
+/** A load applied in a construction stage. */
+export interface StageLoad {
+  pattern: Id;
+  scale?: number;
+  on: StageLoadOn;
+}
+
+/** One stage of a construction-stage nonlinear static load case. */
+export interface Stage {
+  name?: string;
+  days?: number;
+  add?: StageAdd[];
+  remove?: StageRemove[];
+  change?: StageChange[];
+  loads?: StageLoad[];
+}
+
 /** A linear static load case: load patterns times scale factors. */
 export interface LoadCase {
   id: Id;
   loads: { pattern: Id; scale: number }[];
   /** A short-term cracked floor case (needs the model's `cracking`); absent = linear. */
   cracked?: CrackedCase;
+  /** A nonlinear static case (file format 2; `geometry: "large"`, `events`, `max_steps`, `tolerance`, `iterations`, `stages` in file format 5), from zero or continuing an earlier one; absent = linear. */
+  nonlinear?: {
+    continue_from?: Id;
+    geometry?: "none" | "p-delta" | "large";
+    control?: CaseControl;
+    save?: SaveSteps;
+    events?: "on" | "off";
+    max_steps?: number;
+    tolerance?: number;
+    iterations?: NonlinearIterations;
+    stages?: Stage[];
+    save_stages?: "last" | "each";
+    stage_steps?: number;
+    time_effects?: boolean;
+    time_steps?: number;
+    time_grid?: "growing" | "equal";
+    frame_creep?: "consistent" | "end_forces";
+  };
+  /** A linear case on the stiffness at the end of this nonlinear static case (file format 2). */
+  stiffness_from?: Id;
+  /** A linear case on the unstressed stiffness (without the model's P-Delta; file format 3). */
+  stiffness?: CaseStiffness;
 }
 
 /**
@@ -937,10 +1408,12 @@ export interface SpectrumCase {
   directional_combination?: (typeof DIRECTIONAL_COMBINATIONS)[number];
   abs_factor?: number;
   eccentricity?: number;
+  /** The modal case it uses; absent = the first (file format 3). */
+  modal?: Id;
 }
 
 /** Load combination types in common use. */
-export const COMBO_TYPES = ["linear-add", "envelope", "srss"] as const;
+export const COMBO_TYPES = ["linear-add", "envelope", "srss", "mean"] as const;
 export type ComboType = (typeof COMBO_TYPES)[number];
 
 /** A part of a combination: a load case or another combination, times `scale`. */
@@ -950,6 +1423,158 @@ export interface LoadCombination {
   id: Id;
   type: ComboType;
   items: ComboItem[];
+  /**
+   * A `mean` combination's rule (file format 3; required for it): "peaks", per value each part's larger size, then
+   * the mean (shown as +R and -R); "extremes", the mean of the parts' maxima and the mean of their minima.
+   */
+  of?: "peaks" | "extremes";
+}
+
+/**
+ * A function of time (file format 3), no unit: values at equal steps `dt` from 0, points (time, value), or a record
+ * file beside the model (`file`, a path relative to the model's folder, read with `skip` header lines, `columns`,
+ * `dt` and `count`; `values` or `points` then hold the copy last read).
+ */
+export interface TimeFunction {
+  id: Id;
+  dt?: number;
+  values?: number[];
+  points?: [number, number][];
+  file?: string;
+  skip?: number;
+  columns?: "values" | "time-value";
+  count?: number;
+  /** A sine wave, sampled (`sinePoints`). */
+  sine?: SineWave;
+}
+
+/**
+ * A sine wave: amplitude x sin(2 pi (t - start) / period + phase) from `start` for `cycles` periods, its amplitude
+ * rising straight from 0 over the first `ramp_cycles`; sampled every period / `steps_per_cycle` (8 at least). Phase
+ * in degrees. Missing fields: period 0.5, amplitude 1, cycles 10, steps_per_cycle 16, phase, ramp_cycles, start 0.
+ */
+export interface SineWave {
+  period?: number;
+  amplitude?: number;
+  cycles?: number;
+  steps_per_cycle?: number;
+  phase?: number;
+  ramp_cycles?: number;
+  start?: number;
+}
+
+/** A ground motion: a horizontal pair of functions (`h2` missing: one component), times `unit` and `scale` (1 when missing). */
+export interface GroundMotion {
+  id: Id;
+  h1: Id;
+  h2?: Id;
+  unit?: number;
+  scale?: number;
+}
+
+/** A record set: the scaling tool's settings for a set of ground motions; the run never reads it. */
+export interface RecordSet {
+  id: Id;
+  motions: Id[];
+  target: { function: Id; scale: number };
+  spectrum: "maximum-direction" | "srss";
+  damping: number;
+  periods: [number, number];
+  ratio: number;
+  /** The `mean` combination that is this set's result. */
+  mean?: Id;
+}
+
+/** One load of a history case: a ground motion, a ground acceleration (`dir`) or a load pattern, times a function. */
+export interface HistoryLoad {
+  motion?: Id;
+  dir?: "X" | "Y" | "Z";
+  pattern?: Id;
+  function?: Id;
+  /** 1 when missing. */
+  scale?: number;
+  /** Degrees about Z; 0 when missing. */
+  angle?: number;
+  /** The load is scale x f((t - arrival) / time_factor); 0 and 1 when missing. */
+  arrival?: number;
+  time_factor?: number;
+}
+
+/** Proportional (Rayleigh) damping parameters: direct coefficients or two ratios at two periods/frequencies. */
+export interface ProportionalDamping {
+  mass?: number;
+  stiffness?: number;
+  periods?: [number, number];
+  frequencies?: [number, number];
+  ratios?: [number, number];
+}
+
+/** Damping ratios by mode: exactly one of `ratio`, `by_period`, `by_frequency`, `proportional`; then `overrides`. */
+export interface ModalDamping {
+  ratio?: number;
+  by_period?: [number, number][];
+  by_frequency?: [number, number][];
+  proportional?: ProportionalDamping;
+  overrides?: { mode: number; ratio: number }[];
+  /** Direct integration only: cyclic frequency cap (Hz); modes strictly above it receive no modal damping. */
+  max_frequency?: number;
+}
+
+/** Rayleigh damping for direct-integration history cases. */
+export interface RayleighDamping extends ProportionalDamping {
+  period_ratios?: [number, number];
+  mode?: number;
+  fibers?: "initial" | "tangent";
+  hinges?: "undamped" | "initial" | "member";
+}
+
+/** Time-integration scheme for direct-integration history cases. */
+export type HistoryIntegration =
+  | { method: "newmark"; gamma?: number; beta?: number }
+  | { method: "hht"; alpha: number };
+
+/** Envelope result kinds for direct-integration history cases. */
+export type EnvelopeKind = "primary" | "frames" | "shells" | "stories" | "piers" | "components";
+
+/** A history case (file format 3 for linear modal; file format 5 for direct or fast nonlinear modal). Other fields are kept as given (the solver checks them). */
+export interface HistoryCase {
+  id: Id;
+  type: "modal" | "direct";
+  /** The modal case whose modes it uses; missing = the first. */
+  modal?: Id;
+  loads: HistoryLoad[];
+  /** `count` steps of `dt`: count + 1 samples from t = 0. */
+  steps: { count: number; dt: number };
+  /** Missing: at rest. */
+  start?: "periodic";
+  /** Nonlinear history flag (direct or fast nonlinear modal, file format 5). */
+  nonlinear?: boolean;
+  /** Nonlinear modal history method (`"fast"` when given; missing = `"fast"`). */
+  method?: string;
+  continue_from?: Id;
+  geometry?: "none" | "p-delta";
+  first_value?: "balanced" | "applied";
+  mass_source?: Id;
+  integration?: HistoryIntegration;
+  substeps?: { max?: number; min?: number };
+  tolerance?: number;
+  factor?: FactorPolicy;
+  iterations?: HistoryIterations;
+  line_search?: LineSearchControl;
+  on_no_balance?: OnNoBalance;
+  /** Missing: a constant ratio of 0.05 in every mode (modal) or zero (direct). */
+  damping?: { modal?: ModalDamping; rayleigh?: RayleighDamping };
+  output?: { snapshots?: { at_peak_of?: Id[]; times?: number[] }; envelopes?: EnvelopeKind[]; histories?: unknown };
+}
+
+/** A buckling case: the load factors at which the structure buckles, on its start stiffness. */
+export interface BucklingCase {
+  id: Id;
+  loads: { pattern: Id; scale: number }[];
+  /** 6 when missing. */
+  modes?: number;
+  stiffness_from?: Id;
+  stiffness?: "unstressed";
 }
 
 export interface GridLine {
@@ -1027,7 +1652,7 @@ export interface GuiData {
 }
 
 export interface Model {
-  /** File format version (`MODEL_FORMAT`); the app writes the current one. */
+  /** File format version: 2 when the model uses a nonlinear field, else 1 (`fileFormat`). */
   version?: number;
   title: string;
   /** "2D": plane frame in X-Z (UX, UZ, RY); "grid": plane grid in X-Y (UZ, RX, RY, a floor with its beams). */
@@ -1061,8 +1686,20 @@ export interface Model {
   masses?: JointMass[];
   /** Where the modal case's mass comes from; absent = the default. */
   mass_source?: MassSource;
+  /** Named mass sources, the first the default (file format 3); a model has this or `mass_source`, not both. */
+  mass_sources?: MassSource[];
   /** The modal case; absent = none. */
   modal?: ModalCase;
+  /** Several modal cases, the first the default (file format 3); a model has this or `modal`, not both. */
+  modal_cases?: ModalCase[];
+  /** Named measures of the response followed along a case's steps (file format 3); absent = none. */
+  monitors?: Monitor[];
+  /** Functions of time, ground motions, record sets, history and buckling cases (file format 3); absent = none. */
+  time_functions?: TimeFunction[];
+  ground_motions?: GroundMotion[];
+  record_sets?: RecordSet[];
+  history_cases?: HistoryCase[];
+  buckling_cases?: BucklingCase[];
   /** P-Delta options; absent = none. */
   p_delta?: PDelta;
   /** Shell load sets (areas name one with `load_set`); absent = none. */
@@ -1071,9 +1708,25 @@ export interface Model {
   cracking?: Cracking;
   /** When the structure has no stiffness in some direction: go on with a warning (absent) or stop. */
   on_instability?: "continue" | "stop";
+  /** What the frames' and areas' insertion offsets do: as each says (absent) or move the drawing only. */
+  insertion_offsets?: "as-assigned" | "drawing-only";
+  /** Whether shells resist a joint's turn about their normal: on (absent) or off. */
+  drilling_stiffness?: "on" | "off";
+  /** Whether the mesh step ties joints lying on a shell element's edge to it: on (absent) or off. */
+  edge_ties?: "on" | "off";
+  /** Whether wall elements keep their material's Poisson coupling: on (absent) or off. */
+  wall_poisson?: "on" | "off";
+  /** Wall element formulation: shell (absent) or simplified (file format 5). */
+  wall_element?: "shell" | "simplified";
+  /** Slab element formulation: shell (absent) or simplified (file format 5). */
+  slab_element?: "shell" | "simplified";
   links: Link[];
   /** Linear link properties. */
   link_properties?: LinkProperty[];
+  /** Hinge library definitions (file format 5). */
+  hinge_properties?: HingeProperty[];
+  /** Hinge library rules (file format 5). */
+  hinge_rules?: HingeRule[];
   area_sections: AreaSection[];
   areas: Area[];
   /** Absent = the defaults. Areas analysed as one element are set per area (`Area.mesh` "none"). */
@@ -1091,7 +1744,57 @@ export interface Model {
   diaphragms?: Diaphragm[];
   /** Story levels for the solver (diaphragms are per story); written from the grid. */
   stories?: StoryLevel[];
+  /** Ordered limit states for acceptance checks (changes no analysis or file format version). */
+  limit_states?: LimitState[];
+  /** Acceptance checks over record sets (changes no analysis or file format version). */
+  acceptance?: Acceptance;
   gui?: GuiData;
+}
+
+/** A named limit state for acceptance checks. */
+export interface LimitState {
+  id: Id;
+}
+
+/** Whether `gamma` in a force acceptance check multiplies only the earthquake increment or the total force. */
+export type FactorOn = "earthquake" | "total";
+
+/** Nominal force capacity `F_n` (positive number, or a future code-formula reference `{ from }`). */
+export type CapacitySpec = number | { from: string };
+
+/** One pier section cut capacity in a force acceptance check. */
+export interface PierCapacity {
+  pier: Id;
+  story: string;
+  capacity: CapacitySpec;
+}
+
+/** One non-pier force target (link direction, frame station, or wall area) in a force acceptance check. */
+export type ForceTarget =
+  | { link: Id; direction: string; capacity: CapacitySpec }
+  | { frame: Id; station: number; force: string; capacity: CapacitySpec }
+  | { wall: Id; force: string; capacity: CapacitySpec };
+
+/** One acceptance check over a record set's mean combination. */
+export interface AcceptanceCheck {
+  id: Id;
+  quantity: "story_drift" | "components" | "force" | "capacity";
+  at?: "end" | "top" | "bottom";
+  limit?: number;
+  limit_state?: Id;
+  force?: string;
+  gamma?: number;
+  phi?: number;
+  factor_on?: FactorOn;
+  piers?: PierCapacity[];
+  targets?: ForceTarget[];
+  over: Id;
+  statistic: "mean" | "max";
+}
+
+/** Acceptance checks evaluated on demand from results. */
+export interface Acceptance {
+  checks?: AcceptanceCheck[];
 }
 
 // ---- Results (written by the solver) ----
@@ -1158,7 +1861,7 @@ export interface ShellResult {
 }
 
 /**
- * The kinds of a case's results the window loads one by one (results on request, docs/phases/RESULTS_DESIGN.md):
+ * The kinds of a case's results the window loads one by one (results on request):
  * primary (displacements, reactions), frames (frame and link stations), shells (shell corners), stories (story
  * forces and drifts, joint drifts), piers (pier and spandrel forces).
  */

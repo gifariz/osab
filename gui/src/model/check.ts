@@ -1,12 +1,15 @@
 // Quick checks before running the analysis. Errors stop the run; warnings can be ignored; notes only
 // inform (shown in Check Model, they do not hold up a run). The area checks follow the mesh step's rules.
 
+import { modalCases } from "./caseSet";
+import { monitorProblem } from "./monitors";
 import { message, type Text } from "./messages";
 import { areaAxes, shapeProblem } from "./area";
 import { dist, localAxes, pos } from "./geometry";
-import { SAME_POINT, bodyRestraintConflict, oneElement, unmeshedArea } from "./ops";
+import { SAME_POINT, bodyRestraintConflict, crackedComboProblem, oneElement, unmeshedArea } from "./ops";
 import { objectTypes } from "./objectTypes";
 import { modelTol, openingHosts, overlaps, pointOnArea, solids } from "./overlaps";
+import { isStagedCase } from "./stages";
 import { storedMeshProblem } from "./storedMesh";
 import type { Id, Model, ModelNode, Vec3 } from "./types";
 
@@ -37,10 +40,27 @@ export function checkModel(m: Model): Issue[] {
     });
   }
   // A model with only a modal case is fine.
-  if (m.load_cases.length === 0 && !m.modal) issues.push({ level: "error", message: message("chk.noCases") });
+  if (m.load_cases.length === 0 && !modalCases(m).length) issues.push({ level: "error", message: message("chk.noCases") });
   // A case that applies no pattern has no loads (a pattern still empty, like Live in a new model, is fine).
   for (const c of m.load_cases) {
-    if (!c.loads.some((l) => l.scale !== 0)) issues.push({ level: "warning", message: message("chk.emptyCase", { id: c.id }) });
+    const hasLoads = isStagedCase(c)
+      ? (c.nonlinear?.stages ?? []).some((s) => (s.loads ?? []).some((l) => (l.scale ?? 1) !== 0))
+      : c.loads.some((l) => l.scale !== 0);
+    if (!hasLoads) issues.push({ level: "warning", message: message("chk.emptyCase", { id: c.id }) });
+  }
+  // A monitor whose joint, story or link is gone (deleted after it was made) stops the run, as the solver's check.
+  const seen = new Set<Id>();
+  for (const mon of m.monitors ?? []) {
+    const p = seen.has(mon.id) ? { key: "err.monitorTwice" as const, params: {} } : monitorProblem(m, mon);
+    seen.add(mon.id);
+    if (p) issues.push({ level: "error", message: message("chk.monitor", { id: mon.id, problem: message(p.key, p.params) }) });
+  }
+  // A displacement control whose joint or monitor is gone (deleted after the case was made).
+  for (const c of m.load_cases) {
+    const control = c.nonlinear?.control;
+    if (!control) continue;
+    const what = control.monitor !== undefined ? (seen.has(control.monitor) ? null : control.monitor) : control.joint !== undefined && !m.nodes.some((n) => n.id === control.joint) ? control.joint : null;
+    if (what !== null) issues.push({ level: "error", message: message("chk.control", { id: c.id, what }) });
   }
 
   const joints = jointsById(m);
@@ -70,6 +90,10 @@ export function checkModel(m: Model): Issue[] {
     issues.push({ level: "warning", message: message("chk.samePoint", { list: list(dupes) }), nodes: dupes });
   }
 
+  for (const combo of m.load_combinations) {
+    const p = crackedComboProblem(m, combo);
+    if (p) issues.push({ level: "error", message: message(p.key, p.params) });
+  }
   issues.push(...areaIssues(m, tol, joints));
   return issues;
 }
@@ -158,6 +182,16 @@ function areaIssues(m: Model, tol: number, joints: Map<Id, ModelNode>): Issue[] 
   const slabOnWall = m.areas.filter((a) => types.get(a.id) === "wall" && secType.get(a.section) !== "wall" && secType.has(a.section)).map((a) => a.id);
   if (wallOnFloor.length) issues.push({ level: "note", message: message("chk.wallSectionOnFloor", { list: list(wallOnFloor) }), areas: wallOnFloor });
   if (slabOnWall.length) issues.push({ level: "note", message: message("chk.slabSectionOnWall", { list: list(slabOnWall) }), areas: slabOnWall });
+  // A compression-only area spring acts from the area's -3 side (the soil): on a floor whose local 3 points down
+  // that is above it, a silent slip the note points out.
+  const nodeAt = new Map(m.nodes.map((n) => [n.id, n]));
+  const soilAbove = m.areas.filter((a) => {
+    if (a.opening || types.get(a.id) !== "floor") return false;
+    if (m.area_spring_props?.find((p) => p.id === a.area_spring)?.one_sided?.u3 !== "compression") return false;
+    const q = a.nodes.map((n) => nodeAt.get(n));
+    return q.every((n) => n !== undefined) && areaAxes(q.map((n) => pos(n!)))[2][2] < 0;
+  }).map((a) => a.id);
+  if (soilAbove.length) issues.push({ level: "note", message: message("chk.soilAbove", { list: list(soilAbove) }), areas: soilAbove });
   return issues;
 }
 

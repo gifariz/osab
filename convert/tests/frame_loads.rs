@@ -1,4 +1,4 @@
-//! Frame loads a text model may hold that OSAB's model check refused (the real model 13A: distributed
+//! Frame loads a text model may hold that OSAB's model check refused (a real model: distributed
 //! loads with `RDSTART 1 RDEND 1`, over no length). Generated text in the program's layout.
 
 use osab_convert::{import, ImportOptions};
@@ -66,7 +66,7 @@ fn a_distributed_load_over_no_length_carries_nothing() {
 }
 
 /// A whole-span uniform load the model holds over no length: the program's text writes it as any whole-span load
-/// (the real model 13: 2,826 of 3,035 distributed loads, one pattern carrying 34 times the program's load), and
+/// (a real model: 2,826 of 3,035 distributed loads, one pattern carrying 34 times the program's load), and
 /// only the extra file tells them apart (`frame_loads_no_length`). The rows it names are left out; another of the
 /// same frame and pattern with another value stays.
 #[test]

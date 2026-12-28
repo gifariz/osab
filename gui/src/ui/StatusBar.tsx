@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 
 import { useCursor } from "../actions";
-import { setUnitSystem } from "../commands/settings";
+import { runCommand } from "../commands/registry";
 import { isDemo } from "../demo";
 import { t, tn, type Key } from "../i18n";
 import { backend } from "../ipc/backend";
 import { objectTypes, typeName } from "../model/objectTypes";
 import { linkLength, memberLength, nodeById } from "../model/ops";
-import { shellThickness, shellValue } from "../scene/areas";
+import { stageShellThickness } from "../model/stages";
+import { shellValue } from "../scene/areas";
 import { shellQuantity } from "../units/format";
 import { useUnits } from "../units/useUnits";
 import { frameQuantity } from "../units/display";
@@ -15,6 +16,7 @@ import type { Quantity } from "../units/units";
 import { busyKey, useBusy } from "../state/busy";
 import { UNIT_SYSTEMS, type UnitSystem } from "../units/units";
 import { beamDesignOf, caseOf, crackedBars, resultLabel } from "../scene/buildResultsScene";
+import { cachedStepTable } from "./stepTables";
 import { fmt } from "../scene/format";
 import { viewName } from "../scene/view";
 import { selectionCount, useStore, type Selection } from "../state/store";
@@ -59,7 +61,8 @@ export function StatusBar() {
       const d = results && caseOf(results, caseId)?.displacements.find((x) => x.node === n.id);
       if (d) {
         const [tr, rot] = [(v: number) => U.fmt(v, "displacement"), (v: number) => U.fmt(v, "rotation")];
-        info += `   ${resultLabel(caseOf(results, caseId)!)}: UX ${tr(d.ux)}  UY ${tr(d.uy)}  UZ ${tr(d.uz)} ${U.label("displacement")}  RX ${rot(d.rx)}  RY ${rot(d.ry)}  RZ ${rot(d.rz)} rad`;
+        const shownCase = caseOf(results, caseId)!;
+        info += `   ${resultLabel(shownCase, model, cachedStepTable(results, shownCase.id))}: UX ${tr(d.ux)}  UY ${tr(d.uy)}  UZ ${tr(d.uz)} ${U.label("displacement")}  RX ${rot(d.rx)}  RY ${rot(d.ry)}  RZ ${rot(d.rz)} rad`;
       }
     }
   } else if (hover?.kind === "frame") {
@@ -87,16 +90,23 @@ export function StatusBar() {
     if (a) {
       info = t("status.area", { kind: t(typeName(objectTypes(model).areas.get(a.id) ?? "wall", "area")), id: a.id, joints: a.nodes.join(", "), section: a.section || t("obj.noSection") });
       // Shell forces: the corners of an area analysed as one element, or the range over its mesh elements.
-      const shs = results && display.mode === "shells" ? (caseOf(results, caseId)?.shells ?? []).filter((x) => x.area === a.id) : [];
+      const shownCase = results && display.mode === "shells" ? caseOf(results, caseId) : undefined;
+      const shs = shownCase?.shells?.filter((x) => x.area === a.id) ?? [];
       const comp = display.shellComponent;
       const sq = shellQuantity(comp);
-      const th = shellThickness(model, a.id);
-      if (shs.length === 1) info += `   ${comp}: ${shs[0].corners.map((c) => `${c.node} ${U.fmt(shellValue(c, comp, th), sq)}`).join(", ")} ${U.label(sq)}`;
-      else if (shs.length > 1) {
-        const all = shs.flatMap((s) => s.corners.map((c) => ({ at: `${s.element} ${c.node}`, v: shellValue(c, comp, th) })));
-        const hi = all.reduce((p, q) => (q.v > p.v ? q : p));
-        const lo = all.reduce((p, q) => (q.v < p.v ? q : p));
-        info += `   ${comp}: ${t("status.meshRange", { n: shs.length, max: U.fmt(hi.v, sq), maxAt: hi.at, min: U.fmt(lo.v, sq), minAt: lo.at })} ${U.label(sq)}`;
+      const th = shownCase ? stageShellThickness(model, results, shownCase, a.id, cachedStepTable(results, shownCase.id)) : NaN;
+      if (shs.length === 1) {
+        const vals = shs[0].corners.map((c) => ({ node: c.node, v: shellValue(c, comp, th) }));
+        if (vals.every((x) => Number.isFinite(x.v))) {
+          info += `   ${comp}: ${vals.map((c) => `${c.node} ${U.fmt(c.v, sq)}`).join(", ")} ${U.label(sq)}`;
+        }
+      } else if (shs.length > 1) {
+        const all = shs.flatMap((s) => s.corners.map((c) => ({ at: `${s.element} ${c.node}`, v: shellValue(c, comp, th) }))).filter((x) => Number.isFinite(x.v));
+        if (all.length) {
+          const hi = all.reduce((p, q) => (q.v > p.v ? q : p));
+          const lo = all.reduce((p, q) => (q.v < p.v ? q : p));
+          info += `   ${comp}: ${t("status.meshRange", { n: shs.length, max: U.fmt(hi.v, sq), maxAt: hi.at, min: U.fmt(lo.v, sq), minAt: lo.at })} ${U.label(sq)}`;
+        }
       }
     }
   } else if (hover?.kind === "link") {
@@ -182,7 +192,7 @@ export function StatusBar() {
         aria-label={t("units.label")}
         title={t("units.title", { system: U.system })}
         value={U.system}
-        onChange={(e) => setUnitSystem(e.target.value as UnitSystem)}
+        onChange={(e) => runCommand("settings.units", { system: e.target.value as UnitSystem })}
       >
         {UNIT_SYSTEMS.map((s) => (
           <option key={s} value={s} title={t(`units.${s}` as Key)}>

@@ -10,34 +10,42 @@ joints; nothing is uploaded).
 
 ## Features
 - Interfaces: desktop app and web demo, each in English or Indonesian, and a command-line tool.
-- Elements & entities: frames, slabs and walls, rigid links, springs, grid/story, sections, supports,
-  releases, end offsets, diaphragms, property modifiers, and loads.
+- Elements & entities: frames, slabs and walls, links (rigid, partly fixed, gaps, hooks, multilinear and plastic),
+  springs (also compression only or tension only), stories and several grid systems, sections, supports, releases,
+  end offsets, diaphragms, property modifiers, frame hinges, fiber walls, and loads.
+- Tables: every input and result in tables, input tables editable in place, by pasting or through Excel.
 - Loads: automatic seismic and wind loads (ASCE 7, KDS), and load combinations.
 - Meshes: automatic, manual or stored mesh for floors and walls. Tolerant of untidy drawings: nearby joints are
   merged and small gaps tied.
-- Analyses: linear static, modal, response spectrum, P-Delta, cracked floor deflections.
-- Import and export: ETABS text model (.e2k) and SAFE text model (.f2k).
+- Analyses: linear static, modal (Eigen and Ritz), response spectrum, P-Delta, buckling, cracked floor deflections,
+  nonlinear static and pushover, large displacements of frames, construction stages with creep, shrinkage and
+  strength gain, and time history (by modes or by direct integration, linear and nonlinear).
+- Checks: acceptance and strength checks of nonlinear results, also over a set of ground motion records.
+- Import and export: ETABS text model (.e2k) and SAFE text model (.f2k); export of an OpenSeesPy script of the
+  meshed model (command line, linear static and modal cases).
 
 ## Verification
-OSAB's results are checked against hand calculations and OpenSees on its benchmark models. The table,
-and what is not included yet: [docs/VERIFICATION.md](docs/VERIFICATION.md). Where each modeling rule
-comes from: [docs/SOURCES.md](docs/SOURCES.md).
+OSAB's results are checked against hand calculations and OpenSees on its benchmark
+models. The tables and what is not included yet:
+[docs/VERIFICATION.md](docs/VERIFICATION.md). Where each modeling rule comes from:
+[docs/SOURCES.md](docs/SOURCES.md).
 
 ## Use the app
-- **Installer:** `OSAB_0.3.0_x64-setup.exe`, or the portable `OSAB-portable.exe` (needs WebView2,
-  which Windows 10/11 normally have). Both are built by CI on `main` (GitHub Actions artifact *OSAB-windows*,
-  where the portable app is `osab-gui.exe`) or locally with `npm run app:build` (see below). The EXE is not
-  code-signed yet, so Windows may warn the first time.
+- **Installer:** `OSAB_0.4.0_x64-setup.exe`, or the portable `OSAB-portable.exe` (needs WebView2,
+  which Windows 10/11 normally have). Both are on the
+  [release page](https://github.com/gifariz/osab/releases/latest); `npm run app:build` builds them locally
+  (see below). The EXE is not code-signed yet, so Windows may warn the first time.
 - How to model a portal frame, a slab and a wall: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## Limits
 - The desktop app runs on Windows only; on macOS and Linux, use the web demo or the command-line tool.
-- No nonlinear static cases, staged construction, steady-state or time history yet.
-- No nonlinear links (hooks, gaps, compression-only springs): left out on import.
-- No design checks yet.
+- No steady-state analysis.
+- No links that act by speed or friction (viscous dampers, isolators): left out on import.
+- No design of members and walls by a code, beyond the bars of cracked floors and the acceptance and strength checks.
+- The full list of what is not included: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
-## For scripts and agents
-OSAB runs without a window, so scripts, servers and AI agents can use it: write a model as JSON, run the
+## For scripts and servers
+OSAB runs without a window, so scripts and servers can use it: write a model as JSON, run the
 command-line tool, read the results as JSON.
 
 1. **Get the tool:** the single-file `osab` (Linux) or `osab.exe` (Windows) from the release page, or build it
@@ -81,9 +89,6 @@ npm run dev:web      # the same UI in a browser at http://localhost:5173 (solver
 npm test             # UI unit tests (Vitest)
 npm run e2e          # Playwright: builds benchmark models by clicking and compares their results with the references
 npm run app:build    # release: target/release/osab-gui.exe and the NSIS installer
-npm run smoke        # drives the real release EXE and checks B05 and B24 through the app's solver commands
-npm run build:web    # the web demo as static files in gui/dist-web/ (site path /osab/)
-npm run e2e:web      # Playwright against that build (served at http://localhost:4173/osab/)
 ```
 
 ## Layout
@@ -99,11 +104,11 @@ npm run e2e:web      # Playwright against that build (served at http://localhost
 | `gui/` | Desktop app: React + three.js UI (`src/`), Tauri shell (`src-tauri/`), click test (`e2e/`) |
 | `tests/benchmarks/` | Benchmark models with reference results (`hand.json`, `opensees.json`, `opensees_stations.json`) |
 | `examples/` | Example models |
-| `docs/` | Model format, plans, user guide |
+| `docs/` | Model format, results format, user guide, verification, sources, release notes |
 
 ## Docs
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md): using the app
-- [docs/VERIFICATION.md](docs/VERIFICATION.md): benchmarks and differences
+- [docs/VERIFICATION.md](docs/VERIFICATION.md): benchmarks and what is not included
 - [docs/SOURCES.md](docs/SOURCES.md): where each modeling rule comes from
 - [docs/MODEL_FORMAT.md](docs/MODEL_FORMAT.md): model JSON, axes and sign conventions
 - [docs/EXTENDING.md](docs/EXTENDING.md): adding a mesher, an element, a lateral load code or a text format
@@ -112,6 +117,9 @@ npm run e2e:web      # Playwright against that build (served at http://localhost
 ## Licence
 Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). The libraries OSAB is built with and their
 licences are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (`python tools/third_party_licenses.py`).
+The HTML documents (docs/user-guide, docs/reference, docs/design-codes, docs/verification, shown in the app's
+Help menu) are licensed under CC BY-NC-ND 4.0 (https://creativecommons.org/licenses/by-nc-nd/4.0/), as each page
+says.
 
 ## Disclaimer
 OSAB is a tool for engineers: the engineer using it is responsible for the model, for checking its results

@@ -84,7 +84,7 @@ const SPLIT_GAP: f64 = 0.3;
 /// size. Otherwise the lattice with a narrower band, smoothed so that no move lengthens a point's longest
 /// edge past the size, and the edges still over `MAX_EDGE` x the size split at their midpoints, again until
 /// none is left; a round whose triangulation fails gives the last good mesh, and `long_edge` names the
-/// longest edge still over `MAX_EDGE` x the size (none on any mesh measured; never left unreported).
+/// longest edge still over `MAX_EDGE` x the size (never left unreported).
 pub fn mesh(inp: &Input) -> Result<Output, String> {
     let nfixed = inp.pts.len();
     let fixed: EdgeSet = inp.fixed_edges.iter().map(|e| key(e[0], e[1])).collect();

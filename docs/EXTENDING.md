@@ -131,6 +131,7 @@ impl Mesher for AnalysisModel {
             parent: Default::default(),
             notes: Vec::new(),
             left_out: Vec::new(),
+            hinge_links: Default::default(),
         })
     }
 }
@@ -275,7 +276,8 @@ element (`solver/src/elements/frame.rs`) and add the option to the frame or its 
 **The app**
 
 - Types and reading: `gui/src/model/types/model.ts`, `gui/src/model/io/normalize.ts`.
-- Drawing, editing, selecting: `gui/src/model/ops/objects.ts`, `gui/src/commands/objects.ts`,
+- Drawing, editing, selecting: `gui/src/model/ops/objects.ts`, the named commands in
+  `gui/src/commands/registry.ts` (every model edit is a name and plain-data arguments, run with `runCommand`),
   `gui/src/state/slices/selection.ts`, the dialog `gui/src/ui/dialogs/LinkDialogs.tsx`.
 - The drawing: `gui/src/scene/buildModelScene.ts` (the model), `gui/src/scene/buildResultsScene.ts`
   (results), colours in `gui/src/scene/palette.ts`.

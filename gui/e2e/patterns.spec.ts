@@ -1,6 +1,6 @@
-// Load patterns by clicking (docs/phases/LOAD_PATTERNS_PLAN.md, step 4). B57 is opened with its patterns'
+// Load patterns by clicking. B57 is opened with its patterns'
 // loads but without their types and self-weight multipliers, its load cases and its mass source: they are
-// entered in Define > Load Patterns, Load Cases and Mass Source. B58 is opened without its user wind loads:
+// entered in Define > Load Patterns, Load Cases and Mass Sources. B58 is opened without its user wind loads:
 // WX's are typed in the table, WY's pasted as from a spreadsheet. Every benchmark value is compared.
 
 import { expect, test } from "@playwright/test";
@@ -49,13 +49,14 @@ test("load patterns and cases of B57 entered by clicking match the benchmark val
   await dlg.getByRole("button", { name: "Close", exact: true }).click();
 
   // Mass from the patterns SDL x 1 and Live x 0.25.
-  await menu(page, "Define", "Mass Source");
+  await menu(page, "Define", "Mass Sources");
   for (const [i, l] of model.mass_source.loads.entries()) {
     await dlg.getByRole("button", { name: "Add load pattern" }).click();
     await dlg.getByLabel(`Mass load pattern ${i + 1}`, { exact: true }).selectOption(l.pattern);
     await fill(page, `Mass scale ${i + 1}`, String(l.scale));
   }
-  await dlg.getByRole("button", { name: "OK" }).click();
+  await dlg.getByRole("button", { name: "Apply", exact: true }).click();
+  await dlg.getByRole("button", { name: "Close", exact: true }).click();
 
   const m = await page.evaluate(() => window.__osab!.state().model);
   expect(m.load_patterns.map((p) => [p.id, p.type, p.self_weight ?? 0])).toEqual(

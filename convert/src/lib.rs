@@ -2,14 +2,14 @@
 //! the OSAB model. Text in, model and report out (and back): the library reads no files, so the command
 //! line, the desktop app and the web demo share it.
 //!
-//! The contract (formats, every field both ways, units, reporting, tests, tasks):
-//! `docs/phases/CONVERTER_PLAN.md`. Nothing is left out silently: whatever the rules do not know is listed
+//! Nothing is left out silently: whatever the rules do not know is listed
 //! in the [`Report`] as unknown, whatever OSAB cannot hold as not converted (or, on export, not written).
 
 pub mod api;
 mod core;
 pub mod etabs;
 mod format;
+pub mod opensees;
 pub mod safe;
 
 use std::fmt;
@@ -29,6 +29,8 @@ pub enum Format {
     Etabs,
     /// SAFE text: a table file.
     Safe,
+    /// OpenSeesPy script: written only.
+    OpenSees,
 }
 
 impl Format {
@@ -103,6 +105,8 @@ pub enum ImportError {
     Units(String),
     /// A multi-tower text whose towers' stories cannot be read as one set of stories (OSAB has no towers).
     Towers(String),
+    /// A format that can be exported but not imported.
+    WriteOnly,
     /// `strict` and something unknown or not converted; the result is kept for the report.
     Strict(Box<Imported>),
 }
@@ -114,6 +118,7 @@ impl fmt::Display for ImportError {
             ImportError::Program(p) => write!(f, "a text model of another program ({p})"),
             ImportError::Units(u) => write!(f, "units: {u}"),
             ImportError::Towers(t) => write!(f, "towers: {t}"),
+            ImportError::WriteOnly => write!(f, "this format is written, not read"),
             ImportError::Strict(i) => write!(
                 f,
                 "strict: {} unknown and {} not converted",
@@ -188,6 +193,8 @@ pub struct Exported {
 pub enum ExportError {
     /// A story selected for SAFE text export does not exist.
     Story(String),
+    /// Meshing the model into its analysis model failed.
+    Mesh(String),
     /// `strict` and something not written; the result is kept for the report.
     Strict(Box<Exported>),
 }
@@ -196,6 +203,7 @@ impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ExportError::Story(s) => write!(f, "the model has no story {s}"),
+            ExportError::Mesh(m) => write!(f, "mesh: {m}"),
             ExportError::Strict(e) => write!(
                 f,
                 "strict: {} kinds of data not written",
@@ -268,6 +276,27 @@ pub(crate) fn incomplete_orthotropic(model: &mut Model, report: &mut Report, rul
             "taken as isotropic with E1, U12 and G12",
             Some(&m.id.0),
         );
+    }
+}
+
+/// Every frame with a section given its output stations: its own, else OSAB's default
+/// (`Model::default_output_stations`), so an export writes them out (a text model without
+/// them means 3 stations, whatever the frame).
+pub(crate) fn fill_output_stations(m: &mut osab_solver::Model) {
+    let joint: std::collections::HashMap<&osab_solver::Id, &osab_solver::model::Node> =
+        m.nodes.iter().map(|n| (&n.id, n)).collect();
+    let filled: Vec<Option<osab_solver::model::OutputStations>> = m
+        .frames
+        .iter()
+        .map(|f| {
+            f.output_stations.or_else(|| {
+                let (a, b) = (joint.get(&f.nodes[0])?, joint.get(&f.nodes[1])?);
+                (!f.section.0.is_empty()).then(|| m.default_output_stations(a, b))
+            })
+        })
+        .collect();
+    for (f, s) in m.frames.iter_mut().zip(filled) {
+        f.output_stations = s;
     }
 }
 

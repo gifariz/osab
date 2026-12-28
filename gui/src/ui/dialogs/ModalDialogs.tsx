@@ -1,11 +1,10 @@
-// Assign > Joint Masses, Define > Mass Source and Modal Case (added mass, mass source and the modal
-// case, Eigen or Ritz vectors) and Define > P-Delta Options.
+// Assign > Joint Masses, a modal case's Ritz starting loads (Define > Load Cases) and Define > P-Delta Options.
 
 import { useState } from "react";
 
 import { t, tn } from "../../i18n";
-import { EditError, massesOf, setJointMasses, setMassSource, setPDelta, type LoadMode } from "../../model/ops";
-import { RITZ_ACCELS, type MassSource, type ModalCase, type PDelta, type RitzStart } from "../../model/types";
+import { EditError, massesOf, setJointMasses, setPDelta, type LoadMode } from "../../model/ops";
+import { RITZ_ACCELS, type ModalCase, type PDelta, type RitzStart } from "../../model/types";
 import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
@@ -66,27 +65,28 @@ export function JointMassesDialog() {
   );
 }
 
-/** Define > Mass Source and Modal Case. */
-export function MassSourceDialog() {
-  const model = useStore((s) => s.model);
-  const src: MassSource = model.mass_source ?? {};
-  const [flags, setFlags] = useState({
-    elements: src.elements !== false,
-    joint_masses: src.joint_masses !== false,
-    lateral_only: src.lateral_only !== false,
-    lump_at_stories: src.lump_at_stories !== false,
+/** A Ritz starting load as typed: "UX" … "RZ" or "P:<pattern>", with its cycles (text; 0 or empty = no limit). */
+export interface StartRow {
+  load: string;
+  cycles: string;
+}
+
+/** A modal case's Ritz starts as rows (UX, UY, UZ for a case without them). */
+export const startRows = (mc: ModalCase | undefined): StartRow[] =>
+  (mc?.starts ?? [{ accel: "UX" }, { accel: "UY" }, { accel: "UZ" }]).map((s) => ({ load: s.accel ?? `P:${s.pattern}`, cycles: s.cycles ? String(s.cycles) : "0" }));
+
+/** The rows as Ritz starts (cycles not a number: NaN, refused by the edit). */
+export const readStarts = (rows: StartRow[]): RitzStart[] =>
+  rows.map((s): RitzStart => {
+    const c = s.cycles.trim() === "" ? 0 : (parseNumber(s.cycles) ?? NaN);
+    const st: RitzStart = s.load.startsWith("P:") ? { pattern: s.load.slice(2) } : { accel: s.load as RitzStart["accel"] };
+    if (c !== 0) st.cycles = c;
+    return st;
   });
-  const [loads, setLoads] = useState<{ pattern: string; scale: string }[]>(() => (src.loads ?? []).map((l) => ({ pattern: l.pattern, scale: inputNumber(l.scale) })));
-  const [modal, setModal] = useState(!!model.modal);
-  const [modes, setModes] = useState(String(model.modal?.modes ?? 12));
-  const [ritz, setRitz] = useState(model.modal?.type === "ritz");
-  // Starting loads as "UX", "UY", "UZ" or "P:<pattern>", with their cycles (text; 0 or empty = no limit).
-  const [starts, setStarts] = useState<{ load: string; cycles: string }[]>(() =>
-    (model.modal?.starts ?? [{ accel: "UX" }, { accel: "UY" }, { accel: "UZ" }]).map((s) => ({
-      load: s.accel ?? `P:${s.pattern}`,
-      cycles: s.cycles ? String(s.cycles) : "0",
-    })),
-  );
+
+/** The Ritz starting loads of a modal case, in order, each with its cycles. */
+export function RitzStarts({ starts, setStarts }: { starts: StartRow[]; setStarts(rows: StartRow[]): void }) {
+  const model = useStore((s) => s.model);
   const startOptions: [string, string][] = [
     ...RITZ_ACCELS.map((d): [string, string] => [d, t("mass.accel", { d })]),
     ...model.load_patterns.map((p): [string, string] => [`P:${p.id}`, t("mass.patternStart", { id: p.id })]),
@@ -98,120 +98,31 @@ export function MassSourceDialog() {
     [next[i], next[j]] = [next[j], next[i]];
     setStarts(next);
   };
-  const flagLabels: [keyof typeof flags, string][] = [
-    ["elements", t("mass.elements")],
-    ["joint_masses", t("mass.joints")],
-    ["lateral_only", t("mass.lateral")],
-    ["lump_at_stories", t("mass.lump")],
-  ];
-  const apply = (ok: boolean) => {
-    const done = useStore.getState().edit((m) => {
-      const list = loads.map((l) => {
-        const s = parseNumber(l.scale);
-        if (s === null) throw new EditError("err.massScale");
-        return { pattern: l.pattern, scale: s };
-      });
-      const n = parseNumber(modes);
-      let mc: ModalCase | null = null;
-      if (modal) {
-        mc = { id: m.modal?.id ?? "Modal", modes: n ?? NaN };
-        if (ritz) {
-          mc.type = "ritz";
-          mc.starts = starts.map((s): RitzStart => {
-            const c = s.cycles.trim() === "" ? 0 : (parseNumber(s.cycles) ?? NaN);
-            const st: RitzStart = s.load.startsWith("P:") ? { pattern: s.load.slice(2) } : { accel: s.load as RitzStart["accel"] };
-            if (c !== 0) st.cycles = c;
-            return st;
-          });
-        }
-      }
-      return setMassSource(m, { ...flags, loads: list }, mc);
-    });
-    if (done && ok) close();
-  };
   return (
-    <Dialog
-      title={t("mass.title")}
-      buttons={
-        <>
-          <button className="primary" onClick={() => apply(true)}>
-            {t("dlg.ok")}
-          </button>
-          <button onClick={() => apply(false)}>{t("dlg.apply")}</button>
-          <button onClick={close}>{t("dlg.cancel")}</button>
-        </>
-      }
-    >
-      <h4>{t("mass.source")}</h4>
-      {flagLabels.map(([k, label]) => (
-        <label key={k} className="check">
-          <input type="checkbox" checked={flags[k]} onChange={(e) => setFlags({ ...flags, [k]: e.target.checked })} /> {label}
-        </label>
-      ))}
-      <h4>{t("mass.fromPatterns")}</h4>
-      {loads.map((l, i) => (
+    <>
+      <h4>{t("mass.starts")}</h4>
+      {starts.map((s, i) => (
         <div key={i} className="row">
-          <select
-            aria-label={t("mass.pattern", { n: i + 1 })}
-            value={l.pattern}
-            onChange={(e) => setLoads(loads.map((x, k) => (k === i ? { ...x, pattern: e.target.value } : x)))}
-          >
-            {model.load_patterns.map((c) => (
-              <option key={c.id}>{c.id}</option>
+          <select aria-label={t("mass.start", { n: i + 1 })} value={s.load} onChange={(e) => setStarts(starts.map((x, k) => (k === i ? { ...x, load: e.target.value } : x)))}>
+            {startOptions.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
             ))}
           </select>
-          <NumberField label={t("mass.scale", { n: i + 1 })} value={l.scale} onChange={(v) => setLoads(loads.map((x, k) => (k === i ? { ...x, scale: v } : x)))} width={70} />
-          <button onClick={() => setLoads(loads.filter((_, k) => k !== i))}>{t("dlg.delete")}</button>
+          <NumberField label={t("mass.cycles", { n: i + 1 })} value={s.cycles} onChange={(v) => setStarts(starts.map((x, k) => (k === i ? { ...x, cycles: v } : x)))} width={50} />
+          <button aria-label={t("mass.up", { n: i + 1 })} disabled={i === 0} onClick={() => move(i, -1)}>
+            ↑
+          </button>
+          <button aria-label={t("mass.down", { n: i + 1 })} disabled={i === starts.length - 1} onClick={() => move(i, 1)}>
+            ↓
+          </button>
+          <button onClick={() => setStarts(starts.filter((_, k) => k !== i))}>{t("dlg.delete")}</button>
         </div>
       ))}
-      <button disabled={!model.load_patterns.length} onClick={() => setLoads([...loads, { pattern: model.load_patterns[0]?.id ?? "", scale: "1" }])}>
-        {t("mass.addPattern")}
-      </button>
-      <h4>{t("mass.modal")}</h4>
-      <label className="check">
-        <input type="checkbox" checked={modal} onChange={(e) => setModal(e.target.checked)} /> {t("mass.runModal")}
-      </label>
-      {modal && (
-        <>
-          <div className="radio-list">
-            <label>
-              <input type="radio" name="modaltype" checked={!ritz} onChange={() => setRitz(false)} /> {t("mass.eigen")}
-            </label>
-            <label>
-              <input type="radio" name="modaltype" checked={ritz} onChange={() => setRitz(true)} /> {t("mass.ritz")}
-            </label>
-          </div>
-          <NumberField label={t("mass.modes")} value={modes} onChange={setModes} width={70} />
-          {ritz && (
-            <>
-              <h4>{t("mass.starts")}</h4>
-              {starts.map((s, i) => (
-                <div key={i} className="row">
-                  <select aria-label={t("mass.start", { n: i + 1 })} value={s.load} onChange={(e) => setStarts(starts.map((x, k) => (k === i ? { ...x, load: e.target.value } : x)))}>
-                    {startOptions.map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  <NumberField label={t("mass.cycles", { n: i + 1 })} value={s.cycles} onChange={(v) => setStarts(starts.map((x, k) => (k === i ? { ...x, cycles: v } : x)))} width={50} />
-                  <button aria-label={t("mass.up", { n: i + 1 })} disabled={i === 0} onClick={() => move(i, -1)}>
-                    ↑
-                  </button>
-                  <button aria-label={t("mass.down", { n: i + 1 })} disabled={i === starts.length - 1} onClick={() => move(i, 1)}>
-                    ↓
-                  </button>
-                  <button onClick={() => setStarts(starts.filter((_, k) => k !== i))}>{t("dlg.delete")}</button>
-                </div>
-              ))}
-              <button onClick={() => setStarts([...starts, { load: "UX", cycles: "0" }])}>{t("mass.addStart")}</button>
-              <p className="hint">{t("mass.ritzHint")}</p>
-            </>
-          )}
-        </>
-      )}
-      <p className="hint">{t("mass.hint")}</p>
-    </Dialog>
+      <button onClick={() => setStarts([...starts, { load: "UX", cycles: "0" }])}>{t("mass.addStart")}</button>
+      <p className="hint">{t("mass.ritzHint")}</p>
+    </>
   );
 }
 

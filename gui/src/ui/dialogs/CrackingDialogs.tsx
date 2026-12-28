@@ -1,14 +1,15 @@
 // Analyze > Cracking Settings: the bars of cracked floors, whether beams crack and how cracked load cases converge;
-// Assign > Shell > Floor Cracking and Assign > Frame > Beam Cracking: which floors and beams cracked load cases consider.
+// Assign > Floor / Beam Cracking: which floors and beams cracked load cases consider.
 
 import { useState } from "react";
 
-import { getLang, t, tn } from "../../i18n";
+import { getLang, t } from "../../i18n";
 import { errorText } from "../../i18n/editError";
 import { deleteCaseResults, runAnalysis } from "../../actions";
 import { backend } from "../../ipc/backend";
 import { canCrack } from "../../model/crackable";
 import { EditError, convergeBy, setAreaCracking, setCracking, setFrameCracking, type ConvergeBy } from "../../model/ops";
+import { asWritten } from "../../model/readBack";
 import { REBAR_E_DEFAULT, type Cracking, type CrackingBars } from "../../model/types";
 import type { UnitFormat } from "../../units/display";
 import { inputNumber } from "../../units/numbers";
@@ -101,7 +102,8 @@ export function CrackingDialog() {
       c.beam_cover_top = bt;
       c.beam_cover_bottom = bb;
     }
-    return c;
+    if (c.designed) c.designed = asWritten(model.cracking?.designed, c.designed, { pattern_live_factor: 0.75 });
+    return asWritten(model.cracking, c, { min_tension_ratio: 0.0018, beam_cover_top: defaultBeamCover, beam_cover_bottom: defaultBeamCover });
   };
   const apply = (ok: boolean) => {
     let c: Cracking;
@@ -297,54 +299,30 @@ export function modulusLabel(U: UnitFormat): string {
   return t("cr.modulus", { value: `${v} ${U.label("modulus")}` });
 }
 
-/** Assign > Shell > Floor Cracking: whether the selected floors are considered in cracked load cases. */
-export function AreaCrackingDialog() {
+/**
+ * Assign > Floor / Beam Cracking: whether cracked load cases consider the selected floors (areas) and beams (frames),
+ * one choice for both, one undo step.
+ */
+export function ObjectCrackingDialog() {
   const model = useStore((s) => s.model);
   const areas = useStore((s) => s.selection.areas);
-  const own = areas.map((id) => model.areas.find((a) => a.id === id));
-  const values = new Set(own.map((a) => a?.cracking !== false));
-  // Selected areas the cracked cases leave as they are whatever the choice (walls, membranes, decks, ...).
-  const never = own.filter((a) => a && !canCrack(model, a)).length;
-  const [consider, setConsider] = useState(own[0]?.cracking !== false);
-  const apply = (ok: boolean) => {
-    if (useStore.getState().edit((m) => setAreaCracking(m, areas, consider)) && ok) close();
-  };
-  return (
-    <Dialog
-      title={tn("fc.title", areas.length)}
-      buttons={
-        <>
-          <button className="primary" onClick={() => apply(true)}>
-            {t("dlg.ok")}
-          </button>
-          <button onClick={() => apply(false)}>{t("dlg.apply")}</button>
-          <button onClick={close}>{t("dlg.cancel")}</button>
-        </>
-      }
-    >
-      <label className="check">
-        <input type="checkbox" checked={consider} onChange={(e) => setConsider(e.target.checked)} /> {t("fc.consider")}
-      </label>
-      {values.size > 1 && <p className="hint note">{t("fc.mixed")}</p>}
-      {never > 0 && <p className="hint note">{t("fc.cannot", { n: never, total: areas.length })}</p>}
-      <p className="hint">{t("fc.hint")}</p>
-    </Dialog>
-  );
-}
-
-/** Assign > Frame > Beam Cracking: whether the selected beams are considered in cracked load cases. */
-export function FrameCrackingDialog() {
-  const model = useStore((s) => s.model);
   const frames = useStore((s) => s.selection.frames);
-  const own = frames.map((id) => model.frames.find((f) => f.id === id));
-  const values = new Set(own.map((f) => f?.cracking !== false));
-  const [consider, setConsider] = useState(own[0]?.cracking !== false);
+  const ownAreas = areas.map((id) => model.areas.find((a) => a.id === id));
+  const ownFrames = frames.map((id) => model.frames.find((f) => f.id === id));
+  const values = new Set([...ownAreas.map((a) => a?.cracking === true), ...ownFrames.map((f) => f?.cracking === true)]);
+  // Selected areas the cracked cases leave as they are whatever the choice (walls, membranes, decks, ...).
+  const never = ownAreas.filter((a) => a && !canCrack(model, a)).length;
+  const [consider, setConsider] = useState((ownAreas[0] ?? ownFrames[0])?.cracking === true);
   const apply = (ok: boolean) => {
-    if (useStore.getState().edit((m) => setFrameCracking(m, frames, consider)) && ok) close();
+    const done = useStore.getState().edit((m) => {
+      const withAreas = areas.length ? setAreaCracking(m, areas, consider) : m;
+      return frames.length ? setFrameCracking(withAreas, frames, consider) : withAreas;
+    });
+    if (done && ok) close();
   };
   return (
     <Dialog
-      title={tn("bc.title", frames.length)}
+      title={t("oc.title", { areas: areas.length, frames: frames.length })}
       buttons={
         <>
           <button className="primary" onClick={() => apply(true)}>
@@ -358,8 +336,10 @@ export function FrameCrackingDialog() {
       <label className="check">
         <input type="checkbox" checked={consider} onChange={(e) => setConsider(e.target.checked)} /> {t("fc.consider")}
       </label>
-      {values.size > 1 && <p className="hint note">{t("bc.mixed")}</p>}
-      <p className="hint">{t(model.cracking?.crack_beams ? "bc.hint" : "bc.hintOff")}</p>
+      {values.size > 1 && <p className="hint note">{t("oc.mixed")}</p>}
+      {never > 0 && <p className="hint note">{t("fc.cannot", { n: never, total: areas.length })}</p>}
+      {areas.length > 0 && <p className="hint">{t("fc.hint")}</p>}
+      {frames.length > 0 && <p className="hint">{t(model.cracking?.crack_beams ? "bc.hint" : "bc.hintOff")}</p>}
     </Dialog>
   );
 }

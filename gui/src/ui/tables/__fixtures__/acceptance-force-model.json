@@ -1,0 +1,98 @@
+{
+  "version": 5,
+  "title": "Acceptance force fixture model",
+  "dimension": "3D",
+  "units": { "force": "kN", "length": "m" },
+  "materials": [
+    { "id": "C30", "E": 30000000, "nu": 0.2, "weight": 24 }
+  ],
+  "sections": [],
+  "area_sections": [
+    { "id": "W250", "type": "shell-thin", "thickness": 0.25, "material": "C30", "property_type": "wall" }
+  ],
+  "stories": [
+    { "id": "BASE", "z": 0.0 },
+    { "id": "S1", "z": 3.0 }
+  ],
+  "pier_labels": [{ "id": "P1" }, { "id": "P2" }],
+  "nodes": [
+    { "id": "1", "x": 0, "y": 0, "z": 0 },
+    { "id": "2", "x": 2, "y": 0, "z": 0 },
+    { "id": "3", "x": 2, "y": 0, "z": 3 },
+    { "id": "4", "x": 0, "y": 0, "z": 3 },
+    { "id": "5", "x": 6, "y": 0, "z": 0 },
+    { "id": "6", "x": 8, "y": 0, "z": 0 },
+    { "id": "7", "x": 8, "y": 0, "z": 3 },
+    { "id": "8", "x": 6, "y": 0, "z": 3 }
+  ],
+  "supports": [
+    { "node": "1", "fix": "fixed" },
+    { "node": "2", "fix": "fixed" },
+    { "node": "5", "fix": "fixed" },
+    { "node": "6", "fix": "fixed" }
+  ],
+  "frames": [],
+  "areas": [
+    { "id": "W1", "nodes": ["1", "2", "3", "4"], "section": "W250", "pier": "P1" },
+    { "id": "W2", "nodes": ["5", "6", "7", "8"], "section": "W250", "pier": "P2" }
+  ],
+  "mesh": "off",
+  "drilling_stiffness": "off",
+  "load_patterns": [
+    { "id": "DEAD", "type": "dead", "self_weight": 1.0 }
+  ],
+  "load_cases": [
+    { "id": "GRAV", "loads": [{ "pattern": "DEAD", "scale": 1.0 }], "nonlinear": {} }
+  ],
+  "spectrum_functions": [
+    { "id": "SP", "damping": 0.05, "points": [[0.0, 1.0], [2.0, 1.0]] }
+  ],
+  "time_functions": [
+    { "id": "TF", "points": [[0.0, 0.0], [0.05, 50.0], [0.1, 50.0], [0.15, 0.0]] }
+  ],
+  "ground_motions": [
+    { "id": "GM1", "h1": "TF", "unit": 1.0, "scale": 1.0 }
+  ],
+  "history_cases": [
+    {
+      "id": "TH1",
+      "type": "direct",
+      "nonlinear": true,
+      "continue_from": "GRAV",
+      "loads": [{ "motion": "GM1" }],
+      "steps": { "count": 10, "dt": 0.01 }
+    }
+  ],
+  "load_combinations": [
+    { "id": "MEAN_SET", "type": "mean", "of": "peaks", "items": [{ "case": "TH1", "scale": 1.0 }] }
+  ],
+  "record_sets": [
+    { "id": "RS1", "motions": ["GM1"], "target": { "function": "SP", "scale": 1.0 }, "periods": [0.2, 2.0], "mean": "MEAN_SET" }
+  ],
+  "acceptance": {
+    "checks": [
+      {
+        "id": "CHK_SHEAR",
+        "quantity": "force",
+        "force": "V2",
+        "at": "bottom",
+        "gamma": 1.3,
+        "phi": 0.75,
+        "factor_on": "earthquake",
+        "piers": [
+          { "pier": "P1", "story": "S1", "capacity": 120 },
+          { "pier": "P2", "story": "S1", "capacity": 150 }
+        ],
+        "over": "MEAN_SET",
+        "statistic": "mean"
+      },
+      {
+        "id": "CHK_DRIFT",
+        "quantity": "story_drift",
+        "limit": 0.005,
+        "over": "MEAN_SET",
+        "statistic": "max"
+      }
+    ]
+  }
+}

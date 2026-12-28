@@ -1,5 +1,5 @@
 //! Self-weight through the mesh step: a Membrane floor's weight goes to its beams like its area loads,
-//! and where floors overlap only the meshed object weighs (docs/phases/PHASE4_PLAN.md).
+//! and where floors overlap only the meshed object weighs.
 
 use osab_solver::{Model, Results};
 use serde_json::{json, Value};

@@ -139,6 +139,11 @@ impl Scales {
         }
     }
 
+    /// The scale of the forces. The moments' is this times the largest distance of a term from the centre.
+    pub fn force(&self) -> f64 {
+        self.force
+    }
+
     /// The size `v` of a force (`d` < 3) or of a moment (`d` = 3..5) relative to its scale; `v` itself when
     /// the case has nothing to scale by (no load and no reaction). A scale that is not a number gives NaN.
     pub fn relative(&self, d: usize, v: f64) -> f64 {
@@ -237,10 +242,216 @@ impl Own {
     }
 }
 
+/// A saved step's unbalance above this much of its case's largest loads and reactions is warned of. Sound
+/// steps stay some hundred times below it (docs/SOURCES.md).
+pub const STEPS_LIMIT: f64 = 1e-6;
+
+/// The relative unbalance limit a nonlinear sample or saved step is judged by:
+/// `max(STEPS_LIMIT, 10 * tolerance)`.
+pub fn step_limit(tolerance: f64) -> f64 {
+    STEPS_LIMIT.max(10.0 * tolerance)
+}
+
+/// The `limit` written into [`crate::results::Equilibrium`], only when strictly above
+/// [`STEPS_LIMIT`] (`1e-6`); `None` otherwise so linear and tight cases keep their output unchanged.
+pub fn reported_limit(tolerance: Option<f64>) -> Option<f64> {
+    let l = step_limit(tolerance.unwrap_or(0.0));
+    (l > STEPS_LIMIT).then_some(l)
+}
+
+/// The larger of the global unbalance and the largest free-joint residual beyond round-off,
+/// propagating NaN.
+pub fn beyond_roundoff(error: f64, residual: f64) -> f64 {
+    if error.is_nan() || residual.is_nan() {
+        f64::NAN
+    } else {
+        error.max(residual)
+    }
+}
+
+/// The warning of a nonlinear static case whose reactions do not balance its loads at a saved step (None when
+/// they do at every one). `steps`: each step's unbalance (`beyond_roundoff`) and the force
+/// scale it is relative to. It is judged against the largest scale of the case's steps: a step that passes
+/// through zero load has next to nothing of its own to be judged by. `tolerance`: the case's own, when it has
+/// one; a step accepted at it may leave about that much.
+pub fn steps_warning(id: &str, steps: &[(f64, f64)], tolerance: Option<f64>) -> Option<String> {
+    let samples = steps.iter().enumerate().map(|(k, &(e, s))| (k, e, s));
+    let (count, step, worst) = out_of_balance(samples, tolerance.unwrap_or(0.0))?;
+    Some(format!(
+        "Warning: nonlinear static case {id}: the reactions do not balance the loads at {count} of {} saved \
+         step(s); the worst, step {step}, is off by {worst:.1e} of the case's largest loads and reactions. Do not \
+         use its reactions and member forces before the cause is found",
+        steps.len()
+    ))
+}
+
+/// Use the output sample number, even when only some samples needed reactions.
+pub fn history_warning(
+    id: &str,
+    samples: &[(usize, f64, f64)],
+    tolerance: f64,
+    carried: bool,
+) -> Option<String> {
+    let (count, step, worst) = out_of_balance(samples.iter().copied(), tolerance)?;
+    let advice = if carried {
+        "The case carried substeps without balance (see its warning)"
+    } else {
+        "Do not use its reactions and member forces before the cause is found"
+    };
+    Some(format!(
+        "Warning: history case {id}: the reactions do not balance the loads at {count} of {} checked \
+         output sample(s). The worst, step {step}, is off by {worst:.1e} of the case's largest loads \
+         and reactions, including inertia. {advice}",
+        samples.len()
+    ))
+}
+
+fn out_of_balance(
+    steps: impl Iterator<Item = (usize, f64, f64)> + Clone,
+    tolerance: f64,
+) -> Option<(usize, usize, f64)> {
+    let largest = steps.clone().map(|s| s.2).fold(0.0f64, f64::max);
+    let limit = step_limit(tolerance);
+    let mut count = 0;
+    let mut worst = 0.0;
+    let mut step = 0;
+    for (k, error, scale) in steps {
+        let v = if largest > 0.0 {
+            error * (scale / largest)
+        } else {
+            error
+        };
+        let v = if v.is_nan() { f64::INFINITY } else { v };
+        if v > limit {
+            count += 1;
+            if v >= worst {
+                step = k;
+                worst = v;
+            }
+        }
+    }
+    (count > 0).then_some((count, step, worst))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::results::Equilibrium;
+
+    #[test]
+    fn a_history_fault_names_the_actual_sample_and_uses_the_case_scale() {
+        let mut samples = [(0, 0.0, 1000.0), (8, 0.5, 1e-7), (19, 3e-6, 500.0)];
+        assert!(history_warning("H", &samples, 1e-5, false).is_none());
+        assert!(history_warning("H", &samples, 1e-9, false)
+            .unwrap()
+            .contains("step 19"));
+        samples[2].1 = 0.1;
+        let note = history_warning("H", &samples, 1e-5, false).unwrap();
+        assert!(note.ends_with("before the cause is found"));
+        assert!(history_warning("H", &samples, 1e-5, true)
+            .unwrap()
+            .ends_with("The case carried substeps without balance (see its warning)"));
+        assert!(
+            note.contains("history case H:")
+                && note.contains("1 of 3 checked")
+                && note.contains("step 19")
+                && note.contains("5.0e-2")
+                && note.contains("including inertia"),
+            "{note}"
+        );
+        assert!(history_warning("H", &[], 0.0, false).is_none());
+    }
+
+    /// Saved steps against their case's largest loads and reactions: a step near zero load is not warned of
+    /// for the little it leaves, a step out of balance is, so is one that is not a number; a case's own looser
+    /// tolerance is allowed for.
+    #[test]
+    fn a_saved_step_out_of_balance_is_warned_of() {
+        // A cycle through zero load: half of almost nothing.
+        let cycle = [(2e-9, 1000.0), (0.5, 1e-7), (1e-12, 900.0)];
+        assert_eq!(steps_warning("C", &cycle, None), None);
+        let broken = [(1e-16, 2000.0), (0.44, 2200.0), (0.2, 2100.0)];
+        let note = steps_warning("PUSH", &broken, None).unwrap();
+        assert!(
+            note.starts_with("Warning: nonlinear static case PUSH: ")
+                && note.contains("2 of 3 saved step(s)")
+                && note.contains("step 1, is off by 4.4e-1"),
+            "{note}"
+        );
+        for bad in [f64::NAN, -f64::NAN] {
+            let note = steps_warning("N", &[(1e-12, 10.0), (bad, 10.0)], None).unwrap();
+            assert!(
+                note.contains("1 of 2") && note.contains("step 1,"),
+                "{note}"
+            );
+        }
+        assert!(steps_warning("N", &[(1e-12, 10.0), (0.0, f64::NAN)], None).is_some());
+        // Just either side of the limit, and of a looser tolerance's.
+        assert_eq!(steps_warning("T", &[(0.9e-6, 10.0)], None), None);
+        assert!(steps_warning("T", &[(1.1e-6, 10.0)], None).is_some());
+        assert_eq!(steps_warning("T", &[(0.9e-2, 10.0)], Some(1e-3)), None);
+        assert!(steps_warning("T", &[(1.1e-2, 10.0)], Some(1e-3)).is_some());
+        // Nothing loaded, and no steps.
+        assert_eq!(steps_warning("Z", &[(0.0, 0.0)], None), None);
+        assert_eq!(steps_warning("Z", &[], None), None);
+    }
+
+    #[test]
+    fn reported_limit_is_written_only_above_one_in_a_million_and_judges_is_ok() {
+        assert_eq!(reported_limit(None), None);
+        assert_eq!(reported_limit(Some(0.0)), None);
+        assert_eq!(reported_limit(Some(1e-8)), None);
+        assert_eq!(reported_limit(Some(1e-7)), None);
+        assert_eq!(reported_limit(Some(1e-5)), Some(1e-4));
+
+        let mut eq = Equilibrium {
+            applied: [0.0; 6],
+            reactions: [0.0; 6],
+            relative_error: 2.26e-6,
+            residual: 2.26e-6,
+            error_beyond_roundoff: 2.26e-6,
+            residual_beyond_roundoff: 1.47e-6,
+            amplification: 1.0,
+            limit: None,
+            scale: 1.0,
+        };
+        assert!(!eq.is_ok());
+        assert!(!serde_json::to_string(&eq).unwrap().contains("\"limit\""));
+
+        eq.limit = reported_limit(Some(1e-5));
+        assert!(eq.is_ok());
+        assert!(serde_json::to_string(&eq)
+            .unwrap()
+            .contains("\"limit\":0.0001"));
+
+        eq.error_beyond_roundoff = 2e-4;
+        assert!(!eq.is_ok());
+        eq.error_beyond_roundoff = f64::NAN;
+        assert!(!eq.is_ok());
+    }
+
+    #[test]
+    fn beyond_roundoff_judges_internal_joint_residual_too() {
+        let mut eq = Equilibrium {
+            applied: [0.0; 6],
+            reactions: [0.0; 6],
+            relative_error: 5.1e-5,
+            residual: 2.6e-4,
+            error_beyond_roundoff: 5.1e-5,
+            residual_beyond_roundoff: 2.6e-4,
+            amplification: 1.0,
+            limit: Some(1e-4),
+            scale: 100.0,
+        };
+        // Global sum alone (5.1e-5) is under 1e-4, but the internal joint residual (2.6e-4) is over.
+        let worst = beyond_roundoff(eq.error_beyond_roundoff, eq.residual_beyond_roundoff);
+        assert_eq!(worst, 2.6e-4);
+        assert!(history_warning("H", &[(10, worst, eq.scale)], 1e-5, false).is_some());
+        assert!(steps_warning("P", &[(worst, eq.scale)], Some(1e-5)).is_some());
+
+        eq.residual_beyond_roundoff = f64::NAN;
+        assert!(beyond_roundoff(eq.error_beyond_roundoff, eq.residual_beyond_roundoff).is_nan());
+    }
 
     fn check(loads: &Balance, reactions: &Balance) -> f64 {
         let s = Scales::new(&[loads, reactions]);

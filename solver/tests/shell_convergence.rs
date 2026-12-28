@@ -1,7 +1,7 @@
 //! Shells against closed-form solutions that an element only reaches as the mesh is refined: the same
 //! problem at three meshes (n, 2n, 4n) is extrapolated to zero element size (Richardson). The extrapolated
 //! value must be within 0.1% of the closed form, and the observed convergence rate close to 2, so the
-//! extrapolation can be trusted (docs/phases/PHASE3A_PLAN.md, "What match means", kind 3).
+//! extrapolation can be trusted.
 
 use osab_solver::{analyze, Model};
 use serde_json::{json, Value};

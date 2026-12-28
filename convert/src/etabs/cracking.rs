@@ -1,8 +1,7 @@
 //! Cracked floors from the ETABS text: a nonlinear static case's cracked option (`FLOORCRACKTYPE`), the frames and
 //! floors marked `CONSIDERFLOORCRACKING "Yes"`, and the covers, bar size and inner layer of the concrete slab design
 //! preference (`CONCRETESLABPREFERENCE`, the bar size by `REBARDEFINITION`). The text has no cracking options: the
-//! program's defaults hold (the least ratio 0.0018 and no given bars; measured 2026-11-22: options set through the
-//! program are not in its text and come back as the defaults).
+//! program's defaults hold (the least ratio 0.0018 and no given bars).
 
 use std::collections::HashMap;
 
@@ -39,7 +38,12 @@ pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec, ci: usize) {
         return;
     }
     let (units, report) = (&ctx.units, &mut ctx.report);
-    let short = rec.choose("FLOORCRACKTYPE", report) == Some("Short Term");
+    let option = rec.choose("FLOORCRACKTYPE", report);
+    let short = option == Some("Short Term");
+    // Cracked cases keep their existing mapping, including the linear fallback for unsupported options.
+    if option != Some("None") {
+        ctx.model.load_cases[ci].nonlinear = None;
+    }
     rec.choose("CONVCHECKTYPE", report);
     let tol = rec.take_number("FLOORCRACKRELDISPLTOL", units, report);
     let most = rec.take_number("FLOORCRACKMAXITER", units, report);
@@ -60,8 +64,9 @@ fn value<'a>(tokens: &'a [Token], key: &str) -> Option<&'a Token> {
         .and_then(|i| tokens.get(i + 1))
 }
 
-/// Only floors and frames marked `"Yes"` participate in cracking. Short-term cases with no marked objects
-/// or missing bar settings are imported as linear sums of their loads and reported.
+/// Only floors and frames marked `"Yes"` participate in cracking: they say `cracking: true` (file format 4: the
+/// rest say nothing, not considered). Short-term cases with no marked objects or missing bar settings are imported
+/// as linear sums of their loads and reported.
 pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
     if !ctx.model.load_cases.iter().any(|c| c.cracked.is_some()) {
         return;
@@ -69,17 +74,16 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
     let raw = std::mem::take(&mut ctx.cracking);
     let beams = raw.frames.values().any(|&marked| marked);
     for (i, area) in ctx.model.areas.iter_mut().enumerate() {
-        if raw.areas.get(&i) != Some(&true) {
-            area.cracking = Some(false);
-        }
+        area.cracking = (raw.areas.get(&i) == Some(&true) && !area.opening).then_some(true);
     }
     if !beams && !raw.areas.values().any(|&marked| marked) {
-        linear_cases(
+        let linear = linear_cases(
             &mut ctx.model,
             &mut ctx.report,
             "etabs.cracking.unmarked",
             "short-term cracked case without any marked floor or frame",
         );
+        super::cases::not_on_cracked(ctx, &linear);
         return;
     }
 
@@ -127,7 +131,7 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
     };
     let missing: Vec<_> = preferences.missing().collect();
     if !missing.is_empty() {
-        linear_cases(
+        let linear = linear_cases(
             &mut ctx.model,
             &mut ctx.report,
             "etabs.cracking.settings",
@@ -136,6 +140,7 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
                 missing.join(", ")
             ),
         );
+        super::cases::not_on_cracked(ctx, &linear);
         return;
     }
     let Some(cracking) = preferences.build(&mut ctx.report, beams, None) else {
@@ -143,9 +148,8 @@ pub(super) fn finish(ctx: &mut Ctx, file: &KeywordFile) {
     };
     if beams {
         for (k, f) in ctx.model.frames.iter_mut().enumerate() {
-            if raw.frames.get(&k) != Some(&true) && !f.section.0.is_empty() {
-                f.cracking = Some(false);
-            }
+            f.cracking =
+                (raw.frames.get(&k) == Some(&true) && !f.section.0.is_empty()).then_some(true);
         }
     }
     ctx.model.cracking = Some(cracking);

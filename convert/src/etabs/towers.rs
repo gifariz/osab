@@ -2,8 +2,8 @@
 //! a text whose towers' stories can be read as one set of stories is read as one model.
 //!
 //! Each tower lists its stories from the top (the first story line of a tower names it with `TOWER "t"`, the
-//! lines after it belong to the same tower), and every object names its story as `"t-s"` (tower, hyphen, story;
-//! measured on the program's text of a two-tower model, 2026-11-27). The stories of all towers are merged by
+//! lines after it belong to the same tower), and every object names its story as `"t-s"` (tower, hyphen, story).
+//! The stories of all towers are merged by
 //! elevation: one story per level, named as the first tower that has the level names it; then every `"t-s"`
 //! token becomes that story's name, the grid systems' `TOWER` keys are taken out, and the text is read as a
 //! single-tower one. Refused (with the reason): a story name at two elevations, two names at one level that

@@ -1,0 +1,49 @@
+{
+ "title": "Three-story wall with loads at its floors",
+ "units": {"force": "kN", "length": "m"},
+ "mesh": "off",
+ "materials": [
+  {"id": "C", "E": 30000000.0, "nu": 0.2}
+ ],
+ "area_sections": [
+  {"id": "WALL", "type": "membrane", "material": "C", "thickness": 0.25}
+ ],
+ "sections": [],
+ "stories": [
+  {"id": "Base", "z": 0.0},
+  {"id": "Story 1", "z": 3.0},
+  {"id": "Story 2", "z": 6.0},
+  {"id": "Story 3", "z": 9.0}
+ ],
+ "pier_labels": [
+  {"id": "P1"}
+ ],
+ "nodes": [
+  {"id": "W_0_0", "x": 0.0, "y": 0.0, "z": 0.0},
+  {"id": "W_1_0", "x": 6.0, "y": 0.0, "z": 0.0},
+  {"id": "W_0_1", "x": 0.0, "y": 0.0, "z": 3.0},
+  {"id": "W_1_1", "x": 6.0, "y": 0.0, "z": 3.0},
+  {"id": "W_0_2", "x": 0.0, "y": 0.0, "z": 6.0},
+  {"id": "W_1_2", "x": 6.0, "y": 0.0, "z": 6.0},
+  {"id": "W_0_3", "x": 0.0, "y": 0.0, "z": 9.0},
+  {"id": "W_1_3", "x": 6.0, "y": 0.0, "z": 9.0}
+ ],
+ "areas": [
+  {"id": "W_0_0_a", "nodes": ["W_0_0", "W_1_0", "W_1_1", "W_0_1"], "section": "WALL", "pier": "P1"},
+  {"id": "W_0_1_a", "nodes": ["W_0_1", "W_1_1", "W_1_2", "W_0_2"], "section": "WALL", "pier": "P1"},
+  {"id": "W_0_2_a", "nodes": ["W_0_2", "W_1_2", "W_1_3", "W_0_3"], "section": "WALL", "pier": "P1"}
+ ],
+ "supports": [
+  {"node": "W_0_0", "fix": "fixed"},
+  {"node": "W_1_0", "fix": "fixed"},
+  {"node": "W_0_1", "fix": ["uy", "rx", "rz"]},
+  {"node": "W_1_1", "fix": ["uy", "rx", "rz"]},
+  {"node": "W_0_2", "fix": ["uy", "rx", "rz"]},
+  {"node": "W_1_2", "fix": ["uy", "rx", "rz"]},
+  {"node": "W_0_3", "fix": ["uy", "rx", "rz"]},
+  {"node": "W_1_3", "fix": ["uy", "rx", "rz"]}
+ ],
+ "load_cases": [
+  {"id": "FLOORS", "node_loads": [{"node": "W_0_1", "fx": 50.0, "fz": -300.0}, {"node": "W_1_1", "fx": 50.0, "fz": -300.0}, {"node": "W_0_2", "fx": 100.0, "fz": -300.0}, {"node": "W_1_2", "fx": 100.0, "fz": -300.0}, {"node": "W_0_3", "fx": 150.0, "fz": -300.0}, {"node": "W_1_3", "fx": 150.0, "fz": -300.0}]}
+ ]
+}

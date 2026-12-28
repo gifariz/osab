@@ -17,22 +17,40 @@ impl super::Recover<'_> {
         f: &Forces,
         shell_loads: &[Vec<f64>],
     ) -> (Vec<PierForce>, Vec<SpandrelForce>) {
-        let structure = self.structure;
+        #[cfg(test)]
+        super::history::count_kind();
         let _time = timing::Span::new("derived: pier cuts");
         let Some(p) = &self.plan.piers else {
             return (Vec::new(), Vec::new());
         };
         let mut wall_sums = p.zero();
-        f.each(structure, false, |el, ids, fe| match el {
+        f.each(self.elements(), false, |el, ids, fe| match el {
             ElementRef::Frame(i, _) => {
                 p.add(&mut wall_sums, &p.frame_ends[i], ids, &|k| {
                     std::array::from_fn(|d| fe[k * NDF + d])
                 });
             }
-            ElementRef::Shell(i, _) => {
-                let own = &shell_loads[i];
+            ElementRef::Shell(_, sh) => {
+                let ai = sh.area;
+                let own = &shell_loads[ai];
                 let own = |a: usize| own.get(a).copied().unwrap_or(0.0);
-                p.add(&mut wall_sums, &p.area_ends[i], ids, &|k| {
+                p.add(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
+                    std::array::from_fn(|d| fe[k * NDF + d] - own(k * NDF + d))
+                });
+            }
+            ElementRef::SimplifiedWall(_, sw) => {
+                let ai = sw.area;
+                let own = &shell_loads[ai];
+                let own = |a: usize| own.get(a).copied().unwrap_or(0.0);
+                p.add(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
+                    std::array::from_fn(|d| fe[k * NDF + d] - own(k * NDF + d))
+                });
+            }
+            ElementRef::SimplifiedSlab(_, ss) => {
+                let ai = ss.area;
+                let own = &shell_loads[ai];
+                let own = |a: usize| own.get(a).copied().unwrap_or(0.0);
+                p.add(&mut wall_sums, &p.area_ends[ai], ids, &|k| {
                     std::array::from_fn(|d| fe[k * NDF + d] - own(k * NDF + d))
                 });
             }

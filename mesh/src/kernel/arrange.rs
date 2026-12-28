@@ -33,6 +33,47 @@ pub fn arrange(
     holes: &[Vec<P2>],
     tol: f64,
 ) -> Arrangement {
+    let round = |p: &[P2]| -> f64 {
+        (0..p.len())
+            .map(|k| geom::dist(p[k], p[(k + 1) % p.len()]))
+            .sum()
+    };
+    let whole = geom::area(region).abs() - holes.iter().map(|h| geom::area(h).abs()).sum::<f64>();
+    let slack = 10.0 * tol * (round(region) + holes.iter().map(|h| round(h)).sum::<f64>());
+    // Region that no face covers.
+    let missing = |a: &Arrangement| -> f64 {
+        let area = |f: &Face| geom::area(&f.outer.iter().map(|&v| a.verts[v]).collect::<Vec<_>>());
+        whole - a.faces.iter().map(area).sum::<f64>()
+    };
+    let (mut best, mut lines) = arrange_once(segs, points, region, holes, tol);
+    // Moving line ends onto vertices within the tolerance can carry a line past another one it nearly meets; their
+    // faces are then open and part of the region is lost. The lines as they now run are split once more.
+    let mut left = missing(&best);
+    for _ in 0..ROUNDS {
+        if left <= slack {
+            break;
+        }
+        let (next, moved) = arrange_once(&lines, points, region, holes, tol);
+        lines = moved;
+        let l = missing(&next);
+        if l < left {
+            (best, left) = (next, l);
+        }
+    }
+    best
+}
+
+/// How often lines are split again when part of the region is lost.
+const ROUNDS: usize = 8;
+
+/// One pass of [`arrange`]; also its edges, as lines between the vertices.
+fn arrange_once(
+    segs: &[[P2; 2]],
+    points: &[P2],
+    region: &[P2],
+    holes: &[Vec<P2>],
+    tol: f64,
+) -> (Arrangement, Vec<[P2; 2]>) {
     // Vertices: merged within tol (into the first vertex within tol), found through cells of 4 tol.
     let mut verts: Vec<P2> = Vec::new();
     let cell = if tol > 0.0 { 4.0 * tol } else { 1.0 };
@@ -65,7 +106,25 @@ pub fn arrange(
             .collect(),
     );
     let point_boxes = Boxes::new(points.iter().map(|p| [flat(*p); 2]).collect());
-    let mut cuts: Vec<Vec<f64>> = segs.iter().map(|_| vec![0.0, 1.0]).collect();
+    // Each cut: where on the segment, and the point there. An end or a point beside the segment, or a crossing past the
+    // other's end, cuts it at that very point and not at the nearest one on the segment: near the tolerance the two could
+    // go to different vertices, and the lines would not meet.
+    let mut cuts: Vec<Vec<(f64, P2)>> = segs
+        .iter()
+        .map(|s| vec![(0.0, s[0]), (1.0, geom::lerp(s[0], s[1], 1.0))])
+        .collect();
+    let cut = |s: [P2; 2], t: f64, at: P2| -> (f64, P2) {
+        let t = t.clamp(0.0, 1.0);
+        let on = geom::lerp(s[0], s[1], t);
+        (
+            t,
+            if geom::dist(on, at) > 1e-3 * tol {
+                at
+            } else {
+                on
+            },
+        )
+    };
     for i in 0..segs.len() {
         for j in seg_boxes.near(i).into_iter().filter(|&j| j > i) {
             let ([a, b], [c, d]) = (segs[i], segs[j]);
@@ -79,17 +138,17 @@ pub fn arrange(
                 geom::seg_cross(a, b, c, d, tol)
             };
             if let Some((t, u)) = cross {
-                cuts[i].push(t.clamp(0.0, 1.0));
-                cuts[j].push(u.clamp(0.0, 1.0));
+                let at = geom::lerp(a, b, t.clamp(0.0, 1.0));
+                cuts[i].push(cut(segs[i], t, at));
+                cuts[j].push(cut(segs[j], u, at));
             } else {
                 // Parallel: overlapping collinear segments split each other at their ends.
                 for (k, [p, q], others) in [(i, segs[i], segs[j]), (j, segs[j], segs[i])] {
                     for e in others {
                         if geom::seg_dist(e, p, q) <= tol {
                             let d = geom::sub(q, p);
-                            cuts[k].push(
-                                (geom::dot(geom::sub(e, p), d) / geom::dot(d, d)).clamp(0.0, 1.0),
-                            );
+                            let t = geom::dot(geom::sub(e, p), d) / geom::dot(d, d);
+                            cuts[k].push(cut([p, q], t, e));
                         }
                     }
                 }
@@ -104,18 +163,16 @@ pub fn arrange(
         {
             if geom::seg_dist(p, a, b) <= tol {
                 let d = geom::sub(b, a);
-                cuts[i].push((geom::dot(geom::sub(p, a), d) / geom::dot(d, d)).clamp(0.0, 1.0));
+                let t = geom::dot(geom::sub(p, a), d) / geom::dot(d, d);
+                cuts[i].push(cut([a, b], t, p));
             }
         }
     }
     let mut edges: Vec<[usize; 2]> = Vec::new();
     let mut have: HashSet<[usize; 2]> = HashSet::new();
-    for (s, c) in segs.iter().zip(cuts.iter_mut()) {
-        c.sort_by(|a, b| a.total_cmp(b));
-        let ids: Vec<usize> = c
-            .iter()
-            .map(|&t| vert(geom::lerp(s[0], s[1], t), &mut verts))
-            .collect();
+    for c in &mut cuts {
+        c.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let ids: Vec<usize> = c.iter().map(|&(_, p)| vert(p, &mut verts)).collect();
         for w in ids.windows(2) {
             let (a, b) = (w[0].min(w[1]), w[0].max(w[1]));
             if a != b && have.insert([a, b]) {
@@ -190,10 +247,13 @@ pub fn arrange(
         let d = geom::sub(b, a);
         let l = geom::norm(d);
         let left = [-d[1] / l, d[0] / l];
-        geom::add(
-            geom::lerp(a, b, 0.5),
-            geom::scale(left, (10.0 * tol).min(0.01 * l)),
-        )
+        // Not past the other side of a thin strip: at most a quarter of its mean width.
+        let round: f64 = (0..p.len())
+            .map(|k| geom::dist(p[k], p[(k + 1) % p.len()]))
+            .sum();
+        let width = 2.0 * geom::area(&p).abs() / round;
+        let step = (10.0 * tol).min(0.01 * l).min(0.25 * width);
+        geom::add(geom::lerp(a, b, 0.5), geom::scale(left, step))
     };
     let inside_region =
         |p: P2| geom::inside(p, region, 0.0) && holes.iter().all(|h| !geom::inside(p, h, 0.0));
@@ -231,11 +291,13 @@ pub fn arrange(
         })
         .cloned()
         .collect();
-    Arrangement {
+    let lines = edges.iter().map(|e| e.map(|v| verts[v])).collect();
+    let arrangement = Arrangement {
         verts,
         faces,
         loose,
-    }
+    };
+    (arrangement, lines)
 }
 
 /// Distance of `p` from the line through `a` and `b` (from `a` when they coincide).
@@ -255,6 +317,20 @@ mod tests {
     fn square(x0: f64, y0: f64, s: f64) -> Vec<[P2; 2]> {
         let p = [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]];
         (0..4).map(|k| [p[k], p[(k + 1) % 4]]).collect()
+    }
+
+    /// A strip three times as wide as the tolerance beside a square is a face of its own, its inner point in it.
+    #[test]
+    fn a_strip_little_wider_than_the_tolerance_is_a_face() {
+        let mut segs = square(0.0, 0.0, 4.0);
+        segs.push([[0.0, 3e-4], [4.0, 3e-4]]);
+        let region = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let a = arrange(&segs, &[], &region, &[], 1e-4);
+        assert_eq!(a.faces.len(), 2);
+        for f in &a.faces {
+            let p: Vec<P2> = f.outer.iter().map(|&v| a.verts[v]).collect();
+            assert!(geom::inside(f.inside, &p, 0.0), "{:?}", f.inside);
+        }
     }
 
     #[test]

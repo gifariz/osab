@@ -1,0 +1,62 @@
+{
+ "version": 3,
+ "title": "Cantilever columns, linear buckling",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [
+  {"id": "C", "E": 30000000.0, "nu": 0.2}
+ ],
+ "sections": [
+  {"id": "E", "A": 0.24, "I22": 0.0072, "I33": 0.0032, "J": 0.0075},
+  {"id": "S", "A": 0.24, "I22": 0.0072, "I33": 0.0032, "J": 0.0075, "As2": 0.2, "As3": 0.2}
+ ],
+ "nodes": [
+  {"id": "E0", "x": 0.0, "y": 0.0, "z": 0.0},
+  {"id": "E1", "x": 0.0, "y": 0.0, "z": 0.5},
+  {"id": "E2", "x": 0.0, "y": 0.0, "z": 1.0},
+  {"id": "E3", "x": 0.0, "y": 0.0, "z": 1.5},
+  {"id": "E4", "x": 0.0, "y": 0.0, "z": 2.0},
+  {"id": "E5", "x": 0.0, "y": 0.0, "z": 2.5},
+  {"id": "E6", "x": 0.0, "y": 0.0, "z": 3.0},
+  {"id": "E7", "x": 0.0, "y": 0.0, "z": 3.5},
+  {"id": "E8", "x": 0.0, "y": 0.0, "z": 4.0},
+  {"id": "S0", "x": 5.0, "y": 0.0, "z": 0.0},
+  {"id": "S1", "x": 5.0, "y": 0.0, "z": 0.5},
+  {"id": "S2", "x": 5.0, "y": 0.0, "z": 1.0},
+  {"id": "S3", "x": 5.0, "y": 0.0, "z": 1.5},
+  {"id": "S4", "x": 5.0, "y": 0.0, "z": 2.0},
+  {"id": "S5", "x": 5.0, "y": 0.0, "z": 2.5},
+  {"id": "S6", "x": 5.0, "y": 0.0, "z": 3.0},
+  {"id": "S7", "x": 5.0, "y": 0.0, "z": 3.5},
+  {"id": "S8", "x": 5.0, "y": 0.0, "z": 4.0}
+ ],
+ "frames": [
+  {"id": "EF0", "type": "frame", "nodes": ["E0", "E1"], "material": "C", "section": "E"},
+  {"id": "EF1", "type": "frame", "nodes": ["E1", "E2"], "material": "C", "section": "E"},
+  {"id": "EF2", "type": "frame", "nodes": ["E2", "E3"], "material": "C", "section": "E"},
+  {"id": "EF3", "type": "frame", "nodes": ["E3", "E4"], "material": "C", "section": "E"},
+  {"id": "EF4", "type": "frame", "nodes": ["E4", "E5"], "material": "C", "section": "E"},
+  {"id": "EF5", "type": "frame", "nodes": ["E5", "E6"], "material": "C", "section": "E"},
+  {"id": "EF6", "type": "frame", "nodes": ["E6", "E7"], "material": "C", "section": "E"},
+  {"id": "EF7", "type": "frame", "nodes": ["E7", "E8"], "material": "C", "section": "E"},
+  {"id": "SF0", "type": "frame", "nodes": ["S0", "S1"], "material": "C", "section": "S"},
+  {"id": "SF1", "type": "frame", "nodes": ["S1", "S2"], "material": "C", "section": "S"},
+  {"id": "SF2", "type": "frame", "nodes": ["S2", "S3"], "material": "C", "section": "S"},
+  {"id": "SF3", "type": "frame", "nodes": ["S3", "S4"], "material": "C", "section": "S"},
+  {"id": "SF4", "type": "frame", "nodes": ["S4", "S5"], "material": "C", "section": "S"},
+  {"id": "SF5", "type": "frame", "nodes": ["S5", "S6"], "material": "C", "section": "S"},
+  {"id": "SF6", "type": "frame", "nodes": ["S6", "S7"], "material": "C", "section": "S"},
+  {"id": "SF7", "type": "frame", "nodes": ["S7", "S8"], "material": "C", "section": "S"}
+ ],
+ "supports": [
+  {"node": "E0", "fix": "fixed"},
+  {"node": "S0", "fix": "fixed"}
+ ],
+ "load_patterns": [
+  {"id": "E", "node_loads": [{"node": "E8", "fz": -1000.0}]},
+  {"id": "S", "node_loads": [{"node": "S8", "fz": -1000.0}]}
+ ],
+ "buckling_cases": [
+  {"id": "BUCKLING_E", "loads": [{"pattern": "E"}], "modes": 1},
+  {"id": "BUCKLING_S", "loads": [{"pattern": "S"}], "modes": 1}
+ ]
+}

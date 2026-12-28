@@ -1,0 +1,66 @@
+{
+  "source": "Hand (checks/make_frame_mass_benchmark.py): mu = 24 x 0.18 / g t/m; total mass 32 mu; corner springs UX 1000, UY 2000 kN/m: T = 2 pi sqrt(32 mu / 4000) and sqrt(32 mu / 8000); rotational stiffness 192000 kN m; Iz with the mass at the 2 m pieces' ends 704 mu = 310.1243 t m2 (at the objects' ends 1024 mu = 451.0898), T_rz = 2 pi sqrt(Iz / 192000); mass ratios 1 in each mode's own direction; centre of mass (4, 4).",
+  "values": [
+    {
+      "kind": "period",
+      "mode": 1,
+      "value": 0.3729979092419116
+    },
+    {
+      "kind": "mass_ratio",
+      "mode": 1,
+      "dof": "ux",
+      "value": 1.0
+    },
+    {
+      "kind": "period",
+      "mode": 2,
+      "value": 0.26374935099336005
+    },
+    {
+      "kind": "mass_ratio",
+      "mode": 2,
+      "dof": "uy",
+      "value": 1.0
+    },
+    {
+      "kind": "period",
+      "mode": 3,
+      "value": 0.252520778294184
+    },
+    {
+      "kind": "mass_ratio",
+      "mode": 3,
+      "dof": "rz",
+      "value": 1.0
+    },
+    {
+      "kind": "centre",
+      "story": "Story1",
+      "diaphragm": "D1",
+      "comp": "mass_x",
+      "value": 14.096556928206882
+    },
+    {
+      "kind": "centre",
+      "story": "Story1",
+      "diaphragm": "D1",
+      "comp": "mass_y",
+      "value": 14.096556928206882
+    },
+    {
+      "kind": "centre",
+      "story": "Story1",
+      "diaphragm": "D1",
+      "comp": "xcm",
+      "value": 4.0
+    },
+    {
+      "kind": "centre",
+      "story": "Story1",
+      "diaphragm": "D1",
+      "comp": "ycm",
+      "value": 4.0
+    }
+  ]
+}

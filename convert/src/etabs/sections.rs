@@ -12,8 +12,10 @@ use serde_json::json;
 
 use super::import::Ctx;
 use super::rules::SHELL_MODIFIER_KEYS;
-use crate::core::import_ctx::factors;
+use crate::core::import_ctx::{factors, factors_from};
+use crate::core::units::Units;
 use crate::rules::{Rec, Status};
+use crate::Report;
 
 /// `DIAPHRAGM`, `PIERNAME`, `SPANDRELNAME`.
 pub(super) fn names(ctx: &mut Ctx, rec: &mut Rec) {
@@ -46,6 +48,7 @@ pub(super) fn material(ctx: &mut Ctx, rec: &mut Rec) {
     }
     let i = *ctx.materials.entry(name.clone()).or_insert_with(|| {
         ctx.model.materials.push(Material {
+            time: None,
             id: Id(name.clone()),
             e: 0.0,
             g: None,
@@ -57,9 +60,74 @@ pub(super) fn material(ctx: &mut Ctx, rec: &mut Rec) {
             fc: None,
             fr: None,
             orthotropic: None,
+            nonlinear: None,
         });
         ctx.model.materials.len() - 1
     });
+    if let Some(v) = rec.take_text("TIMEDEPENDENTE") {
+        ctx.time_dep.mat_keys.push(name.clone());
+        let yes = v.eq_ignore_ascii_case("Yes");
+        ctx.time_dep.mats.entry(name.clone()).or_default().aging = Some(yes);
+        if yes {
+            ctx.time_dep.mat_active.insert(name.clone());
+        }
+    }
+    if let Some(v) = rec.take_number("MODULUSFACTOR", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep
+            .mats
+            .entry(name.clone())
+            .or_default()
+            .modulus_factor = Some(v);
+    }
+    if let Some(v) = rec.take_text("TIMEDEPENDENTCREEP") {
+        ctx.time_dep.mat_keys.push(name.clone());
+        let yes = v.eq_ignore_ascii_case("Yes");
+        ctx.time_dep.mats.entry(name.clone()).or_default().creep = Some(yes);
+        if yes {
+            ctx.time_dep.mat_active.insert(name.clone());
+        }
+    }
+    if let Some(v) = rec.take_number("CREEPFACTOR", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep
+            .mats
+            .entry(name.clone())
+            .or_default()
+            .creep_factor = Some(v);
+    }
+    if let Some(v) = rec.take_text("TIMEDEPENDENTSHRINKAGE") {
+        ctx.time_dep.mat_keys.push(name.clone());
+        let yes = v.eq_ignore_ascii_case("Yes");
+        ctx.time_dep.mats.entry(name.clone()).or_default().shrinkage = Some(yes);
+        if yes {
+            ctx.time_dep.mat_active.insert(name.clone());
+        }
+    }
+    if let Some(v) = rec.take_number("SHRINKAGEFACTOR", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep
+            .mats
+            .entry(name.clone())
+            .or_default()
+            .shrinkage_factor = Some(v);
+    }
+    if let Some(v) = rec.take_text("TIMEDEPCONCCODE") {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep.mats.entry(name.clone()).or_default().code = Some(v.to_string());
+    }
+    if let Some(v) = rec.take_number("RELHUMIDITY", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep.mats.entry(name.clone()).or_default().humidity = Some(v);
+    }
+    if let Some(v) = rec.take_number("SHRINKSTARTAGE", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.mat_keys.push(name.clone());
+        ctx.time_dep
+            .mats
+            .entry(name.clone())
+            .or_default()
+            .shrinkage_start = Some(v);
+    }
     if let Some(t) = rec.choose("TYPE", &mut ctx.report) {
         ctx.model.materials[i].kind = Some(match t {
             "Concrete" => MaterialType::Concrete,
@@ -128,6 +196,7 @@ pub(super) fn material(ctx: &mut Ctx, rec: &mut Rec) {
     if let Some(v) = rec.take_number("FC", units, report).filter(|v| *v > 0.0) {
         m.fc = Some(v);
     }
+    super::wall_fibers::material_keys(ctx, rec, &name);
 }
 
 /// The shapes OSAB cannot hold whose properties the extra file can give (section designer, cold-formed).
@@ -143,8 +212,8 @@ fn from_extra(ctx: &mut Ctx, rec: &mut Rec, name: &str, material: &str, what: &s
     if ctx.is_held("material", material) {
         return false;
     }
-    // No area: the program itself has no properties for it (a section designer section without shapes, measured
-    // on a real model's 16 such sections): left out as without the file, with a note.
+    // No area: the program itself has no properties for it (a section designer section without shapes):
+    // left out as without the file, with a note.
     if e.a.is_nan() || e.a <= 0.0 {
         ctx.report.note(format!(
             "{what}: the extra file gives it no properties (area {}; a section designer section without shapes): \
@@ -168,9 +237,7 @@ fn from_extra(ctx: &mut Ctx, rec: &mut Rec, name: &str, material: &str, what: &s
     if let Some(z) = rec.take_yes("AUTORIGIDZONEAREA", &mut ctx.report) {
         s.stiff_zone = z;
     }
-    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
-        s.modifiers = FrameModifiers::from_array(m);
-    }
+    update_frame_modifiers(rec, &ctx.units, &mut ctx.report, &mut s);
     // The shape's own dimensions (thickness, radius, lip, ...): the properties stand for them.
     rec.take_all();
     ctx.report.note(format!(
@@ -204,28 +271,28 @@ fn from_extra(ctx: &mut Ctx, rec: &mut Rec, name: &str, material: &str, what: &s
 pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
     rec.used(1);
     let name = rec.pos_text(0).unwrap_or("").to_string();
+    if let Some(val) = rec.take_number("NOTIONALUSERVALUE", &ctx.units, &mut ctx.report) {
+        ctx.time_dep.frame_notional.push((name.clone(), val));
+    }
     if rec.has("EMBEDDEDSECTION") && !rec.has("SHAPE") {
         embedded(ctx, rec, &name);
         return;
     }
+    let continuation = !rec.has("MATERIAL") && !rec.has("SHAPE");
     // Modifiers of an encased section still waiting for its embedded section.
-    if ctx.encased.contains_key(&name) && !rec.has("MATERIAL") && !rec.has("SHAPE") {
-        if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
-            if let Some((s, _)) = ctx.encased.get_mut(&name) {
-                s.modifiers = FrameModifiers::from_array(m);
-            }
-        }
+    if let Some((s, _)) = ctx.encased.get_mut(&name).filter(|_| continuation) {
+        update_frame_modifiers(rec, &ctx.units, &mut ctx.report, s);
         return;
     }
     if ctx.is_held("frame section", &name) {
         rec.take_all();
         return;
     }
-    if !rec.has("MATERIAL") && !rec.has("SHAPE") {
-        let mods = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS);
-        match (ctx.sections.get(&name), mods) {
-            (Some(&i), Some(m)) => ctx.model.sections[i].modifiers = FrameModifiers::from_array(m),
-            (None, Some(_)) => ctx.report.unknown(
+    if continuation {
+        if let Some(&i) = ctx.sections.get(&name) {
+            update_frame_modifiers(rec, &ctx.units, &mut ctx.report, &mut ctx.model.sections[i]);
+        } else if factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS).is_some() {
+            ctx.report.unknown(
                 rec.record.line,
                 "value",
                 rec.section,
@@ -233,8 +300,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
                 "",
                 &name,
                 "modifiers of a section the file does not define: left out",
-            ),
-            _ => {}
+            );
         }
         return;
     }
@@ -371,9 +437,7 @@ pub(super) fn frame_section(ctx: &mut Ctx, rec: &mut Rec) {
     if let Some(z) = rec.take_yes("AUTORIGIDZONEAREA", &mut ctx.report) {
         s.stiff_zone = z;
     }
-    if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &MODIFIER_KEYS) {
-        s.modifiers = FrameModifiers::from_array(m);
-    }
+    update_frame_modifiers(rec, &ctx.units, &mut ctx.report, &mut s);
     if shape.starts_with("Concrete Encasement") {
         // Complete once its embedded section is read (a record of its own, after the definitions).
         let what = format!("frame section {name} (SHAPE \"{shape}\" without its embedded section)");
@@ -609,10 +673,12 @@ fn catalogue_shape(ctx: &mut Ctx, file: &str, name: &str) -> Option<serde_json::
 /// complete with it (else it stays held back and its frames are left out).
 fn embedded(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
     let core_name = rec.take_text("EMBEDDEDSECTION").unwrap_or("").to_string();
-    rec.take_all();
     let Some((mut s, material)) = ctx.encased.remove(name) else {
+        rec.take_all();
         return;
     };
+    update_frame_modifiers(rec, &ctx.units, &mut ctx.report, &mut s);
+    rec.take_all();
     let core = ctx
         .sections
         .get(&core_name)
@@ -644,6 +710,18 @@ const MODIFIER_KEYS: [&str; 8] = [
     "AMOD", "A2MOD", "A3MOD", "JMOD", "I2MOD", "I3MOD", "MMOD", "WMOD",
 ];
 
+fn update_frame_modifiers(
+    rec: &mut Rec,
+    units: &Units,
+    report: &mut Report,
+    section: &mut Section,
+) {
+    let current = section.modifiers.as_array();
+    if let Some(m) = factors_from(rec, units, report, &MODIFIER_KEYS, current) {
+        section.modifiers = FrameModifiers::from_array(m);
+    }
+}
+
 /// `SHELLPROP` in the slab, deck and wall sections: a definition or its modifiers.
 pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
     rec.used(1);
@@ -652,22 +730,30 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
         rec.take_all();
         return;
     }
+    if rec
+        .take_number("NOTIONALUSERVALUE", &ctx.units, &mut ctx.report)
+        .is_some()
+    {
+        ctx.time_dep.shell_notional.push(name.clone());
+    }
     if rec.rule.id == "deck-prop" && (rec.has("PROPTYPE") || rec.has("DECKTYPE")) {
         deck(ctx, rec, &name);
         return;
     }
     if !rec.has("PROPTYPE") && !rec.has("MATERIAL") {
-        let mods = factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS);
-        match (ctx.area_sections.get(&name), mods) {
-            (Some(&i), Some(m)) => {
-                let s = &mut ctx.model.area_sections[i];
-                s.modifiers = AreaModifiers::from_array(m);
-                // The fixed stiff-slab factors, written on the modifiers record: OSAB applies them itself.
-                if s.slab_type == SlabType::Stiff && s.modifiers == AreaModifiers::STIFF {
-                    s.modifiers = AreaModifiers::default();
-                }
+        if let Some(&i) = ctx.area_sections.get(&name) {
+            let modifiers = &mut ctx.model.area_sections[i].modifiers;
+            if let Some(m) = factors_from(
+                rec,
+                &ctx.units,
+                &mut ctx.report,
+                &SHELL_MODIFIER_KEYS,
+                modifiers.as_array(),
+            ) {
+                *modifiers = AreaModifiers::from_array(m);
             }
-            (None, Some(_)) => ctx.report.unknown(
+        } else if factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS).is_some() {
+            ctx.report.unknown(
                 rec.record.line,
                 "value",
                 rec.section,
@@ -675,8 +761,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
                 "",
                 &name,
                 "modifiers of a property the file does not define: left out",
-            ),
-            _ => {}
+            );
         }
         return;
     }
@@ -763,14 +848,18 @@ pub(super) fn shell_prop(ctx: &mut Ctx, rec: &mut Rec) {
     if let Some(m) = factors(rec, &ctx.units, &mut ctx.report, &SHELL_MODIFIER_KEYS) {
         s.modifiers = AreaModifiers::from_array(m);
     }
-    // A Stiff slab: a text model holds the fixed stiff-slab factors as its modifiers; OSAB applies
-    // them itself.
-    if s.slab_type == SlabType::Stiff && s.modifiers == AreaModifiers::STIFF {
-        s.modifiers = AreaModifiers::default();
-    }
     ctx.area_sections
         .insert(name, ctx.model.area_sections.len());
     ctx.model.area_sections.push(s);
+}
+
+pub(super) fn finish_shell_modifiers(ctx: &mut Ctx) {
+    // Compare the complete set of factors after reading all rows. OSAB applies the fixed values itself.
+    for s in &mut ctx.model.area_sections {
+        if s.slab_type == SlabType::Stiff && s.modifiers == AreaModifiers::STIFF {
+            s.modifiers = AreaModifiers::default();
+        }
+    }
 }
 
 /// A deck property: always a one-way Membrane floor (OSAB's deck rule); its material is the fill's concrete
@@ -835,4 +924,147 @@ fn deck(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
     ctx.area_sections
         .insert(name.to_string(), ctx.model.area_sections.len());
     ctx.model.area_sections.push(s);
+}
+
+/// Column longitudinal reinforcement from `CONCRETE SECTIONS` (`CONCRETESECTION ... TYPE "Column"`),
+/// used by fiber-frame hinges (`FROMSECTION "Yes"` and `Parametric Concrete PM2M3`).
+#[derive(Debug, Clone)]
+pub(super) struct ConcreteColumnBars {
+    pub steel: String,
+    pub count: [usize; 2],
+    pub bar_area: f64,
+    pub cover_center: f64,
+}
+
+fn parse_rect_bar_pattern(pattern: &str) -> Option<[usize; 2]> {
+    let rest = pattern.strip_prefix("R-")?;
+    let mut parts = rest.split('-');
+    let n2: usize = parts.next()?.parse().ok()?;
+    let n3: usize = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || n2 < 2 || n3 < 2 {
+        return None;
+    }
+    Some([n2, n3])
+}
+
+/// `CONCRETESECTION` in `CONCRETE SECTIONS`.
+pub(super) fn concrete_section(ctx: &mut Ctx, rec: &mut Rec) {
+    rec.used(1);
+    let name = rec.pos_text(0).unwrap_or("").to_string();
+    let kind = rec.choose("TYPE", &mut ctx.report);
+    let steel = rec.take_text("LONGBARMATERIAL").map(str::to_string);
+    let pattern = rec.take_text("PATTERN").map(str::to_string);
+    let (units, report) = (&ctx.units, &mut ctx.report);
+    let cover = rec.take_number("COVER", units, report);
+    let bar_area = rec.take_number("LONGBARAREA", units, report);
+    let confine_area = rec.take_number("CONFINEBARAREA", units, report);
+
+    if kind != Some("Column") {
+        return;
+    }
+    let Some(steel) = steel.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(count) = pattern.as_deref().and_then(parse_rect_bar_pattern) else {
+        return;
+    };
+    let Some(bar_area) = bar_area.filter(|&a| a > 0.0 && a.is_finite()) else {
+        return;
+    };
+    let Some(clear_cover) = cover.filter(|&c| c > 0.0 && c.is_finite()) else {
+        return;
+    };
+    let d_bar = (4.0 * bar_area / std::f64::consts::PI).sqrt();
+    let d_tie = confine_area
+        .filter(|&a| a > 0.0 && a.is_finite())
+        .map_or(0.0, |a| (4.0 * a / std::f64::consts::PI).sqrt());
+    let cover_center = clear_cover + d_tie + 0.5 * d_bar;
+    ctx.concrete_sections.insert(
+        name,
+        ConcreteColumnBars {
+            steel,
+            count,
+            bar_area,
+            cover_center,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::core::import_ctx::Held;
+    use crate::report::Report;
+    use crate::rules::Rec;
+    use crate::text::keyword::parse;
+    use crate::units::Units;
+
+    #[test]
+    fn material_time_dependent_raw_keys_are_parsed() {
+        let text = r#"
+$ MATERIAL PROPERTIES
+  MATERIAL "C30" TYPE "Concrete" WEIGHTPERVOLUME 2.4e-5
+  MATERIAL "C30" SYMTYPE "Isotropic" E 30000 U 0.2
+  MATERIAL "C30" FC 30
+  MATERIAL "C30" TIMEDEPENDENTE "Yes" MODULUSFACTOR 1 TIMEDEPENDENTCREEP "Yes" CREEPFACTOR 1.2 TIMEDEPENDENTSHRINKAGE "No" SHRINKAGEFACTOR 0.8 TIMEDEPCONCCODE "CEBFIP2010" RELHUMIDITY 65 SHRINKSTARTAGE 7
+"#;
+        let file = parse(text);
+        let mat_rule = super::super::rules::KEYWORDS
+            .iter()
+            .find(|r| r.section == "MATERIAL PROPERTIES" && r.keyword == "MATERIAL")
+            .unwrap();
+        let mut ctx = Ctx {
+            report: Report::default(),
+            model: crate::empty_model(),
+            titles: Vec::new(),
+            stories: Vec::new(),
+            story_index: HashMap::new(),
+            stories_built: false,
+            geo: super::super::objects::Geometry::default(),
+            held: Held::new(true),
+            section_material: HashMap::new(),
+            concrete_sections: HashMap::new(),
+            sections: HashMap::new(),
+            area_sections: HashMap::new(),
+            materials: HashMap::new(),
+            patterns: HashMap::new(),
+            catalogue: None,
+            catalogue_noted: false,
+            encased: HashMap::new(),
+            springs: super::super::assigns::Springs::default(),
+            cases: super::super::cases::Cases::new(&file),
+            gauges: super::super::gauges::Gauges::default(),
+            hinges: super::super::hinges::Hinges::default(),
+            wall_fibers: super::super::wall_fibers::WallFibers::default(),
+            cracking: super::super::cracking::Raw::default(),
+            kds_widths: Vec::new(),
+            options: super::super::options::Options::default(),
+            time_dep: super::super::staged::TimeDepRaw::default(),
+            area_material_overwrites: Vec::new(),
+            no_length: HashMap::new(),
+            extra: None,
+            tower_stories: HashMap::new(),
+            extra_patterns: Vec::new(),
+            units: Units::from_names("N", "MM", "C").unwrap(),
+        };
+        for rec in &file.sections[0].records {
+            let mut r = Rec::new(rec, "MATERIAL PROPERTIES", mat_rule);
+            material(&mut ctx, &mut r);
+            r.finish(&mut ctx.report);
+        }
+        let raw = ctx.time_dep.mats.get("C30").expect("raw time entry");
+        assert_eq!(raw.code.as_deref(), Some("CEBFIP2010"));
+        assert_eq!(raw.aging, Some(true));
+        assert_eq!(raw.creep, Some(true));
+        assert_eq!(raw.shrinkage, Some(false));
+        assert_eq!(raw.modulus_factor, Some(1.0));
+        assert_eq!(raw.creep_factor, Some(1.2));
+        assert_eq!(raw.shrinkage_factor, Some(0.8));
+        assert_eq!(raw.humidity, Some(65.0));
+        assert_eq!(raw.shrinkage_start, Some(7.0));
+        assert!(ctx.model.materials[0].time.is_none());
+        assert!(ctx.report.not_converted.is_empty());
+    }
 }

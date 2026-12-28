@@ -1,6 +1,6 @@
 //! Frame end releases: closed-form cases (a beam pinned at both ends between fixed joints, a
 //! Gerber beam with an inner hinge), the deflected shape along a released member, the end-order swap and
-//! the unstable sets refused (docs/phases/PHASE4_PLAN.md).
+//! the unstable sets refused.
 
 use osab_solver::{analyze, Model};
 use serde_json::{json, Value};

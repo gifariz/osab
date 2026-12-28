@@ -22,38 +22,45 @@ impl Model {
             }
         }
         for p in &self.load_patterns {
-            let user = matches!(
-                (p.kind, p.auto),
-                (PatternType::Wind, Some(AutoLoad::UserWind))
-                    | (PatternType::Seismic, Some(AutoLoad::UserSeismic))
-            );
-            if !p.wind_loads.is_empty() && !user {
-                return bad(format!(
+            self.check_pattern(p)?;
+        }
+        Ok(())
+    }
+
+    /// A pattern's own rules: its automatic loads' settings, its user loads' eccentricities and its self-weight.
+    pub(super) fn check_pattern(&self, p: &LoadPattern) -> Result<(), Error> {
+        let user = matches!(
+            (p.kind, p.auto),
+            (PatternType::Wind, Some(AutoLoad::UserWind))
+                | (PatternType::Seismic, Some(AutoLoad::UserSeismic))
+        );
+        if !p.wind_loads.is_empty() && !user {
+            return bad(format!(
                     "load pattern {}: user story loads need a Wind pattern with \"auto\": \"user-wind\" or a \
                      Seismic pattern with \"auto\": \"user-seismic\"",
                     p.id
                 ));
-            }
-            if p.wind_loads
-                .iter()
-                .any(|w| !(w.ecc_ratio.is_finite() && w.ecc_ratio >= 0.0))
-            {
-                return bad(format!(
-                    "load pattern {}: an eccentricity ratio must be 0 or more",
-                    p.id
-                ));
-            }
-            let wind_code = matches!(
-                p.auto,
-                Some(AutoLoad::Asce716 | AutoLoad::Asce722 | AutoLoad::KdsWind)
-            );
-            if p.auto == Some(AutoLoad::KdsWind) && p.kind != PatternType::Wind {
-                return bad(format!(
-                    "load pattern {}: \"kds41-12-00\" wind loads need a Wind pattern",
-                    p.id
-                ));
-            }
-            match (p.auto, &p.wind) {
+        }
+        if p.wind_loads
+            .iter()
+            .any(|w| !(w.ecc_ratio.is_finite() && w.ecc_ratio >= 0.0))
+        {
+            return bad(format!(
+                "load pattern {}: an eccentricity ratio must be 0 or more",
+                p.id
+            ));
+        }
+        let wind_code = matches!(
+            p.auto,
+            Some(AutoLoad::Asce716 | AutoLoad::Asce722 | AutoLoad::KdsWind)
+        );
+        if p.auto == Some(AutoLoad::KdsWind) && p.kind != PatternType::Wind {
+            return bad(format!(
+                "load pattern {}: \"kds41-12-00\" wind loads need a Wind pattern",
+                p.id
+            ));
+        }
+        match (p.auto, &p.wind) {
                 (Some(auto), Some(code)) if wind_code && p.kind == PatternType::Wind => {
                     if p.seismic.is_some() {
                         return bad(format!(
@@ -83,10 +90,9 @@ impl Model {
                 }
                 _ => {}
             }
-            let code_wind = p.kind == PatternType::Wind && wind_code;
-            let spectrum_auto =
-                !code_wind && matches!(p.auto, Some(AutoLoad::Asce722 | AutoLoad::Kds));
-            match (spectrum_auto, &p.seismic_spectrum) {
+        let code_wind = p.kind == PatternType::Wind && wind_code;
+        let spectrum_auto = !code_wind && matches!(p.auto, Some(AutoLoad::Asce722 | AutoLoad::Kds));
+        match (spectrum_auto, &p.seismic_spectrum) {
                 (true, Some(sp)) => {
                     if p.kind != PatternType::Seismic {
                         return bad(format!(
@@ -127,41 +133,41 @@ impl Model {
                 }
                 _ => {}
             }
-            match (p.auto, &p.seismic) {
-                _ if code_wind || spectrum_auto => {}
-                (Some(AutoLoad::Asce716), Some(code)) => {
-                    if p.kind != PatternType::Seismic {
-                        return bad(format!(
-                            "load pattern {}: \"asce7-16\" loads need a Seismic pattern",
-                            p.id
-                        ));
-                    }
-                    code.check(self, &format!("load pattern {}", p.id))
-                        .map_err(Error::Invalid)?;
-                }
-                (Some(AutoLoad::Asce716), None) => {
+        match (p.auto, &p.seismic) {
+            _ if code_wind || spectrum_auto => {}
+            (Some(AutoLoad::Asce716), Some(code)) => {
+                if p.kind != PatternType::Seismic {
                     return bad(format!(
-                        "load pattern {}: \"asce7-16\" needs its \"seismic\" settings",
+                        "load pattern {}: \"asce7-16\" loads need a Seismic pattern",
                         p.id
-                    ))
+                    ));
                 }
-                (_, Some(_)) => {
-                    return bad(format!(
-                        "load pattern {}: \"seismic\" settings need \"auto\": \"asce7-16\"",
-                        p.id
-                    ))
-                }
-                _ => {}
+                code.check(self, &format!("load pattern {}", p.id))
+                    .map_err(Error::Invalid)?;
             }
-            if !p.self_weight.is_finite() {
+            (Some(AutoLoad::Asce716), None) => {
                 return bad(format!(
-                    "load pattern {}: the self-weight multiplier must be a number",
+                    "load pattern {}: \"asce7-16\" needs its \"seismic\" settings",
                     p.id
-                ));
+                ))
             }
+            (_, Some(_)) => {
+                return bad(format!(
+                    "load pattern {}: \"seismic\" settings need \"auto\": \"asce7-16\"",
+                    p.id
+                ))
+            }
+            _ => {}
+        }
+        if !p.self_weight.is_finite() {
+            return bad(format!(
+                "load pattern {}: the self-weight multiplier must be a number",
+                p.id
+            ));
         }
         Ok(())
     }
+
     pub(super) fn check_combinations(
         &self,
         cases: &Index<'_, LoadCase>,
@@ -176,7 +182,11 @@ impl Model {
             }
             for it in &c.items {
                 match (&it.case, &it.combo) {
-                    (Some(id), None) if !cases.contains_key(id) && !self.is_spectrum(id) => {
+                    (Some(id), None)
+                        if !cases.contains_key(id)
+                            && !self.is_spectrum(id)
+                            && !self.is_history(id) =>
+                    {
                         return bad(format!("load combination {}: unknown load case {id}", c.id))
                     }
                     (None, Some(id)) if !combos.contains_key(id) => {

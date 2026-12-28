@@ -1,0 +1,222 @@
+{
+  "source": "Hand (checks/make_wall_poisson_benchmark.py): wall panels 4 x 3 m, t 0.3, E 25e6, nu 0.2, the width held at the base and the top (strain along the wall zero), uniform vertical stress: top settlement P h / (E t L) = 1.2e-4 m with the option (Membrane, Shell-Thin, Shell-Thick); simple shear H h / (G t L), G = E / 2 (1 + nu); a floor held the same way keeps the coupling, P h (1 - nu^2) / (E t L) = 1.152e-4; reaction totals by statics.",
+  "values": [
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VMt0",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VMt1",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VMt2",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VMt3",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VMt4",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "reaction_sum",
+      "nodes": [
+        "VMb0",
+        "VMb1",
+        "VMb2",
+        "VMb3",
+        "VMb4"
+      ],
+      "dof": "fz",
+      "value": 1200.0
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VTt0",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VTt1",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VTt2",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VTt3",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VTt4",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "reaction_sum",
+      "nodes": [
+        "VTb0",
+        "VTb1",
+        "VTb2",
+        "VTb3",
+        "VTb4"
+      ],
+      "dof": "fz",
+      "value": 1200.0
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VKt0",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VKt1",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VKt2",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VKt3",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "disp",
+      "node": "VKt4",
+      "dof": "uz",
+      "value": -0.00012
+    },
+    {
+      "case": "V",
+      "kind": "reaction_sum",
+      "nodes": [
+        "VKb0",
+        "VKb1",
+        "VKb2",
+        "VKb3",
+        "VKb4"
+      ],
+      "dof": "fz",
+      "value": 1200.0
+    },
+    {
+      "case": "S",
+      "kind": "disp",
+      "node": "St4",
+      "dof": "ux",
+      "value": 0.00011999999999999998
+    },
+    {
+      "case": "S",
+      "kind": "reaction_sum",
+      "nodes": [
+        "Sb0",
+        "Sb1",
+        "Sb2",
+        "Sb3",
+        "Sb4",
+        "St0",
+        "St1",
+        "St2",
+        "St3",
+        "St4"
+      ],
+      "dof": "fx",
+      "value": -500.0
+    },
+    {
+      "case": "F",
+      "kind": "disp",
+      "node": "Ft0",
+      "dof": "uy",
+      "value": 0.0001152
+    },
+    {
+      "case": "F",
+      "kind": "disp",
+      "node": "Ft1",
+      "dof": "uy",
+      "value": 0.0001152
+    },
+    {
+      "case": "F",
+      "kind": "disp",
+      "node": "Ft2",
+      "dof": "uy",
+      "value": 0.0001152
+    },
+    {
+      "case": "F",
+      "kind": "disp",
+      "node": "Ft3",
+      "dof": "uy",
+      "value": 0.0001152
+    },
+    {
+      "case": "F",
+      "kind": "disp",
+      "node": "Ft4",
+      "dof": "uy",
+      "value": 0.0001152
+    },
+    {
+      "case": "F",
+      "kind": "reaction_sum",
+      "nodes": [
+        "Fb0",
+        "Fb1",
+        "Fb2",
+        "Fb3",
+        "Fb4"
+      ],
+      "dof": "fy",
+      "value": -1200.0
+    }
+  ]
+}

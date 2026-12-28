@@ -1,4 +1,4 @@
-//! A mesh element whose corners lie in one line has no area (the real model 03: a triangle of three mesh points on
+//! A mesh element whose corners lie in one line has no area (a real model: a triangle of three mesh points on
 //! one slanted floor edge, where a neighbouring floor's mesh point lies on it). The analysis refused the model
 //! ("its corners are in one line"); such an element is left out with a note, and the joint on its line is tied
 //! to the edge of the element beside it. Here a stored mesh holds one: a 2 x 2 m floor of two triangles and a

@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "title": "ST defaults",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "MAT",
+      "E": 24000000,
+      "nu": 0.25,
+      "weight": 0
+    }
+  ],
+  "sections": [
+    {
+      "id": "ST_RECT",
+      "A": 0.12,
+      "I22": 0.0008999999999999999,
+      "I33": 0.0016000000000000005,
+      "J": 0.0019438505859374995,
+      "depth": 0.4,
+      "width": 0.3,
+      "As2": 0.09999999999999999,
+      "As3": 0.09999999999999999
+    }
+  ],
+  "nodes": [
+    {
+      "id": "1",
+      "x": 0.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "2",
+      "x": 2.4,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "3",
+      "x": 10.0,
+      "y": 1.1,
+      "z": 0.0
+    },
+    {
+      "id": "4",
+      "x": 10.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "5",
+      "x": 20.0,
+      "y": 1.1,
+      "z": 0.0
+    },
+    {
+      "id": "6",
+      "x": 24.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "7",
+      "x": 0.0,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "8",
+      "x": 6.2,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "9",
+      "x": 10.0,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "10",
+      "x": 10.0,
+      "y": 2.2,
+      "z": 9.0
+    },
+    {
+      "id": "11",
+      "x": 20.0,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "12",
+      "x": 28.0,
+      "y": 2.2,
+      "z": 9.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "1",
+      "fix": "fixed"
+    },
+    {
+      "node": "3",
+      "fix": "fixed"
+    },
+    {
+      "node": "5",
+      "fix": "fixed"
+    },
+    {
+      "node": "7",
+      "fix": "fixed"
+    },
+    {
+      "node": "9",
+      "fix": "fixed"
+    },
+    {
+      "node": "11",
+      "fix": "fixed"
+    }
+  ],
+  "frames": [
+    {
+      "id": "B1",
+      "type": "frame",
+      "nodes": [
+        "1",
+        "2"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 3
+      }
+    },
+    {
+      "id": "C1",
+      "type": "frame",
+      "nodes": [
+        "3",
+        "4"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT"
+    },
+    {
+      "id": "D1",
+      "type": "frame",
+      "nodes": [
+        "5",
+        "6"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT"
+    },
+    {
+      "id": "B2",
+      "type": "frame",
+      "nodes": [
+        "7",
+        "8"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 3
+      }
+    },
+    {
+      "id": "C2",
+      "type": "frame",
+      "nodes": [
+        "9",
+        "10"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT"
+    },
+    {
+      "id": "D2",
+      "type": "frame",
+      "nodes": [
+        "11",
+        "12"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT"
+    }
+  ],
+  "load_patterns": [
+    {
+      "id": "A",
+      "type": "other",
+      "node_loads": [
+        {
+          "node": "2",
+          "fx": 6.0,
+          "fz": -10.0
+        },
+        {
+          "node": "4",
+          "fx": 0.0,
+          "fz": -10.0
+        },
+        {
+          "node": "6",
+          "fx": 8.0,
+          "fz": 6.0
+        },
+        {
+          "node": "8",
+          "fx": 6.0,
+          "fz": -10.0
+        },
+        {
+          "node": "10",
+          "fx": 0.0,
+          "fz": -10.0
+        },
+        {
+          "node": "12",
+          "fx": 8.0,
+          "fz": 6.0
+        }
+      ],
+      "frame_loads": [],
+      "self_weight": 0
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "A",
+      "loads": [
+        {
+          "pattern": "A",
+          "scale": 1
+        }
+      ]
+    }
+  ],
+  "mesh": "off",
+  "on_instability": "stop"
+}

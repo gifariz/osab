@@ -36,8 +36,8 @@ fn checked_with(a: &Value, b: &Value, case: &str) -> (CaseResults, CaseResults) 
     let mut out = None;
     with_results_context(&ma, ra.run_state.as_ref(), &mut |derive| {
         out = Some((
-            derive(&case.into(), Kind::Primary, &ua)?,
-            derive(&case.into(), Kind::Primary, &ub)?,
+            derive(&case.into(), Kind::Primary, &ua, None)?,
+            derive(&case.into(), Kind::Primary, &ub, None)?,
         ));
         Ok(())
     })
@@ -297,7 +297,7 @@ fn displacements_that_are_not_a_number_fail() {
         .collect();
     u[7] = f64::NAN;
     with_results_context(&m, r.run_state.as_ref(), &mut |derive| {
-        let c = derive(&"P".into(), Kind::Primary, &u)?;
+        let c = derive(&"P".into(), Kind::Primary, &u, None)?;
         assert!(!eq(&c).is_ok(), "{:?}", c.equilibrium);
         assert!(!c.equilibrium_ok());
         Ok(())

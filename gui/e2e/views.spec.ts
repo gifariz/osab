@@ -1,4 +1,4 @@
-// Several views of the model (ROADMAP 19e): views side by side, each with its own view (plan, elevation, 3D), the
+// Several views of the model: views side by side, each with its own view (plan, elevation, 3D), the
 // one clicked active (the toolbar's view buttons act on it); or as tabs; closed again.
 
 import { expect, test } from "@playwright/test";

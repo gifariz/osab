@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 impl Model {
     /// End length offsets of every frame (in `frames` order), at its first and second joint as given:
-    /// given lengths, or automatic ones (docs/phases/PHASE4_PLAN.md, probe findings 2a):
+    /// given lengths, or automatic ones:
     /// - a beam end where a column ends from below (the column's upper end): (t3/2) cos^2 a + (t2/2) sin^2 a
     ///   of that column (the largest of several), a = angle between the beam and the column's local 2 axis;
     /// - a column's upper end: the largest, over the beams there, of the beam's depth t3 x

@@ -5,11 +5,14 @@ import { useState } from "react";
 
 import { t, tn, type Key } from "../../i18n";
 import { assignArea, deleteAreaSection, setAreaLoads, setOpening, upsertAreaSection } from "../../model/areaOps";
+import { DEFAULT_BAR_E } from "../../model/creep";
 import type { LoadMode } from "../../model/ops";
 import { DECK_TYPES, PROPERTY_TYPE_KEYS, newDeck, sectionWeight } from "../../model/deck";
 import { firstOfType } from "../../model/materials";
-import { AREA_MODIFIERS, type AreaModifiers, type AreaPropertyType, type AreaSection, type Deck, type DeckType, type LoadDir, type Model, type ShellType, type SlabType } from "../../model/types";
+import { isConcreteNonlinear, isSteelNonlinear, validateFiberCounts } from "../../model/materialCurves";
+import { AREA_MODIFIERS, type AreaModifiers, type AreaPropertyType, type AreaSection, type CreepReinforcement, type Deck, type DeckType, type LoadDir, type Model, type ShellType, type SlabType, type WallReinforcement } from "../../model/types";
 import { useStore } from "../../state/store";
+import { inputNumber } from "../../units/numbers";
 import { useUnits } from "../../units/useUnits";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { PatternSelect, ModeRadio, NONE, usePattern } from "./AssignDialogs";
@@ -68,6 +71,32 @@ const DECK_LENGTHS: [Exclude<keyof Deck, "type" | "steel" | "unit_weight">, Key,
   ["shear_thickness", "df.shearThickness", ["filled", "unfilled"]],
 ];
 
+/** Parses wall creep_reinforcement (vertical/horizontal ratios >= 0, optional modulus > 0); exported for unit tests. */
+export function readCreepReinforcement(
+  vertText: string,
+  horizText: string,
+  eText: string,
+  U: Pick<ReturnType<typeof useUnits>, "read">,
+): { ok: true; value: CreepReinforcement | undefined } | { ok: false; error: string } {
+  const out: CreepReinforcement = {};
+  if (vertText.trim() !== "") {
+    const v = parseNumber(vertText);
+    if (v === null || v < 0) return { ok: false, error: t("df.creepRatioErr") };
+    out.vertical = v;
+  }
+  if (horizText.trim() !== "") {
+    const h = parseNumber(horizText);
+    if (h === null || h < 0) return { ok: false, error: t("df.creepRatioErr") };
+    out.horizontal = h;
+  }
+  if (eText.trim() !== "") {
+    const eVal = U.read(eText, "modulus");
+    if (eVal === null || !(eVal > 0)) return { ok: false, error: t("df.creepBarsEErr") };
+    out.E = eVal;
+  }
+  return { ok: true, value: Object.keys(out).length > 0 ? out : undefined };
+}
+
 function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(id: string | null): void }) {
   const model = useStore((s) => s.model);
   const U = useUnits();
@@ -79,6 +108,25 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
   const [slabType, setSlabType] = useState<SlabType>(section?.slab_type ?? "slab");
   const [oneWay, setOneWay] = useState(section?.one_way ?? false);
   const [stiffZone, setStiffZone] = useState(section?.stiff_zone ?? false);
+  const concreteMats = model.materials.filter(isConcreteNonlinear);
+  const steelMats = model.materials.filter(isSteelNonlinear);
+  const canFiberWall = concreteMats.length > 0 && steelMats.length > 0;
+  const wr0 = section?.wall_reinforcement;
+  const [wrUse, setWrUse] = useState(!!wr0);
+  const [wrVertical, setWrVertical] = useState(() => inputNumber(wr0?.vertical ?? 0.005));
+  const [wrConcrete, setWrConcrete] = useState(() => {
+    if (wr0?.concrete) return wr0.concrete;
+    const initMat = section?.material ?? firstOfType(model, "concrete") ?? model.materials[0]?.id ?? "";
+    return concreteMats.some((m) => m.id === initMat) ? initMat : (concreteMats[0]?.id ?? "");
+  });
+  const [wrSteel, setWrSteel] = useState(() => wr0?.steel ?? steelMats[0]?.id ?? "");
+  const [wrConcreteFibers, setWrConcreteFibers] = useState(() => inputNumber(wr0?.fibers?.concrete ?? 7));
+  const [wrSteelFibers, setWrSteelFibers] = useState(() => inputNumber(wr0?.fibers?.steel ?? 6));
+  const [wrBarsOut, setWrBarsOut] = useState(() => wr0?.bars_out_of_concrete ?? true);
+  const cr0 = section?.creep_reinforcement;
+  const [crVert, setCrVert] = useState(() => (cr0?.vertical !== undefined ? inputNumber(cr0.vertical) : ""));
+  const [crHoriz, setCrHoriz] = useState(() => (cr0?.horizontal !== undefined ? inputNumber(cr0.horizontal) : ""));
+  const [crE, setCrE] = useState(() => (cr0?.E !== undefined ? U.show(cr0.E, "modulus") : ""));
   const [mods, setMods] = useState(() => modifierTexts(AREA_MODIFIERS, section?.modifiers));
   // The deck's values as typed (a new deck starts from typical values, on the first steel material if there is one).
   const [deck0] = useState(() => section?.deck ?? newDeck(firstOfType(model, "steel") ?? model.materials[0]?.id ?? ""));
@@ -104,12 +152,28 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
   };
   const typed = isDeck ? readDeckFields() : null;
   const shell = isDeck ? "membrane" : type;
+  const toggleWrUse = (checked: boolean) => {
+    setWrUse(checked);
+    if (checked) {
+      if (!concreteMats.some((m) => m.id === wrConcrete)) {
+        setWrConcrete(concreteMats.some((m) => m.id === material) ? material : (concreteMats[0]?.id ?? ""));
+      }
+      if (!steelMats.some((m) => m.id === wrSteel)) {
+        setWrSteel(steelMats[0]?.id ?? "");
+      }
+    }
+  };
+  const ratioNum = parseNumber(wrVertical);
+  const ratioPct = ratioNum !== null && ratioNum > 0 && ratioNum < 1 ? inputNumber(+(ratioNum * 100).toPrecision(6)) : null;
+
   const save = () => {
     const th = isDeck ? 0 : U.read(thickness, "sectionLength");
     if (th === null || (isDeck && !typed)) return setError(t("dlg.enterNumbers"));
     const modifiers = readModifierTexts(AREA_MODIFIERS, mods, false);
     if (!modifiers) return setError(t("mod.enterAll"));
+    // Start from the saved section so unshown fields are preserved.
     const sec: AreaSection = {
+      ...(section ?? {}),
       id: id.trim(),
       type: shell,
       property_type: property,
@@ -118,9 +182,40 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
       slab_type: property === "slab" ? slabType : "slab",
       modifiers: modifiers as AreaModifiers,
       one_way: isDeck || (type === "membrane" && oneWay),
-      ...(wall && stiffZone ? { stiff_zone: true } : {}),
-      ...(isDeck && typed ? { deck: typed } : {}),
     };
+    if (wall && stiffZone) sec.stiff_zone = true;
+    else delete sec.stiff_zone;
+    if (isDeck && typed) sec.deck = typed;
+    else delete sec.deck;
+    if (wall && wrUse) {
+      const vertical = parseNumber(wrVertical);
+      if (vertical === null || !(vertical > 0 && vertical < 1)) return setError(t("df.wrVerticalRange"));
+      const nc = parseNumber(wrConcreteFibers);
+      const ns = parseNumber(wrSteelFibers);
+      if (nc === null || ns === null || !validateFiberCounts(nc, ns)) return setError(t("df.wrCountRange"));
+      const cMat = concreteMats.some((m) => m.id === wrConcrete) ? wrConcrete : concreteMats.some((m) => m.id === material) ? material : concreteMats[0]?.id;
+      const sMat = steelMats.some((m) => m.id === wrSteel) ? wrSteel : steelMats[0]?.id;
+      if (!cMat || !sMat) return setError(t("df.wrNeedCurves"));
+      const wr: WallReinforcement = {
+        ...(section?.wall_reinforcement ?? {}),
+        vertical,
+        concrete: cMat,
+        steel: sMat,
+        fibers: { concrete: nc, steel: ns },
+        bars_out_of_concrete: wrBarsOut,
+      };
+      sec.wall_reinforcement = wr;
+    } else {
+      // `undefined` clears a saved value; a missing key would keep it.
+      sec.wall_reinforcement = undefined;
+    }
+    if (wall) {
+      const cr = readCreepReinforcement(crVert, crHoriz, crE, U);
+      if (!cr.ok) return setError(cr.error);
+      sec.creep_reinforcement = cr.value;
+    } else if (section?.property_type === "wall") {
+      sec.creep_reinforcement = undefined;
+    }
     if (useStore.getState().edit((m) => upsertAreaSection(m, section?.id ?? null, sec))) {
       setError("");
       onSaved(sec.id);
@@ -227,6 +322,56 @@ function AreaSectionForm({ section, onSaved }: { section?: AreaSection; onSaved(
             <input type="checkbox" checked={stiffZone} onChange={(e) => setStiffZone(e.target.checked)} /> {t("df.wallStiffZone")}
           </label>
           <p className="hint">{t("df.wallStiffZoneHint")}</p>
+          <fieldset className="wr-group">
+            <legend>{t("df.wrGroup")}</legend>
+            <label className={!canFiberWall && !wrUse ? "check disabled" : "check"}>
+              <input type="checkbox" checked={wrUse} disabled={!canFiberWall && !wrUse} onChange={(e) => toggleWrUse(e.target.checked)} /> {t("df.wrUse")}
+            </label>
+            {!canFiberWall && <p className="hint note">{t("df.wrNeedCurves")}</p>}
+            {wrUse && (
+              <>
+                <div className="wr-ratio-row">
+                  <NumberField label={t("df.wrVertical")} value={wrVertical} onChange={setWrVertical} width={90} />
+                  {ratioPct !== null && <span className="nl-readonly">= {ratioPct} %</span>}
+                </div>
+                <label className="row">
+                  <span>{t("df.wrConcrete")}</span>
+                  <select aria-label={t("df.wrConcrete")} value={wrConcrete} onChange={(e) => setWrConcrete(e.target.value)}>
+                    {concreteMats.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="row">
+                  <span>{t("df.wrSteel")}</span>
+                  <select aria-label={t("df.wrSteel")} value={wrSteel} onChange={(e) => setWrSteel(e.target.value)}>
+                    {steelMats.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <NumberField label={t("df.wrConcreteFibers")} value={wrConcreteFibers} onChange={setWrConcreteFibers} width={70} />
+                <NumberField label={t("df.wrSteelFibers")} value={wrSteelFibers} onChange={setWrSteelFibers} width={70} />
+                <label className="check">
+                  <input type="checkbox" checked={wrBarsOut} onChange={(e) => setWrBarsOut(e.target.checked)} /> {t("df.wrBarsOut")}
+                </label>
+                <p className="hint">{t("df.wrHint")}</p>
+              </>
+            )}
+          </fieldset>
+          <fieldset className="wr-group">
+            <legend>{t("df.creepReinfGroup")}</legend>
+            <div className="field-grid">
+              <NumberField label={t("df.creepReinfVert")} value={crVert} onChange={setCrVert} placeholder="0.0025" width={90} />
+              <NumberField label={t("df.creepReinfHoriz")} value={crHoriz} onChange={setCrHoriz} placeholder="0.0025" width={90} />
+              <NumberField label={t("df.creepBarsE")} value={crE} onChange={setCrE} unit={U.label("modulus")} placeholder={U.show(DEFAULT_BAR_E, "modulus")} width={90} />
+            </div>
+            <p className="hint">{t("df.creepReinfHint")}</p>
+          </fieldset>
         </>
       )}
       <SectionModifiers names={AREA_MODIFIERS} values={mods} onChange={setMods} stiff={property === "slab" && slabType === "stiff"} />
@@ -261,6 +406,7 @@ export function AreaSectionOptions({ sections }: { sections: AreaSection[] }) {
 
 export function AreaAssignDialog() {
   const model = useStore((s) => s.model);
+  const U = useUnits();
   const areas = useStore((s) => s.selection.areas);
   const first = model.areas.find((a) => a.id === areas[0]);
   const sameSection = areas.every((id) => model.areas.find((a) => a.id === id)?.section === first?.section);
@@ -268,11 +414,27 @@ export function AreaAssignDialog() {
   const [opening, setOpeningChoice] = useState<"" | "yes" | "no">("");
   const [angle, setAngle] = useState(areas.length === 1 ? String(first?.angle ?? 0) : "");
   const [reverse, setReverse] = useState(false);
+  const singleCr = areas.length === 1 ? first?.creep_reinforcement : undefined;
+  const [crMode, setCrMode] = useState<"keep" | "set" | "clear">(singleCr ? "set" : "keep");
+  const [crVert, setCrVert] = useState(() => (singleCr?.vertical !== undefined ? inputNumber(singleCr.vertical) : ""));
+  const [crHoriz, setCrHoriz] = useState(() => (singleCr?.horizontal !== undefined ? inputNumber(singleCr.horizontal) : ""));
+  const [crE, setCrE] = useState(() => (singleCr?.E !== undefined ? U.show(singleCr.E, "modulus") : ""));
+  // A value left empty comes from the area's section, else 0.0025.
+  const sectionCr = model.area_sections.find((s) => s.id === section)?.creep_reinforcement;
+  const crDefault = (v: number | undefined) => (section ? inputNumber(v ?? 0.0025) : "");
   const [error, setError] = useState("");
   const apply = (ok: boolean) => {
     const a = angle.trim() === "" ? undefined : parseNumber(angle);
     if (a === null) return setError(t("as.angleNumber"));
-    const patch = { ...(section ? { section: section === NONE ? "" : section } : {}), ...(a !== undefined ? { angle: a } : {}), reverse };
+    let crPatch: { creep_reinforcement?: CreepReinforcement | null } = {};
+    if (crMode === "clear") {
+      crPatch = { creep_reinforcement: null };
+    } else if (crMode === "set") {
+      const cr = readCreepReinforcement(crVert, crHoriz, crE, U);
+      if (!cr.ok) return setError(cr.error);
+      crPatch = { creep_reinforcement: cr.value ?? null };
+    }
+    const patch = { ...(section ? { section: section === NONE ? "" : section } : {}), ...(a !== undefined ? { angle: a } : {}), reverse, ...crPatch };
     // An opening turned back into an area is a null area until it gets a section.
     const edit = (m: Model) => assignArea(opening ? setOpening(m, areas, opening === "yes") : m, areas, patch);
     if (useStore.getState().edit(edit)) {
@@ -303,6 +465,24 @@ export function AreaAssignDialog() {
       <label className="check">
         <input type="checkbox" checked={reverse} onChange={(e) => setReverse(e.target.checked)} /> {t("as.reverse")}
       </label>
+      <fieldset className="wr-group">
+        <legend>{t("df.creepReinfGroup")}</legend>
+        <label className="row">
+          <span>{t("df.creepReinfOverride")}</span>
+          <select aria-label={t("df.creepReinfGroup")} value={crMode} onChange={(e) => setCrMode(e.target.value as "keep" | "set" | "clear")}>
+            <option value="keep">{t("dlg.keep")}</option>
+            <option value="set">{t("df.creepReinfSet")}</option>
+            <option value="clear">{t("df.creepReinfUseSection")}</option>
+          </select>
+        </label>
+        {crMode === "set" && (
+          <div className="field-grid">
+            <NumberField label={t("df.creepReinfVert")} value={crVert} onChange={setCrVert} placeholder={crDefault(sectionCr?.vertical)} width={90} />
+            <NumberField label={t("df.creepReinfHoriz")} value={crHoriz} onChange={setCrHoriz} placeholder={crDefault(sectionCr?.horizontal)} width={90} />
+            <NumberField label={t("df.creepBarsE")} value={crE} onChange={setCrE} unit={U.label("modulus")} placeholder={section ? U.show(sectionCr?.E ?? DEFAULT_BAR_E, "modulus") : ""} width={90} />
+          </div>
+        )}
+      </fieldset>
       {error && <p className="error">{error}</p>}
     </Dialog>
   );

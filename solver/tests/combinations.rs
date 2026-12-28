@@ -49,11 +49,11 @@ fn sample(c: &CaseResults) -> Vec<f64> {
         .collect();
     v.extend(c.reactions.iter().flat_map(|r| r.values.as_array()));
     for e in &c.frames {
-        // Station positions of both frames (envelopes exist only there).
+        // Station positions of both frames (envelopes exist only there): beams at most 0.5 m apart.
         let xs: &[f64] = if e.length > 3.0 {
-            &[0.0, 0.8, 1.5, 2.0, 4.0]
+            &[0.0, 1.0, 1.5, 2.0, 4.0]
         } else {
-            &[0.0, 0.8, 1.2, 2.0]
+            &[0.0, 0.5, 1.5, 2.0]
         };
         for &x in xs {
             v.extend(e.forces_at(x));
@@ -193,8 +193,8 @@ fn envelope_stations_include_every_part_s_point_loads_and_deflections() {
         .iter()
         .find(|e| e.element.to_string() == "B1")
         .unwrap();
-    // 11 equally spaced stations plus both sides of B's point load at 1.5 m.
-    assert_eq!(b1.stations.len(), 13);
+    // A beam's stations at most 0.5 m apart (9 on 4 m), the one at B's point load at 1.5 m on both sides.
+    assert_eq!(b1.stations.len(), 10);
     assert_eq!(
         b1.stations
             .iter()

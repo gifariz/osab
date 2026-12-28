@@ -1,12 +1,13 @@
-// Define > Spring Properties (line springs, area springs) and Assign > Frame > Line Springs / Assign >
+// Define > Spring Properties (line springs, area springs) and Assign > Frame Assignments > Line Springs / Assign >
 // Shell > Area Springs (model/springs.ts).
 
 import { useState } from "react";
 
+import { runCommand } from "../../commands/registry";
 import { t, tn, type Key } from "../../i18n";
 import { EditError } from "../../model/ops";
-import { SPRING_KEYS, assignAreaSpring, assignLineSpring, deleteSpringProp, springUsers, upsertSpringProp, type SpringKind } from "../../model/springs";
-import type { Id } from "../../model/types";
+import { ONE_SIDED_KEYS, SPRING_KEYS, assignAreaSpring, assignLineSpring, springUsers, type SpringKind } from "../../model/springs";
+import type { Id, OneSided } from "../../model/types";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
@@ -21,7 +22,6 @@ const quantity = (kind: SpringKind, key: string): Quantity => (kind === "area" ?
 /** Define > Spring Properties > Line Springs or Area Springs: add, change, rename and delete properties. */
 export function SpringPropsDialog({ kind }: { kind: SpringKind }) {
   const model = useStore((s) => s.model);
-  const edit = useStore((s) => s.edit);
   const U = useUnits();
   const list = (kind === "line" ? model.line_spring_props : model.area_spring_props) ?? [];
   const ids = list.map((p) => p.id);
@@ -33,11 +33,15 @@ export function SpringPropsDialog({ kind }: { kind: SpringKind }) {
     p ? (Object.fromEntries(SPRING_KEYS[kind].map((k) => [k, U.show((p as unknown as Record<string, number>)[k] ?? 0, quantity(kind, k))])) as Record<string, string>) : blank();
   const [name, setName] = useState(current?.id ?? "");
   const [values, setValues] = useState<Record<string, string>>(() => fromProp(current));
+  // The directions that act one way only in nonlinear static cases ("" = both ways).
+  const sidesOf = (p: (typeof list)[number] | undefined) => Object.fromEntries(ONE_SIDED_KEYS[kind].map((k) => [k, (p?.one_sided as Record<string, OneSided> | undefined)?.[k] ?? ""])) as Record<string, OneSided | "">;
+  const [sides, setSides] = useState(() => sidesOf(current));
   const pick = (id: Id | null) => {
     setSelected(id);
     const p = list.find((x) => x.id === id);
     setName(p?.id ?? "");
     setValues(fromProp(p));
+    setSides(sidesOf(p));
   };
   const save = () => {
     const prop: Record<string, unknown> = { id: name };
@@ -49,7 +53,8 @@ export function SpringPropsDialog({ kind }: { kind: SpringKind }) {
       }
       prop[k] = v;
     }
-    if (edit((m) => upsertSpringProp(m, kind, selected, prop as never))) setSelected(name.trim());
+    prop.one_sided = Object.fromEntries(Object.entries(sides).filter(([, v]) => v));
+    if (runCommand("springProperty.set", { kind, oldId: selected, property: prop })) setSelected(name.trim());
   };
   const users = selected ? springUsers(model, kind, selected).length : 0;
   const labels: Record<string, string> = { u1: "U1", u2: "U2", u3: "U3", r1: "R1" };
@@ -62,22 +67,37 @@ export function SpringPropsDialog({ kind }: { kind: SpringKind }) {
           {selected && <p>{tn(kind === "line" ? "spr.usedFrames" : "spr.usedAreas", users)}</p>}
           <NumberField label={t("dlg.name")} value={name} onChange={setName} width={140} />
           {SPRING_KEYS[kind].map((k) => (
-            <NumberField key={k} label={labels[k]} value={values[k]} onChange={(v) => setValues({ ...values, [k]: v })} unit={U.label(quantity(kind, k))} width={90} />
+            <div key={k} className="row">
+              <NumberField label={labels[k]} value={values[k]} onChange={(v) => setValues({ ...values, [k]: v })} unit={U.label(quantity(kind, k))} width={90} />
+              {k in sides && <SideSelect dir={labels[k]} value={sides[k]} onChange={(v) => setSides({ ...sides, [k]: v })} />}
+            </div>
           ))}
           <div className="buttons">
             <button className="primary" onClick={save}>
               {t(selected ? "spr.change" : "dlg.add")}
             </button>
-            {selected && <button onClick={() => edit((m) => deleteSpringProp(m, kind, selected)) && pick(null)}>{t("dlg.delete")}</button>}
+            {selected && <button onClick={() => runCommand("springProperty.delete", { kind, id: selected }) && pick(null)}>{t("dlg.delete")}</button>}
           </div>
           <p className="hint">{t(kind === "line" ? "spr.lineHint" : "spr.areaHint")}</p>
+          <p className="hint">{t(kind === "line" ? "spr.sideHint" : "spr.areaSideHint")}</p>
         </div>
       </div>
     </Dialog>
   );
 }
 
-/** Assign > Frame > Line Springs or Assign > Shell > Area Springs: a property (or none) on the selection. */
+/** How a spring direction acts in nonlinear static cases: both ways, compression only or tension only. */
+export function SideSelect({ dir, value, onChange }: { dir: string; value: OneSided | ""; onChange(v: OneSided | ""): void }) {
+  return (
+    <select aria-label={t("spr.acts", { dir })} value={value} onChange={(e) => onChange(e.target.value as OneSided | "")}>
+      <option value="">{t("spr.both")}</option>
+      <option value="compression">{t("spr.compression")}</option>
+      <option value="tension">{t("spr.tension")}</option>
+    </select>
+  );
+}
+
+/** Assign > Frame Assignments > Line Springs or Assign > Area Assignments > Area Springs: a property (or none) on the selection. */
 export function AssignSpringDialog({ kind }: { kind: SpringKind }) {
   const model = useStore((s) => s.model);
   const sel = useStore((s) => (kind === "line" ? s.selection.frames : s.selection.areas));

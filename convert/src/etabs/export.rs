@@ -1,4 +1,4 @@
-//! OSAB model -> ETABS text (CONVERTER_PLAN.md, sections 5, 6 and 8).
+//! OSAB model -> ETABS text.
 //!
 //! First [`prepared`] makes the model this exporter writes: frames and links in the end order, stories when
 //! the model has none, loads held by cases moved into patterns, local-direction loads as global components, and
@@ -16,6 +16,7 @@
 mod defs;
 mod objects;
 mod prepare;
+mod time;
 mod writes;
 
 use osab_solver::{Id, Model};
@@ -51,21 +52,29 @@ pub const WRITTEN: &[&str] = &[
     "mesh",
     "masses",
     "mass_source",
+    "mass_sources",
     "diaphragms",
     "stories",
     "pier_labels",
     "spandrel_labels",
     "links",
     "link_properties",
+    "hinge_properties",
+    "hinge_rules",
+    "limit_states",
     "groups",
     "shell_load_sets",
     "springs",
     "line_spring_props",
     "area_spring_props",
     "modal",
+    "modal_cases",
     "p_delta",
     "spectrum_functions",
     "spectrum_cases",
+    "time_functions",
+    "history_cases",
+    "buckling_cases",
     "merge_tolerance",
     "gui",
 ];
@@ -178,8 +187,10 @@ pub fn export(model: &Model, opts: &ExportOptions) -> (String, Report) {
     defs::rebar(&mut out);
     defs::frame_sections(&mut out);
     defs::nonprismatic_sections(&mut out);
+    defs::concrete_sections(&mut out);
     defs::shell_props(&mut out);
     defs::link_props(&mut out);
+    defs::hinge_props(&mut out);
     defs::springs(&mut out);
     defs::pier_spandrel(&mut out);
     objects::connectivity(&mut out);

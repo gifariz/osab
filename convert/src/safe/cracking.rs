@@ -204,8 +204,20 @@ pub(super) fn finish(ctx: &mut Ctx, file: &TableFile) {
         top,
         bottom,
     };
-    // Concrete beams are considered in cracked cases.
+    // Every floor and concrete beam is considered in cracked cases (the file's floor cracking assignments are
+    // not used by its own cracked cases): each says so (file format 4).
     if let Some(cracking) = preferences.build(&mut ctx.report, true, Some(reinforcement)) {
         ctx.model.cracking = Some(cracking);
+        for a in ctx.model.areas.iter_mut().filter(|a| !a.opening) {
+            a.cracking = Some(true);
+        }
+        for f in ctx
+            .model
+            .frames
+            .iter_mut()
+            .filter(|f| !f.section.0.is_empty())
+        {
+            f.cracking = Some(true);
+        }
     }
 }

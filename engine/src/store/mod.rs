@@ -1,10 +1,11 @@
-//! The results folder (format 8, docs/phases/RESULTS_DESIGN.md): what a run made, and the kinds worked out
+//! The results folder: what a run made, and the kinds worked out
 //! later, stored so they are never worked out twice.
 //!
 //! ```text
 //! <name>.results/
 //!   index.json     format, program version, the model's fingerprint, the cases (id, combination, step,
-//!                  spectrum), the analysis joints' count
+//!                  spectrum), the analysis joints' count; written while the run goes on too (`partial`: the
+//!                  cases handed on so far), beside then renamed over the old one
 //!   model.json     the model the results belong to (results worked out later use it)
 //!   summary.json   the run's results without the cases' values: notes, modal results (no shapes), centres,
 //!                  pier and spandrel sections, and each case's head (equilibrium, base reaction)
@@ -25,6 +26,9 @@
 //!   <kind>.idx     one line per stored block: case number, offset, length
 //! ```
 //!
+//! A case with steps (format 9, written only then): its maximum and minimum as two entries made by the run
+//! and kept, its steps in `cases/<n>/` (see `steps`).
+//!
 //! A block is a head of 16 bytes ("OWB5", the case number as u32, the kind's number as one byte and 3 zero
 //! bytes, a CRC-32 of the rest of the block), then the kind's fields as JSON with every floating-point number
 //! replaced by 0.0, deflated, then the numbers themselves as 8-byte little-endian floats, so every number reads
@@ -39,16 +43,40 @@
 //! records, the check sum and the number: a damaged record or one of another case is an error naming the
 //! file and the case, never another case's numbers.
 
+mod acceptance;
+mod add;
+mod claim;
 mod derive;
+mod fingerprint;
 mod format;
+#[cfg(test)]
+mod full_disk_tests;
 mod reader;
+pub mod restart;
+mod stamp;
+mod steps;
+mod stream;
+mod swap;
 mod worker;
 mod writer;
 
+pub use crate::monitors::{
+    history_columns, history_columns_without_kinematics, monitor_values,
+    monitor_values_without_kinematics,
+};
+pub use acceptance::{acceptance, acceptance_for_model, acceptance_with_mesher};
+pub use add::{add_run, Added};
 pub use derive::{get, get_with_mesher, make, make_all, make_with_mesher};
+pub use fingerprint::{analysis_input, fingerprints, Fingerprints};
 pub use format::{
     decode, encode, engine, fields, has, kind_name, kind_named, model_hash, CaseEntry, VERSION,
+    VERSION_HISTORY, VERSION_STEPS,
 };
-pub use reader::Stored;
-pub use worker::{make_with, Worker};
+pub use reader::{StepBasis, Stored};
+pub use steps::{Coordinate, HistoryColumn, StepInfo, StepRow, StepWriter, SNAPSHOT};
+pub use stream::{FolderSink, HistoryStream};
+pub use swap::{
+    again, clear_leftovers, discard, fresh, held, is_results, replace_file, replace_folder, settle,
+};
+pub use worker::{make_with, snapshot_kind, Worker};
 pub use writer::RunWriter;

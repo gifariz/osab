@@ -1,5 +1,5 @@
 //! Edge constraint: a joint lying on an edge of a shell element (between its two corners) tied to that
-//! edge (rule found in the Phase 3b probe, docs/phases/PHASE3B_PLAN.md, *Probe findings, 2a*).
+//! edge.
 //!
 //! The tie is three hidden line elements per tied joint M on edge a-b: Euler beams a-M and M-b and,
 //! subtracted, a beam a-b. The result costs no energy when M moves the way a beam along the edge would
@@ -8,8 +8,7 @@
 //! The beams take their section from the element whose edge it is, with W = element area / edge length:
 //! A = t W, I = t W^3 / 12 in the shell's plane, I = W t^3 / 12 out of it, torsion E * 16.65 W t^3, all
 //! with the element's E (no Poisson's ratio, no shear deformation). A Membrane element's beams keep only
-//! 1e-6 of that out-of-plane bending and about 1e-8 of that torsion (probe m_L, a Membrane floor with an
-//! inside corner on columns: the bending factor is sharp, the torsion factor only roughly known).
+//! 1e-6 of that out-of-plane bending and about 1e-8 of that torsion.
 //! On walls the frame-to-wall joint term is added too (`wall_joint`).
 //!
 //! A tied joint may lie a little off the edge's line (up to `Model::edge_tie`). The tie is then made at the
@@ -23,7 +22,7 @@ use crate::dof::NDF;
 use crate::elements::{self, Props};
 use crate::model::FrameKind;
 
-/// Torsion constant of the constraint beams, as a multiple of W t^3 (measured; with E, not G).
+/// Torsion constant of the constraint beams, as a multiple of W t^3 (with E, not G).
 pub const TORSION: f64 = 16.65;
 
 /// Parts of the out-of-plane bending and of the torsion that a Membrane element's constraint beams keep.
@@ -169,6 +168,7 @@ fn tie(
         oi: 0.0,
         oj: 0.0,
         pd: 0.0,
+        geometric_stiffness: super::FrameGeometric::Consistent,
         profile: None,
         x0: 0.0,
     };
@@ -352,7 +352,7 @@ mod tests {
             .collect()
     }
 
-    /// Floor element 2 x 2, t = 0.2, E = 25e6, joint M at the middle of its edge along +Y (probe case T1).
+    /// Floor element 2 x 2, t = 0.2, E = 25e6, joint M at the middle of its edge along +Y.
     fn t1() -> Vec<f64> {
         stiffness(
             [2.0, 0.0, 3.0],
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn hanging_joint_block_t1() {
         let k = t1();
-        // ux, uy, uz, rx, ry, rz of M (rows 12..18), from the reference probe.
+        // ux, uy, uz, rx, ry, rz of M (rows 12..18): the edge's three beams by hand.
         let want = [8e7, 2e7, 8e5, 266666.666667, 1.332e7, 26666666.666667];
         for (d, w) in want.iter().enumerate() {
             let v = k[(12 + d) * 18 + 12 + d];

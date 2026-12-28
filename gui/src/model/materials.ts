@@ -22,15 +22,17 @@ export const STRENGTHS: Record<MaterialType, ("fy" | "fu" | "fc")[]> = {
  * The type of a material from a file written before material types (kN, m): E of 150 GPa or more is steel,
  * 10 to 60 GPa concrete, anything else other.
  */
-export function guessMaterialType(E: number): MaterialType {
+export function guessMaterialType(E: number, hysteresis?: string): MaterialType {
+  if (hysteresis === "kinematic") return "steel";
+  if (hysteresis === "concrete") return "concrete";
   if (E >= 150e6) return "steel";
   if (E >= 10e6 && E <= 60e6) return "concrete";
   return "other";
 }
 
-/** A material's type (missing in older files: guessed from E). */
+/** A material's type (missing in older files: guessed from E or nonlinear hysteresis). */
 export function materialType(m: Material): MaterialType {
-  return m.type ?? guessMaterialType(m.E);
+  return m.type ?? guessMaterialType(m.E, m.nonlinear?.hysteresis);
 }
 
 /** The first material of a type, by name order in the model, or undefined. */

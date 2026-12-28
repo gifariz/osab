@@ -1,5 +1,5 @@
 {
-  "source": "Statics with the automatic offset lengths (checks/p4_findings.py's rule): the self-weight total has beams over their clear length, columns over the whole; load totals for LIVE and LAT.",
+  "source": "Statics with the automatic offset lengths: the self-weight total has beams over their clear length, columns over the whole; load totals for LIVE and LAT.",
   "values": [
     {
       "case": "DEAD",

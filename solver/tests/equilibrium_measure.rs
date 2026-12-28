@@ -196,14 +196,14 @@ fn a_state_out_of_balance_is_still_flagged() {
                     .iter()
                     .flat_map(|d| d.values.as_array())
                     .collect();
-                let exact: CaseResults = derive(&case.into(), Kind::Primary, &u)?;
+                let exact: CaseResults = derive(&case.into(), Kind::Primary, &u, None)?;
                 assert!(
                     exact.equilibrium_ok(),
                     "{name} {case}: {:?}",
                     exact.equilibrium
                 );
                 let off: Vec<f64> = u.iter().map(|v| v * (1.0 + 1e-6)).collect();
-                let wrong = derive(&case.into(), Kind::Primary, &off)?;
+                let wrong = derive(&case.into(), Kind::Primary, &off, None)?;
                 let e = wrong.equilibrium.as_ref().unwrap();
                 eprintln!(
                     "{name} {case}, a millionth off: error {:.1e}, residual {:.1e}",

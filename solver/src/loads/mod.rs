@@ -18,11 +18,39 @@ use crate::results::{LateralLoad, WindResponse};
 use crate::rigid::Ties;
 use crate::structure::frame_el::Elem;
 use crate::structure::shell_el::ShellEl;
+use crate::structure::simplified_slab_el::SimplifiedSlabEl;
+use crate::structure::simplified_wall_el::SimplifiedWallEl;
 use crate::Error;
 
 /// A load on a DOF restrained automatically counts (and the DOF keeps its equation) when it is above this
 /// fraction of the case's largest joint force.
 pub(crate) const LOADED_FREE: f64 = 1e-9;
+
+/// The eccentricity overwrites and the exposure widths of the automatic loads at a story or on a diaphragm the model does
+/// not have (left over when it was deleted): the loads are made without them. Each as pattern, story and diaphragm.
+pub(crate) fn left_over_rows(model: &Model) -> [Vec<String>; 2] {
+    let mut rows = [Vec::new(), Vec::new()];
+    let mut add = |of: usize, pattern: &Id, story: &Id, diaphragm: &Id| {
+        let row = format!("load pattern {pattern}: {story}, {diaphragm}");
+        if !model.has_floor(story, diaphragm) && !rows[of].contains(&row) {
+            rows[of].push(row);
+        }
+    };
+    for set in model.load_sets() {
+        for l in &set.seismic_loads {
+            let code = l.code.iter().flat_map(|c| &c.ecc_overrides);
+            for o in code.chain(l.spectrum.iter().flat_map(|c| &c.ecc_overrides)) {
+                add(0, &l.pattern, &o.story, &o.diaphragm);
+            }
+        }
+        for l in &set.auto_wind {
+            for w in &l.code.widths {
+                add(1, &l.pattern, &w.story, &w.diaphragm);
+            }
+        }
+    }
+    rows
+}
 
 /// A member load's resultant: a force through a point with a couple.
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +63,7 @@ pub struct Resultant {
 }
 
 /// A load case's loads, kept from building the right-hand side to recovering the forces.
+#[derive(Clone)]
 pub(crate) struct Loaded {
     pub(crate) id: Id,
     pub(crate) combination: Option<ComboType>,
@@ -58,6 +87,8 @@ pub(crate) struct LoadContext<'a> {
     pub(crate) model: &'a Model,
     pub(crate) elems: &'a [Elem],
     pub(crate) shells: &'a [ShellEl],
+    pub(crate) simplified_walls: &'a [SimplifiedWallEl],
+    pub(crate) simplified_slabs: &'a [SimplifiedSlabEl],
     pub(crate) node_index: &'a HashMap<&'a Id, usize>,
     pub(crate) element_index: &'a HashMap<&'a Id, usize>,
     pub(crate) area_index: &'a HashMap<&'a Id, usize>,
@@ -239,23 +270,62 @@ fn area_loads(
     let LoadContext {
         model,
         shells,
+        simplified_walls,
+        simplified_slabs,
         area_index,
         inactive,
         ..
     } = *cx;
     // Uniform area loads become corner forces q * int(N dA) (consistent loads); they have the same
     // resultant and moment as the load, so the equilibrium check stays exact.
-    let mut shell_loads: Vec<Vec<f64>> = vec![Vec::new(); shells.len()];
+    let mut shell_loads: Vec<Vec<f64>> = vec![Vec::new(); model.areas.len()];
+    if case.area_loads.is_empty() {
+        return Ok(shell_loads);
+    }
+    let by_area: Vec<(u8, usize)> = if simplified_walls.is_empty() && simplified_slabs.is_empty() {
+        Vec::new()
+    } else {
+        let mut map = vec![(0, 0); model.areas.len()];
+        for (i, sh) in shells.iter().enumerate() {
+            map[sh.area] = (0, i);
+        }
+        for (i, sw) in simplified_walls.iter().enumerate() {
+            map[sw.area] = (1, i);
+        }
+        for (i, ss) in simplified_slabs.iter().enumerate() {
+            map[ss.area] = (2, i);
+        }
+        map
+    };
     for l in &case.area_loads {
         let ai = area_index[&l.area];
-        let sh = &shells[ai].shell;
+        let (ax, nodes, load_arm, kind, idx) = if by_area.is_empty() {
+            let sh = &shells[ai];
+            (sh.shell.axes, sh.nodes.as_slice(), sh.load_arm, 0, ai)
+        } else {
+            let (kind, idx) = by_area[ai];
+            match kind {
+                1 => {
+                    let sw = &simplified_walls[idx];
+                    (sw.wall.axes, sw.nodes.as_slice(), sw.load_arm, 1, idx)
+                }
+                2 => {
+                    let ss = &simplified_slabs[idx];
+                    (ss.slab.axes, ss.nodes.as_slice(), ss.load_arm, 2, idx)
+                }
+                _ => {
+                    let sh = &shells[idx];
+                    (sh.shell.axes, sh.nodes.as_slice(), sh.load_arm, 0, idx)
+                }
+            }
+        };
         let q = match l.dir {
             LoadDir::X => [l.q, 0.0, 0.0],
             LoadDir::Y => [0.0, l.q, 0.0],
             LoadDir::Z => [0.0, 0.0, l.q],
-            LoadDir::L1 => axes::scale(sh.axes[0], l.q),
-            LoadDir::L2 => axes::scale(sh.axes[1], l.q),
-            LoadDir::L3 => axes::scale(sh.axes[2], l.q),
+            LoadDir::L1 => axes::scale(ax[0], l.q),
+            LoadDir::L2 => axes::scale(ax[1], l.q),
+            LoadDir::L3 => axes::scale(ax[2], l.q),
         };
         if let Some(d) = inactive
             .iter()
@@ -269,16 +339,21 @@ fn area_loads(
                 model.dimension.name()
             )));
         }
+        let corner_forces: Vec<[f64; 3]> = match kind {
+            1 => simplified_walls[idx].wall.area_load(q).to_vec(),
+            2 => simplified_slabs[idx].slab.area_load(q).to_vec(),
+            _ => shells[idx].shell.area_load(q),
+        };
         let own = &mut shell_loads[ai];
-        own.resize(NDF * shells[ai].nodes.len(), 0.0);
-        for (k, f) in sh.area_load(q).iter().enumerate() {
-            let n = shells[ai].nodes[k];
+        own.resize(NDF * nodes.len(), 0.0);
+        for (k, f) in corner_forces.iter().enumerate() {
+            let n = nodes[k];
             for d in 0..3 {
                 nodal[n * NDF + d] += f[d];
                 own[k * NDF + d] += f[d];
             }
             // On a mid-plane away from the joints, the load also turns the joint.
-            if let Some(e) = shells[ai].load_arm {
+            if let Some(e) = load_arm {
                 let m = axes::cross(e, *f);
                 for d in 0..3 {
                     nodal[n * NDF + 3 + d] += m[d];

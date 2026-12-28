@@ -1,6 +1,6 @@
 //! SAFE export of insertion points (b62): frames keep their cardinal point, mirrors and joint offsets, floors
 //! their cardinal point; the stiffness transform is not written (the program's analysis keeps the stiffness at
-//! the axis or mid-plane, measured 2026-11-22) and the report counts every member and floor that had it. The
+//! the axis or mid-plane) and the report counts every member and floor that had it. The
 //! text reads back to the insertion points of the benchmark as the export prepares it.
 
 mod common;

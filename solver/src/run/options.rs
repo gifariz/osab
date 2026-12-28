@@ -1,5 +1,9 @@
 //! Settings passed through one analysis and its nested runs.
 
+pub use super::history_together::{
+    HistoryCaseSink, HistoryRestart, HistoryRestartComponent, HistoryRestartCounters,
+    HistoryRestartEnvelope, HistoryRestartFactor, HistorySink,
+};
 pub use super::memory::MemoryOptions;
 pub use crate::numerics::resources::{Resources, Setting, Share};
 
@@ -13,13 +17,33 @@ pub struct RunOptions {
     pub memory: MemoryOptions,
     /// Zero lets the memory estimate choose how many cracked cases to run together.
     pub cracked_side_by_side: Setting<usize>,
+    /// Direct history cases to run side by side: 0 = as memory allows, 1 = one at a time, n = at most n.
+    /// Defaults to automatic sizing on native builds, one at a time in the browser.
+    pub history_side_by_side: Setting<usize>,
+    /// Shared by the caller and all case workers. Checked at converged substeps.
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Minimum run time between points. Stop always requests a point.
+    pub restart_every: Option<std::time::Duration>,
+    /// Look for a matching restart point in the requested results folder.
+    pub resume: bool,
+    /// Optional streaming destination for direct history cases (None: buffered through `out`).
+    pub history_sink: Option<Arc<dyn HistorySink>>,
+    /// Where the run log goes (`crate::log`); the default writes none.
+    pub log: crate::log::RunLog,
 }
 use crate::dof::{self, OrderCache};
 use crate::later::Kind;
 use crate::numerics::resources::LegacyLimits;
 use std::sync::Arc;
 
+pub(crate) const DEFAULT_HISTORY_SIDE_BY_SIDE: usize =
+    if cfg!(target_arch = "wasm32") { 1 } else { 0 };
+
 impl RunOptions {
+    pub fn stop_requested(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Options for the original entry points. Callbacks and nested calls see the enclosing settings.
     pub fn from_setters() -> Self {
         Self {
@@ -39,6 +63,7 @@ impl RunOptions {
     pub fn inner(&self, share: Option<Share>, orders: Option<Arc<OrderCache>>) -> Self {
         let mut inner = self.clone();
         inner.orders = Setting::Value(orders);
+        inner.history_sink = None;
         if let Some(share) = share {
             inner.resources.share = Setting::Value(Some(share));
         }
@@ -82,6 +107,13 @@ impl RunOptions {
 
     pub(crate) fn expose_limits(&self, resources: Resources) -> Option<LegacyLimits> {
         self.legacy.then(|| resources.expose_limits())
+    }
+
+    /// Effective side-by-side setting for direct history cases: `0` = as memory allows,
+    /// `1` = one at a time, `n` = at most `n`.
+    pub fn history_side_by_side(&self) -> usize {
+        self.history_side_by_side
+            .or_else(|| DEFAULT_HISTORY_SIDE_BY_SIDE)
     }
 }
 

@@ -1,0 +1,363 @@
+{
+  "title": "B85 A split frame's mass at its pieces' ends: a ring of beams on a rigid floor, torsion",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "c24",
+      "E": 25000000.0,
+      "nu": 0.2,
+      "weight": 24.0
+    }
+  ],
+  "sections": [
+    {
+      "id": "B3060",
+      "A": 0.18,
+      "I22": 0.00135,
+      "I33": 0.0054,
+      "J": 0.003707859375,
+      "depth": 0.6,
+      "width": 0.3
+    }
+  ],
+  "stories": [
+    {
+      "id": "Base",
+      "z": 0.0
+    },
+    {
+      "id": "Story1",
+      "z": 3.0
+    }
+  ],
+  "diaphragms": [
+    {
+      "id": "D1"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "C0",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "C1",
+      "x": 8.0,
+      "y": 0.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "C2",
+      "x": 8.0,
+      "y": 8.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "C3",
+      "x": 0.0,
+      "y": 8.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S0_1",
+      "x": 2.0,
+      "y": 0.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S0_2",
+      "x": 4.0,
+      "y": 0.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S0_3",
+      "x": 6.0,
+      "y": 0.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S1_1",
+      "x": 8.0,
+      "y": 2.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S1_2",
+      "x": 8.0,
+      "y": 4.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S1_3",
+      "x": 8.0,
+      "y": 6.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S2_1",
+      "x": 6.0,
+      "y": 8.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S2_2",
+      "x": 4.0,
+      "y": 8.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S2_3",
+      "x": 2.0,
+      "y": 8.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S3_1",
+      "x": 0.0,
+      "y": 6.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S3_2",
+      "x": 0.0,
+      "y": 4.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    },
+    {
+      "id": "S3_3",
+      "x": 0.0,
+      "y": 2.0,
+      "z": 3.0,
+      "diaphragm": "D1"
+    }
+  ],
+  "frames": [
+    {
+      "id": "B0",
+      "type": "frame",
+      "nodes": [
+        "C0",
+        "C1"
+      ],
+      "material": "c24",
+      "section": "B3060"
+    },
+    {
+      "id": "B1",
+      "type": "frame",
+      "nodes": [
+        "C1",
+        "C2"
+      ],
+      "material": "c24",
+      "section": "B3060"
+    },
+    {
+      "id": "B2",
+      "type": "frame",
+      "nodes": [
+        "C2",
+        "C3"
+      ],
+      "material": "c24",
+      "section": "B3060"
+    },
+    {
+      "id": "B3",
+      "type": "frame",
+      "nodes": [
+        "C3",
+        "C0"
+      ],
+      "material": "c24",
+      "section": "B3060"
+    }
+  ],
+  "supports": [
+    {
+      "node": "C0",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "C1",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "C2",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "C3",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S0_1",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S0_2",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S0_3",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S1_1",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S1_2",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S1_3",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S2_1",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S2_2",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S2_3",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S3_1",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S3_2",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "S3_3",
+      "fix": [
+        "uz",
+        "rx",
+        "ry"
+      ]
+    }
+  ],
+  "springs": [
+    {
+      "node": "C0",
+      "ux": 1000.0,
+      "uy": 2000.0
+    },
+    {
+      "node": "C1",
+      "ux": 1000.0,
+      "uy": 2000.0
+    },
+    {
+      "node": "C2",
+      "ux": 1000.0,
+      "uy": 2000.0
+    },
+    {
+      "node": "C3",
+      "ux": 1000.0,
+      "uy": 2000.0
+    }
+  ],
+  "load_cases": [],
+  "mass_source": {
+    "elements": true,
+    "joint_masses": false,
+    "lateral_only": true,
+    "lump_at_stories": false,
+    "frame_mass": "pieces"
+  },
+  "modal": {
+    "id": "Modal",
+    "modes": 3
+  },
+  "mesh": {}
+}

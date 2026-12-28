@@ -1,0 +1,367 @@
+{
+  "source": "Pure bending of B22's walls in plane stress (EI = E t H^3 / 12 = 1080000 kN m2, kappa = M / EI): uz = kappa x (L - x) / 2 - nu kappa z^2 / 2 (z from the mid-height) at every joint, the left and right middle joints held in UZ; B25's beam pinned where it meets the wall (no drilling stiffness), its end moment there zero; B25's reaction totals (statics). checks/make_drilling_benchmark.py",
+  "values": [
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "1",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "2",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "3",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "4",
+      "dof": "uz",
+      "value": 0.000124
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "5",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "6",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "7",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "8",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "9",
+      "dof": "uz",
+      "value": 6.944444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "10",
+      "dof": "uz",
+      "value": 0.00011111111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "11",
+      "dof": "uz",
+      "value": 0.000125
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "12",
+      "dof": "uz",
+      "value": 0.00011111111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "13",
+      "dof": "uz",
+      "value": 6.944444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "14",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "15",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "16",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "17",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "18",
+      "dof": "uz",
+      "value": 0.000124
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "19",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "20",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "21",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "101",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "102",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "103",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "104",
+      "dof": "uz",
+      "value": 0.000124
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "105",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "106",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "107",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "108",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "109",
+      "dof": "uz",
+      "value": 6.944444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "110",
+      "dof": "uz",
+      "value": 0.00011111111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "111",
+      "dof": "uz",
+      "value": 0.000125
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "112",
+      "dof": "uz",
+      "value": 0.00011111111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "113",
+      "dof": "uz",
+      "value": 6.944444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "114",
+      "dof": "uz",
+      "value": 0.0
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "115",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "116",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "117",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "118",
+      "dof": "uz",
+      "value": 0.000124
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "119",
+      "dof": "uz",
+      "value": 0.00011011111111111113
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "120",
+      "dof": "uz",
+      "value": 6.844444444444446e-05
+    },
+    {
+      "case": "M",
+      "kind": "disp",
+      "node": "121",
+      "dof": "uz",
+      "value": -1.0000000000000002e-06
+    },
+    {
+      "case": "LAT",
+      "kind": "force",
+      "element": "BB1",
+      "at": "i",
+      "comp": "M3",
+      "value": 0.0
+    },
+    {
+      "case": "GRAV",
+      "kind": "force",
+      "element": "BB1",
+      "at": "i",
+      "comp": "M3",
+      "value": 0.0
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction_sum",
+      "nodes": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B20"
+      ],
+      "dof": "fx",
+      "value": -50.0
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction_sum",
+      "nodes": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B20"
+      ],
+      "dof": "fz",
+      "value": 0.0
+    },
+    {
+      "case": "GRAV",
+      "kind": "reaction_sum",
+      "nodes": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B20"
+      ],
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "GRAV",
+      "kind": "reaction_sum",
+      "nodes": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B20"
+      ],
+      "dof": "fz",
+      "value": 100.0
+    }
+  ]
+}

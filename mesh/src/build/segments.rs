@@ -404,7 +404,7 @@ pub(super) fn frame_crossings(build: &mut Build<'_>) {
         }
     }
     // A frame left out of the floor mesh (*Include in mesh* off) is split where it crosses element edges;
-    // those joints hang on the edges (edge constraints; probe findings 2h).
+    // those joints hang on the edges (edge constraints).
     for f in solid.iter().filter(|f| !meshing(f)) {
         let (a, b) = (xyz[node_index[&f.nodes[0]]], xyz[node_index[&f.nodes[1]]]);
         let len = geom::dist3(a, b);

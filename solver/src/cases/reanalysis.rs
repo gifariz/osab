@@ -21,7 +21,8 @@ pub struct Reanalysis<'m> {
     /// The run settings of every solve.
     options: RunOptions,
     /// Whether the next solve reuses the kept set-up. Off for a model with a modal case: the full set-up
-    /// handles a modal case that fails (it analyses the rest again without it), the reused one does not.
+    /// handles a modal case that fails (it analyses the rest again without it) and leaves out the cases this
+    /// version does not analyse, the reused one does not; nor does it keep the nonlinear static cases' laws.
     /// Turned off for good by any modifier change other than a bending one (see `set_modifiers`).
     reuse_bending: bool,
     /// The structure kept from the last solve (see [`ReusedStructure`]).
@@ -40,7 +41,9 @@ impl<'m> Reanalysis<'m> {
             prepared,
             notes,
             options: options.clone(),
-            reuse_bending: model.modal.is_none(),
+            reuse_bending: !model.has_modal()
+                && crate::run::not_analysed(model).is_empty()
+                && !model.load_cases.iter().any(|c| c.nonlinear.is_some()),
             structure: ReusedStructure::default(),
             recovery: None,
         })

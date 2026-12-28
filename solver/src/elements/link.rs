@@ -1,5 +1,5 @@
 //! Linear links: two-joint links with six internal deformations in their local axes, each fixed, a
-//! linear spring or free (docs/phases/PARTLY_FIXED_LINKS_STUDY.md).
+//! linear spring or free.
 //!
 //! The deformations, in local axes (u, r at ends i and j; L the length; dj2, dj3 where the shears are
 //! measured, from end j):
@@ -23,6 +23,19 @@
 
 use crate::axes::Axes;
 
+/// The stretch of a fiber at `y`, `z` (along local 2 and 3) per unit of the link's R2 and R3. A turn of end j beyond
+/// end i about local 2 stretches a fiber at +z, and R2 counts that turn from j to i; one about local 3 shortens a fiber
+/// at +y.
+pub(crate) fn fiber_turns(y: f64, z: f64) -> [f64; 2] {
+    [-z, -y]
+}
+
+/// The pairs of directions a fiber section couples: P with M2, P with M3, M2 with M3.
+const COUPLED: [(usize, usize); 3] = [(0, 4), (0, 5), (4, 5)];
+
+/// The forces of a link's directions that follow a law (None: by its spring).
+pub type LawForces = [Option<f64>; 6];
+
 /// A linear link.
 pub struct LinearLink {
     /// Index into `model.links`.
@@ -32,6 +45,11 @@ pub struct LinearLink {
     pub length: f64,
     pub fixed: [bool; 6],
     pub k: [f64; 6],
+    /// What a fiber hinge's section couples ([`COUPLED`]); zero for every other link and for a symmetric section.
+    pub coupled: [f64; 3],
+    /// Whether this link's spring stiffness enters stiffness-proportional damping (false for zero-length
+    /// mesh-made hinge links: initial damping acts on the exterior segment joints).
+    pub damped: bool,
     /// Deformations from the global displacements of ends i and j: δ = B u.
     pub b: [[f64; 12]; 6],
 }
@@ -72,7 +90,15 @@ impl LinearLink {
     /// The springs' stiffness on the global DOFs of ends i and j (12 x 12, row-major); `None` without
     /// springs.
     pub fn stiffness(&self) -> Option<Vec<f64>> {
-        let springs: Vec<usize> = (0..6)
+        self.stiffness_in(0..6)
+    }
+
+    pub(crate) fn stiffness_in(
+        &self,
+        directions: impl IntoIterator<Item = usize>,
+    ) -> Option<Vec<f64>> {
+        let springs: Vec<usize> = directions
+            .into_iter()
             .filter(|&d| !self.fixed[d] && self.k[d] > 0.0)
             .collect();
         if springs.is_empty() {
@@ -86,6 +112,16 @@ impl LinearLink {
                 }
             }
         }
+        for (&(p, q), &kpq) in COUPLED.iter().zip(&self.coupled) {
+            if kpq != 0.0 && springs.contains(&p) && springs.contains(&q) {
+                let (bp, bq) = (&self.b[p], &self.b[q]);
+                for a in 0..12 {
+                    for c in 0..12 {
+                        k[a * 12 + c] += kpq * (bp[a] * bq[c] + bq[a] * bp[c]);
+                    }
+                }
+            }
+        }
         Some(k)
     }
 
@@ -96,19 +132,36 @@ impl LinearLink {
     /// The springs' forces at the ends i and j, global (what the link applies to the joints, negated:
     /// K u), for the equilibrium of the joints.
     pub fn end_forces_global(&self, u: &[f64]) -> Vec<f64> {
-        let ue = self.ends(u);
-        let f = self.spring_forces(&ue);
+        self.end_forces_with(u, &[None; 6])
+    }
+
+    pub(crate) fn end_forces_with(&self, u: &[f64], law: &LawForces) -> Vec<f64> {
+        self.end_forces_at(&self.ends(u), law)
+    }
+    pub(crate) fn end_forces_at(&self, ue: &[f64; 12], law: &LawForces) -> Vec<f64> {
+        let f = self.spring_forces(ue, law);
         (0..12)
             .map(|a| (0..6).map(|d| self.b[d][a] * f[d]).sum())
             .collect()
     }
 
-    pub(crate) fn spring_forces(&self, ue: &[f64; 12]) -> [f64; 6] {
+    /// `law` supplies a direction's force where it follows its law.
+    pub(crate) fn spring_forces(&self, ue: &[f64; 12], law: &LawForces) -> [f64; 6] {
         std::array::from_fn(|d| {
+            if let Some(force) = law[d] {
+                return force;
+            }
             if self.fixed[d] {
                 return 0.0;
             }
-            self.k[d] * (0..12).map(|a| self.b[d][a] * ue[a]).sum::<f64>()
+            let deformation = |d: usize| (0..12).map(|a| self.b[d][a] * ue[a]).sum::<f64>();
+            let mut force = self.k[d] * deformation(d);
+            for (&(p, q), &kpq) in COUPLED.iter().zip(&self.coupled) {
+                if kpq != 0.0 && (p == d || q == d) {
+                    force += kpq * deformation(p + q - d);
+                }
+            }
+            force
         })
     }
 }

@@ -91,6 +91,63 @@ export function nextNumber(ids: Id[], prefix: string): number {
   return max + 1;
 }
 
+/** Spatial hash bucket size (>> SAME_POINT) for O(1) point-collision lookup on large models. */
+const GRID_CELL = 1e-3;
+function gridKey(ix: number, iy: number, iz: number): string {
+  return `${ix},${iy},${iz}`;
+}
+
+export class NodeSpatialIndex {
+  private readonly buckets = new Map<string, ModelNode[]>();
+  constructor(nodes: readonly ModelNode[]) {
+    for (const n of nodes) this.add(n);
+  }
+  add(n: ModelNode): void {
+    const k = gridKey(Math.floor(n.x / GRID_CELL), Math.floor(n.y / GRID_CELL), Math.floor(n.z / GRID_CELL));
+    const list = this.buckets.get(k);
+    if (list) list.push(n);
+    else this.buckets.set(k, [n]);
+  }
+  findNear(p: Vec3, except?: Id): ModelNode | undefined {
+    const ix = Math.floor(p[0] / GRID_CELL);
+    const iy = Math.floor(p[1] / GRID_CELL);
+    const iz = Math.floor(p[2] / GRID_CELL);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = this.buckets.get(gridKey(ix + dx, iy + dy, iz + dz));
+          if (!list) continue;
+          for (const n of list) {
+            if (n.id !== except && dist(pos(n), p) <= SAME_POINT) return n;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
+/** Mutates `model` in place to add a joint at p, or returns the joint already there. */
+export function addNodeInPlace(
+  model: Model,
+  p: Vec3,
+  opts: { free?: boolean; id?: Id; index?: NodeSpatialIndex } = {},
+): { id: Id; created: boolean } {
+  const found = opts.index ? opts.index.findNear(p) : findNodeAt(model, p);
+  if (found) return { id: found.id, created: false };
+  const id = opts.id ?? String(nextNumber(model.nodes.map((n) => n.id), ""));
+  const c = p.map((v) => Math.round(v * 1e9) / 1e9) as Vec3;
+  const node: ModelNode = { id, x: c[0], y: c[1], z: c[2] };
+  if (opts.free) {
+    node.in_mesh = true;
+    node.special = true;
+  }
+  Object.assign(node, drawnNodeDefaults(model, c));
+  model.nodes.push(node);
+  opts.index?.add(node);
+  return { id, created: true };
+}
+
 /**
  * Adds a joint at p, or returns the joint already there. A new joint at a story level above the base
  * gets the default diaphragm; a joint drawn on its own (`free`: the Joint tool, Joint by Coordinates) is
@@ -99,17 +156,9 @@ export function nextNumber(ids: Id[], prefix: string): number {
 export function addNode(m: Model, p: Vec3, opts: { free?: boolean } = {}): { model: Model; id: Id; created: boolean } {
   const found = findNodeAt(m, p);
   if (found) return { model: m, id: found.id, created: false };
-  const id = String(nextNumber(m.nodes.map((n) => n.id), ""));
   const model = clone(m);
-  const c = p.map((v) => Math.round(v * 1e9) / 1e9) as Vec3;
-  const node: ModelNode = { id, x: c[0], y: c[1], z: c[2] };
-  if (opts.free) {
-    node.in_mesh = true;
-    node.special = true;
-  }
-  Object.assign(node, drawnNodeDefaults(m, c));
-  model.nodes.push(node);
-  return { model, id, created: true };
+  const { id, created } = addNodeInPlace(model, p, opts);
+  return { model, id, created };
 }
 
 /** What a new joint at p gets: the default diaphragm at a story level above the base. */
@@ -134,38 +183,50 @@ export interface FrameProps {
   section: Id;
 }
 
+/** Mutates `model` in place to add a frame between joints a and b. */
+export function addFrameInPlace(
+  model: Model,
+  a: Id,
+  b: Id,
+  props: FrameProps,
+  opts: { id?: Id; angle?: number; keepEndOrder?: boolean } = {},
+): Id {
+  const na = nodeById(model, a);
+  const nb = nodeById(model, b);
+  if (!na || !nb) throw new EditError("err.unknownJoint");
+  if (a === b || dist(pos(na), pos(nb)) <= SAME_POINT) throw new EditError("err.memberSameJoint");
+  if (model.frames.some((e) => (e.nodes[0] === a && e.nodes[1] === b) || (e.nodes[0] === b && e.nodes[1] === a))) {
+    throw new EditError("err.memberExists");
+  }
+  const isNull = props.section === "";
+  if (!isNull && !model.sections.some((s) => s.id === props.section)) throw new EditError("err.defineSection");
+  if (!isNull && !model.materials.some((s) => s.id === props.material)) throw new EditError("err.defineMaterial");
+  if (props.type === "truss" && model.sections.find((s) => s.id === props.section)?.nonprismatic) throw new EditError("err.npTrussDraw", { section: props.section });
+  const nodes: [Id, Id] = !opts.keepEndOrder && drawOrderReversed(pos(na), pos(nb)) ? [b, a] : [a, b];
+  const id = opts.id ?? FRAME_NAME + nextNumber(model.frames.map((e) => e.id), FRAME_NAME);
+  const frame: Frame = isNull
+    ? { id, type: "frame", nodes, material: "", section: "" }
+    : {
+        id,
+        type: props.type,
+        nodes,
+        material: compositeMaterial(model, props.section) ?? props.material,
+        section: props.section,
+        ...drawnFrameDefaults(model, pos(na), pos(nb)),
+      };
+  if (opts.angle) frame.angle = opts.angle;
+  model.frames.push(frame);
+  return id;
+}
+
 /**
  * Adds a member between two joints. End i follows the end-order rule (whatever the click order); the
  * name is M plus a number (its label, C / B / D by its type, comes from labels.ts). Section "" draws a
  * null frame (no material, no stiffness).
  */
 export function addFrame(m: Model, a: Id, b: Id, props: FrameProps): { model: Model; id: Id } {
-  const na = nodeById(m, a);
-  const nb = nodeById(m, b);
-  if (!na || !nb) throw new EditError("err.unknownJoint");
-  if (a === b || dist(pos(na), pos(nb)) <= SAME_POINT) throw new EditError("err.memberSameJoint");
-  if (m.frames.some((e) => (e.nodes[0] === a && e.nodes[1] === b) || (e.nodes[0] === b && e.nodes[1] === a))) {
-    throw new EditError("err.memberExists");
-  }
-  const isNull = props.section === "";
-  if (!isNull && !m.sections.some((s) => s.id === props.section)) throw new EditError("err.defineSection");
-  if (!isNull && !m.materials.some((s) => s.id === props.material)) throw new EditError("err.defineMaterial");
-  if (props.type === "truss" && m.sections.find((s) => s.id === props.section)?.nonprismatic) throw new EditError("err.npTrussDraw", { section: props.section });
-  const nodes: [Id, Id] = drawOrderReversed(pos(na), pos(nb)) ? [b, a] : [a, b];
-  const id = FRAME_NAME + nextNumber(m.frames.map((e) => e.id), FRAME_NAME);
   const model = clone(m);
-  model.frames.push(
-    isNull
-      ? { id, type: "frame", nodes, material: "", section: "" }
-      : {
-          id,
-          type: props.type,
-          nodes,
-          material: compositeMaterial(m, props.section) ?? props.material,
-          section: props.section,
-          ...drawnFrameDefaults(m, pos(na), pos(nb)),
-        },
-  );
+  const id = addFrameInPlace(model, a, b, props);
   return { model, id };
 }
 
@@ -200,21 +261,16 @@ export function leftAlone(m: Model, frames: Set<Id>, links: Set<Id>, areas: Set<
   return m.nodes.filter((n) => freed.has(n.id) && !used.has(n.id) && !n.special).map((n) => n.id);
 }
 
-/**
- * Deletes joints, members, links and areas. A deleted joint takes its members, links, areas, support,
- * springs and loads with it, a deleted area its wind pressure coefficient; joints left with nothing attached go
- * too unless special.
- */
-export function deleteObjects(m: Model, nodes: Id[], frames: Id[], links: Id[] = [], areas: Id[] = []): Model {
+/** Mutates `model` in place to delete joints, members, links and areas. */
+export function deleteObjectsInPlace(model: Model, nodes: Id[], frames: Id[], links: Id[] = [], areas: Id[] = []): void {
   const nodeSet = new Set(nodes);
   const elemSet = new Set(frames);
   const linkSet = new Set(links);
   const areaSet = new Set(areas);
-  for (const e of m.frames) if (nodeSet.has(e.nodes[0]) || nodeSet.has(e.nodes[1])) elemSet.add(e.id);
-  for (const l of m.links) if (nodeSet.has(l.nodes[0]) || nodeSet.has(l.nodes[1])) linkSet.add(l.id);
-  for (const a of m.areas) if (a.nodes.some((n) => nodeSet.has(n))) areaSet.add(a.id);
-  for (const n of leftAlone(m, elemSet, linkSet, areaSet)) nodeSet.add(n);
-  const model = clone(m);
+  for (const e of model.frames) if (nodeSet.has(e.nodes[0]) || nodeSet.has(e.nodes[1])) elemSet.add(e.id);
+  for (const l of model.links) if (nodeSet.has(l.nodes[0]) || nodeSet.has(l.nodes[1])) linkSet.add(l.id);
+  for (const a of model.areas) if (a.nodes.some((n) => nodeSet.has(n))) areaSet.add(a.id);
+  for (const n of leftAlone(model, elemSet, linkSet, areaSet)) nodeSet.add(n);
   model.nodes = model.nodes.filter((n) => !nodeSet.has(n.id));
   model.frames = model.frames.filter((e) => !elemSet.has(e.id));
   model.links = model.links.filter((l) => !linkSet.has(l.id));
@@ -229,6 +285,16 @@ export function deleteObjects(m: Model, nodes: Id[], frames: Id[], links: Id[] =
     if (c.wind?.area_cp) c.wind.area_cp = c.wind.area_cp.filter((x) => !areaSet.has(x.area));
   }
   pruneGroups(model);
+}
+
+/**
+ * Deletes joints, members, links and areas. A deleted joint takes its members, links, areas, support,
+ * springs and loads with it, a deleted area its wind pressure coefficient; joints left with nothing attached go
+ * too unless special.
+ */
+export function deleteObjects(m: Model, nodes: Id[], frames: Id[], links: Id[] = [], areas: Id[] = []): Model {
+  const model = clone(m);
+  deleteObjectsInPlace(model, nodes, frames, links, areas);
   return model;
 }
 
@@ -259,27 +325,39 @@ export function moveNode(m: Model, id: Id, p: Vec3): Model {
   return moveNodes(m, [id], () => p);
 }
 
-/** Update all selected positions together so frames and areas are checked in their final shape. */
-export function moveNodes(m: Model, ids: Id[], position: (n: ModelNode) => Vec3): Model {
+/** Mutates `model` in place to update selected joint positions together, validating collisions, frames, and areas. */
+export function moveNodesInPlace(model: Model, ids: Id[], position: (n: ModelNode) => Vec3): void {
   const selected = new Set(ids);
-  const model = clone(m);
-  const moved = model.nodes.filter((n) => selected.has(n.id));
-  if (moved.length !== selected.size) throw new EditError("err.unknownJoint");
+  const byId = new Map<Id, ModelNode>(model.nodes.map((n) => [n.id, n]));
+  const moved: ModelNode[] = [];
+  for (const id of selected) {
+    const n = byId.get(id);
+    if (!n) throw new EditError("err.unknownJoint");
+    moved.push(n);
+  }
   for (const n of moved) [n.x, n.y, n.z] = position(n);
+  const spatial = new NodeSpatialIndex(model.nodes);
   for (const n of moved) {
-    const other = findNodeAt(model, pos(n), n.id);
+    const other = spatial.findNear(pos(n), n.id);
     if (other) throw new EditError("err.jointAtPoint", { id: other.id });
   }
   for (const e of model.frames) {
     if (!e.nodes.some((id) => selected.has(id))) continue;
-    const [a, b] = e.nodes.map((x) => nodeById(model, x)!);
+    const a = byId.get(e.nodes[0])!;
+    const b = byId.get(e.nodes[1])!;
     if (dist(pos(a), pos(b)) <= SAME_POINT) throw new EditError("err.zeroLength", { id: e.id });
   }
   for (const a of model.areas) {
     if (!a.nodes.some((id) => selected.has(id))) continue;
-    const problem = shapeProblem(a.nodes.map((x) => pos(nodeById(model, x)!)), !oneElement(model, a));
+    const problem = shapeProblem(a.nodes.map((x) => pos(byId.get(x)!)), !oneElement(model, a));
     if (problem) throw new EditError("err.areaShape", { problem });
   }
+}
+
+/** Update all selected positions together so frames and areas are checked in their final shape. */
+export function moveNodes(m: Model, ids: Id[], position: (n: ModelNode) => Vec3): Model {
+  const model = clone(m);
+  moveNodesInPlace(model, ids, position);
   return model;
 }
 

@@ -1,36 +1,35 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+
+import pkg from "./package.json" with { type: "json" };
+import { prepareDocs } from "./scripts/docs.mjs";
+import { releaseOf } from "./scripts/release.mjs";
 
 // In the desktop app the solver runs inside the Tauri process. In a normal browser (`npm run dev:web`,
 // the click tests, the web demo) it runs as WebAssembly in a worker (src/ipc/solver.worker.ts), built
 // by `npm run build:wasm`. The example models come from ../tests/benchmarks.
-//
-// `--mode web` (`npm run build:web`) is the web demo's static build: plain files in dist-web/ for the
-// site path in OSAB_BASE (default /osab/, as on gifariz.com/osab/). The desktop build
-// (`npm run build`, dist/, used by Tauri) stays at /.
-// The web demo counts visits with the site host's web analytics (its script at /_vercel/insights/, which
-// exists on the published site only, so local test servers do not load it).
-const analytics = `<script>
-      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
-      if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
-        const s = document.createElement("script");
-        s.defer = true;
-        s.src = "/_vercel/insights/script.js";
-        document.head.appendChild(s);
-      }
-    </script>`;
 
-export default defineConfig(({ mode }) => {
-  const web = mode === "web";
+// The help documents (scripts/docs.mjs): copied into public/docs, offline, when the source tree has them, at every
+// dev start and build (not for the unit tests); the app offers a Help command for each document copied.
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+function helpDocuments(): string[] {
+  if (process.env.VITEST) return [];
+  return prepareDocs({ src: here("../docs"), out: here("public/docs"), modules: here("node_modules") });
+}
+
+export default defineConfig(() => {
+  const docs = helpDocuments();
+  // OSAB_RELEASE_FILES: the folder of the finished Windows files, for their sizes in the download window.
+  const release = releaseOf(pkg.version, process.env.OSAB_RELEASE_FILES);
   return {
-    plugins: [react(), ...(web ? [{ name: "web-analytics", transformIndexHtml: (html: string) => html.replace("</head>", `  ${analytics}
-  </head>`) }] : [])],
-    base: web ? (process.env.OSAB_BASE ?? "/osab/") : "/",
+    define: { __OSAB_DOCS__: JSON.stringify(docs), __OSAB_RELEASE__: JSON.stringify(release) },
+    plugins: [react()],
+    base: "/",
     clearScreen: false,
     server: { port: 5173, strictPort: true, fs: { allow: [".", "../tests/benchmarks"] } },
-    preview: { port: 4173, strictPort: true },
-    build: { target: "es2022", chunkSizeWarningLimit: 1500, outDir: web ? "dist-web" : "dist" },
-    worker: { format: "es" },
+    build: { target: "es2022", chunkSizeWarningLimit: 1500, outDir: "dist" },
+    worker: { format: "es" as const },
     test: { include: ["src/**/*.test.ts"] },
   };
 });

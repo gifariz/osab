@@ -177,7 +177,7 @@ mod tests {
     fn axial_force_raises_or_lowers_the_bars() {
         // 300 x 500 mm, bar centres 60 mm from the faces, f'c 40 MPa, fy 550 MPa (N, mm): 160 kNm alone 771 mm2,
         // with 500 kN tension 1,314 mm2, with 300 kN compression counted 460 mm2, 500 kN tension alone 505 mm2 a
-        // face (a study of beam design with axial force).
+        // face.
         let f = Flexure {
             b: 300.0,
             h: 500.0,
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn beam_minimum_is_four_thirds_of_the_requirement() {
         // 12 x 20 in, bars 2.5 in from the faces: 413,387 lb-in needs 0.4458 in2, the code minimum 0.70 in2, so
-        // 4/3 of the requirement: 0.5944 in2 (probe g1, beam B1 at end j).
+        // 4/3 of the requirement: 0.5944 in2.
         let [top, bottom] = beam(12.0, 20.0, 2.5).bars(413_387.0, 0.0).unwrap();
         assert_eq!(top, 0.0);
         assert!((bottom - 0.5944).abs() < 1e-4, "{bottom}");
@@ -275,8 +275,7 @@ mod tests {
     #[test]
     fn beam_tension_splits_between_the_layers() {
         // Hogging 144,873 lb-in with 35,367 lb tension leaves no compression block: the layers share the tension
-        // by statics, 27,340 lb on top (4/3 of 0.5063 in2: 0.6751) and the rest at the bottom, 0.1486 in2 (probe
-        // g1, beam B11 at end i).
+        // by statics, 27,340 lb on top (4/3 of 0.5063 in2: 0.6751) and the rest at the bottom, 0.1486 in2.
         let [top, bottom] = beam(12.0, 20.0, 2.5).bars(-144_873.0, 35_367.0).unwrap();
         assert!((top - 0.6751).abs() < 1e-4, "{top}");
         assert!((bottom - 0.1486).abs() < 1e-4, "{bottom}");

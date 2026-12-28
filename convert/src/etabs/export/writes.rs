@@ -3,18 +3,22 @@
 use std::collections::HashMap;
 
 use osab_solver::model::{
-    Accel as Direction, AutoLoad, ComboType, Dimension, FloorMesh, FrameLoad, LoadDir, LoadPattern,
-    MeshSetting, ModalType, PDeltaMethod, PatternType, WindPoint,
+    Accel as Direction, AutoLoad, ComboType, ControlKind, Dimension, FloorMesh, FrameLoad,
+    Geometry, JointDof, LoadCase, LoadDir, LoadOn, LoadPattern, MeshSetting, ModalType,
+    NonlinearCase, PDeltaMethod, PatternType, WindPoint,
 };
 use osab_solver::seismic::{PeriodKind, SeismicDir, SeismicDirection};
 use osab_solver::spectrum::{
     Accel, DirectionalCombination, ModalCombination, SiteClass, SpectrumFunction,
 };
 use osab_solver::wind::{ExposureFrom, Face, WindCode};
-use osab_solver::Id;
+use osab_solver::{Id, Model};
 
 use super::super::loads::{ASCE722_CASES, CT_TYPES, KDS_CT_TYPES};
+use super::objects::Placed;
 use super::{number, text, word, Out};
+use crate::core::stages::is_all_objects_group;
+use crate::report::Warning;
 use crate::text::format_number;
 use crate::text::keyword::Token;
 
@@ -49,7 +53,9 @@ fn lateral_function(m: &osab_solver::Model, p: &LoadPattern) -> String {
     let base = format!("{}_RS", p.id.0);
     let mut name = base.clone();
     let mut k = 1;
-    while m.spectrum_functions.iter().any(|f| f.id.0 == name) {
+    while m.spectrum_functions.iter().any(|f| f.id.0 == name)
+        || m.time_functions.iter().any(|f| f.id.0 == name)
+    {
         k += 1;
         name = format!("{base}_{k}");
     }
@@ -160,28 +166,48 @@ pub(crate) fn zone_of(s: f64) -> Option<&'static str> {
 }
 
 pub(super) fn loads(out: &mut Out) {
-    let m = out.m;
-    let pl = out.placed.take().expect("objects placed");
+    let model = out.m;
+    let placed_objects = out.placed.take().expect("objects placed");
+    functions(out, model);
+    load_patterns(out, model);
+    lateral(out);
+    point_loads(out, model, &placed_objects);
+    frame_loads(out, model, &placed_objects);
+    shell_load_sets(out, model);
+    shell_loads(out, model, &placed_objects);
+    out.placed = Some(placed_objects);
+}
+
+/// Write model spectrum functions and tabulate the design spectrum of each ASCE 7-22 Method 1 pattern.
+fn functions(out: &mut Out, model: &Model) {
     // The design spectra of ASCE 7-22 Method 1 patterns, as table spectrum functions named after the pattern.
-    let spectra: Vec<(&LoadPattern, String)> = m
+    let spectra: Vec<(&LoadPattern, String)> = model
         .load_patterns
         .iter()
-        .filter(|p| p.seismic_spectrum.as_ref().is_some_and(|c| c.method == 1))
-        .map(|p| (p, lateral_function(m, p)))
+        .filter(|pattern| {
+            pattern
+                .seismic_spectrum
+                .as_ref()
+                .is_some_and(|seismic| seismic.method == 1)
+        })
+        .map(|pattern| (pattern, lateral_function(model, pattern)))
         .collect();
-    if !spectra.is_empty() || !m.spectrum_functions.is_empty() {
+    if !spectra.is_empty()
+        || !model.spectrum_functions.is_empty()
+        || !model.time_functions.is_empty()
+    {
         out.section("FUNCTIONS");
-        for f in &m.spectrum_functions {
-            spectrum_function(out, f);
+        for function in &model.spectrum_functions {
+            spectrum_function(out, function);
         }
         out.report
-            .count("spectrum functions", m.spectrum_functions.len());
-        for (p, name) in &spectra {
-            let n = out.quoted(name);
+            .count("spectrum functions", model.spectrum_functions.len());
+        for (pattern, name) in &spectra {
+            let label = out.quoted(name);
             out.record(
                 "FUNCTION",
                 vec![
-                    n.clone(),
+                    label.clone(),
                     word("FUNCTYPE"),
                     text("SPECTRUM"),
                     word("DAMPRATIO"),
@@ -190,51 +216,62 @@ pub(super) fn loads(out: &mut Out) {
                     text("USER"),
                 ],
             );
-            let points = &p.seismic_spectrum.as_ref().expect("a spectrum").spectrum;
+            let points = &pattern
+                .seismic_spectrum
+                .as_ref()
+                .expect("a spectrum")
+                .spectrum;
             let values: Vec<String> = points
                 .iter()
-                .flat_map(|q| [format_number(q[0]), format_number(q[1])])
+                .flat_map(|point| [format_number(point[0]), format_number(point[1])])
                 .collect();
             out.record(
                 "FUNCTION",
-                vec![n, word("TIMEVAL"), text(&values.join("  "))],
+                vec![label, word("TIMEVAL"), text(&values.join("  "))],
             );
         }
+        super::time::functions(out);
     }
+}
+
+/// Define the load patterns before the later sections refer to them by name.
+fn load_patterns(out: &mut Out, model: &Model) {
     out.section("LOAD PATTERNS");
-    for p in &m.load_patterns {
-        let n = out.quoted(&p.id.0);
-        let mut r = vec![
-            n,
+    for pattern in &model.load_patterns {
+        let name = out.quoted(&pattern.id.0);
+        let mut record = vec![
+            name,
             word("TYPE"),
-            text(pattern_type(p.kind)),
+            text(pattern_type(pattern.kind)),
             word("SELFWEIGHT"),
-            number(p.self_weight),
+            number(pattern.self_weight),
         ];
-        if let Some(nl) = &p.notional {
-            let base = out.quoted(&nl.pattern.0);
-            r.extend([
+        if let Some(notional) = &pattern.notional {
+            let base = out.quoted(&notional.pattern.0);
+            record.extend([
                 word("NOTIONALLOAD"),
                 base,
                 word("NOTIONALFACTOR"),
-                number(nl.ratio),
+                number(notional.ratio),
                 word("NOTIONALDIR"),
-                text(if nl.dir == osab_solver::model::LoadDir::Y {
+                text(if notional.dir == osab_solver::model::LoadDir::Y {
                     "Y"
                 } else {
                     "X"
                 }),
             ]);
         }
-        out.record("LOADPATTERN", r);
+        out.record("LOADPATTERN", record);
     }
-    out.report.count("load patterns", m.load_patterns.len());
-    lateral(out);
+    out.report.count("load patterns", model.load_patterns.len());
+}
 
+/// Write joint forces and moments, omitting step-specific loads because the text applies them to every step.
+fn point_loads(out: &mut Out, model: &Model, placed_objects: &Placed) {
     out.section("POINT OBJECT LOADS");
-    for p in &m.load_patterns {
-        for l in &p.node_loads {
-            if l.step != 0 {
+    for pattern in &model.load_patterns {
+        for load in &pattern.node_loads {
+            if load.step != 0 {
                 out.report.not_written(
                     "joint loads of one step of a pattern (the text's joint loads belong to every step)",
                     "the text holds no loads of one step",
@@ -242,7 +279,7 @@ pub(super) fn loads(out: &mut Out) {
                 );
                 continue;
             }
-            let Some((name, story)) = pl.point.get(&l.node) else {
+            let Some((name, story)) = placed_objects.point.get(&load.node) else {
                 out.report.not_written(
                     "loads (on objects not written)",
                     "their object is not written",
@@ -250,51 +287,58 @@ pub(super) fn loads(out: &mut Out) {
                 );
                 continue;
             };
-            let lc = out.quoted(&p.id.0);
-            let mut r = vec![
+            let pattern_name = out.quoted(&pattern.id.0);
+            let mut record = vec![
                 text(name),
                 text(out.story(*story)),
                 word("TYPE"),
                 text("FORCE"),
                 word("LC"),
-                lc,
+                pattern_name,
             ];
-            for (key, v) in [
-                ("FX", l.fx),
-                ("FY", l.fy),
-                ("FZ", l.fz),
-                ("MX", l.mx),
-                ("MY", l.my),
-                ("MZ", l.mz),
+            for (key, value) in [
+                ("FX", load.fx),
+                ("FY", load.fy),
+                ("FZ", load.fz),
+                ("MX", load.mx),
+                ("MY", load.my),
+                ("MZ", load.mz),
             ] {
-                if v != 0.0 {
-                    r.extend([word(key), number(v)]);
+                if value != 0.0 {
+                    record.extend([word(key), number(value)]);
                 }
             }
-            out.record("POINTLOAD", r);
+            out.record("POINTLOAD", record);
         }
     }
+}
 
+/// Write frame loads using distances relative to the member length because the text takes fractions.
+fn frame_loads(out: &mut Out, model: &Model, placed_objects: &Placed) {
     out.section("FRAME OBJECT LOADS");
-    let pos: HashMap<&Id, [f64; 3]> = m.nodes.iter().map(|n| (&n.id, [n.x, n.y, n.z])).collect();
-    let frames: HashMap<&Id, usize> = m
+    let positions: HashMap<&Id, [f64; 3]> = model
+        .nodes
+        .iter()
+        .map(|node| (&node.id, [node.x, node.y, node.z]))
+        .collect();
+    let frames: HashMap<&Id, usize> = model
         .frames
         .iter()
         .enumerate()
-        .map(|(k, f)| (&f.id, k))
+        .map(|(index, frame)| (&frame.id, index))
         .collect();
-    for p in &m.load_patterns {
-        for l in &p.frame_loads {
-            let frame = match l {
+    for pattern in &model.load_patterns {
+        for load in &pattern.frame_loads {
+            let frame_id = match load {
                 FrameLoad::Uniform { frame, .. }
                 | FrameLoad::Trapezoidal { frame, .. }
                 | FrameLoad::Point { frame, .. } => frame,
             };
             let placed = frames
-                .get(frame)
-                .filter(|k| !pl.skip_frames.contains(k))
-                .and_then(|&k| Some((k, out.labels.frames[k].clone()?)));
-            let Some((k, placed)) = placed else {
+                .get(frame_id)
+                .filter(|index| !placed_objects.skip_frames.contains(index))
+                .and_then(|&index| Some((index, out.labels.frames[index].clone()?)));
+            let Some((index, placed)) = placed else {
                 out.report.not_written(
                     "loads (on objects not written)",
                     "their object is not written",
@@ -302,124 +346,173 @@ pub(super) fn loads(out: &mut Out) {
                 );
                 continue;
             };
-            let f = &m.frames[k];
-            let (a, b) = (pos[&f.nodes[0]], pos[&f.nodes[1]]);
-            let len =
-                ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-            let rel = |v: Option<f64>, d: f64| v.map_or(d, |v| v / len);
-            let label = out.quoted(&placed.label);
-            let lc = out.quoted(&p.id.0);
-            let mut r = vec![label, text(out.story(placed.story)), word("TYPE")];
-            let tail = |dir: LoadDir| {
-                let (d, sign) = direction(dir);
-                (vec![word("DIR"), text(d), word("LC"), lc.clone()], sign)
+            let frame = &model.frames[index];
+            let (start, end) = (positions[&frame.nodes[0]], positions[&frame.nodes[1]]);
+            let length = ((end[0] - start[0]).powi(2)
+                + (end[1] - start[1]).powi(2)
+                + (end[2] - start[2]).powi(2))
+            .sqrt();
+            let relative = |distance: Option<f64>, default: f64| {
+                distance.map_or(default, |distance| distance / length)
             };
-            match l {
+            let label = out.quoted(&placed.label);
+            let pattern_name = out.quoted(&pattern.id.0);
+            let mut record = vec![label, text(out.story(placed.story)), word("TYPE")];
+            // The direction fields follow the load type. Gravity uses the opposite sign to global Z.
+            let direction_fields = |load_direction: LoadDir| {
+                let (name, sign) = direction(load_direction);
+                (
+                    vec![word("DIR"), text(name), word("LC"), pattern_name.clone()],
+                    sign,
+                )
+            };
+            match load {
                 FrameLoad::Uniform {
-                    dir, w, from, to, ..
-                } => {
-                    let (t, s) = tail(*dir);
-                    if from.is_none() && to.is_none() {
-                        r.push(text("UNIFF"));
-                        r.extend(t);
-                        r.extend([word("FVAL"), number(s * w)]);
-                    } else {
-                        r.push(text("TRAPF"));
-                        r.extend(t);
-                        r.extend([
-                            word("FSTART"),
-                            number(s * w),
-                            word("FEND"),
-                            number(s * w),
-                            word("RDSTART"),
-                            number(rel(*from, 0.0)),
-                            word("RDEND"),
-                            number(rel(*to, 1.0)),
-                        ]);
-                    }
-                }
-                FrameLoad::Trapezoidal {
-                    dir,
-                    w1,
-                    w2,
+                    dir: load_direction,
+                    w: intensity,
                     from,
                     to,
                     ..
                 } => {
-                    let (t, s) = tail(*dir);
-                    r.push(text("TRAPF"));
-                    r.extend(t);
-                    r.extend([
+                    let (fields, sign) = direction_fields(*load_direction);
+                    if from.is_none() && to.is_none() {
+                        record.push(text("UNIFF"));
+                        record.extend(fields);
+                        record.extend([word("FVAL"), number(sign * intensity)]);
+                    } else {
+                        record.push(text("TRAPF"));
+                        record.extend(fields);
+                        record.extend([
+                            word("FSTART"),
+                            number(sign * intensity),
+                            word("FEND"),
+                            number(sign * intensity),
+                            word("RDSTART"),
+                            number(relative(*from, 0.0)),
+                            word("RDEND"),
+                            number(relative(*to, 1.0)),
+                        ]);
+                    }
+                }
+                FrameLoad::Trapezoidal {
+                    dir: load_direction,
+                    w1: start_intensity,
+                    w2: end_intensity,
+                    from,
+                    to,
+                    ..
+                } => {
+                    let (fields, sign) = direction_fields(*load_direction);
+                    record.push(text("TRAPF"));
+                    record.extend(fields);
+                    record.extend([
                         word("FSTART"),
-                        number(s * w1),
+                        number(sign * start_intensity),
                         word("FEND"),
-                        number(s * w2),
+                        number(sign * end_intensity),
                         word("RDSTART"),
-                        number(rel(*from, 0.0)),
+                        number(relative(*from, 0.0)),
                         word("RDEND"),
-                        number(rel(*to, 1.0)),
+                        number(relative(*to, 1.0)),
                     ]);
                 }
-                FrameLoad::Point { dir, p: v, at, .. } => {
-                    let (t, s) = tail(*dir);
-                    r.push(text("POINTF"));
-                    r.extend(t);
-                    r.extend([word("FVAL"), number(s * v), word("RDIST"), number(at / len)]);
+                FrameLoad::Point {
+                    dir: load_direction,
+                    p: force,
+                    at: distance,
+                    ..
+                } => {
+                    let (fields, sign) = direction_fields(*load_direction);
+                    record.push(text("POINTF"));
+                    record.extend(fields);
+                    record.extend([
+                        word("FVAL"),
+                        number(sign * force),
+                        word("RDIST"),
+                        number(distance / length),
+                    ]);
                 }
             }
-            out.record("LINELOAD", r);
+            out.record("LINELOAD", record);
         }
     }
+}
 
-    // Shell uniform load sets, before the shell loads (the program's order): one record per pattern's pressure.
-    if !m.shell_load_sets.is_empty() {
+/// Shell uniform load sets, before the shell loads (the program's order): one record per pattern's pressure.
+fn shell_load_sets(out: &mut Out, model: &Model) {
+    if !model.shell_load_sets.is_empty() {
         out.section("SHELL UNIFORM LOAD SETS");
-        for s in &m.shell_load_sets {
-            let n = out.quoted(&s.id.0);
-            for l in &s.loads {
-                let p = out.quoted(&l.pattern.0);
+        for set in &model.shell_load_sets {
+            let name = out.quoted(&set.id.0);
+            for load in &set.loads {
+                let pattern = out.quoted(&load.pattern.0);
                 out.record(
                     "SHELLUNIFORMLOADSET",
-                    vec![n.clone(), word("LOADPAT"), p, word("VALUE"), number(l.q)],
+                    vec![
+                        name.clone(),
+                        word("LOADPAT"),
+                        pattern,
+                        word("VALUE"),
+                        number(load.q),
+                    ],
                 );
             }
         }
-        out.report.count("shell load sets", m.shell_load_sets.len());
+        out.report
+            .count("shell load sets", model.shell_load_sets.len());
     }
+}
+
+/// Write shell set assignments, direct pressures and wind pressure coefficients in that order.
+fn shell_loads(out: &mut Out, model: &Model, placed_objects: &Placed) {
     out.section("SHELL OBJECT LOADS");
-    let areas: HashMap<&Id, usize> = m
+    let areas: HashMap<&Id, usize> = model
         .areas
         .iter()
         .enumerate()
-        .map(|(k, a)| (&a.id, k))
+        .map(|(index, area)| (&area.id, index))
         .collect();
-    // An area's load set: `AREALOAD "a" "story" TYPE "UNIFLOADSET" "set"` (the program's record, measured
-    // 2026-11-21 with checks/etabs_load_set.cs).
-    for (k, a) in m.areas.iter().enumerate() {
-        let Some(set) = &a.load_set else {
+    shell_load_set_assignments(out, model, placed_objects);
+    shell_pressures(out, model, placed_objects, &areas);
+    shell_wind_pressures(out, model, placed_objects, &areas);
+}
+
+/// An area's load set: `AREALOAD "a" "story" TYPE "UNIFLOADSET" "set"` (the program's record).
+fn shell_load_set_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    for (index, area) in model.areas.iter().enumerate() {
+        let Some(set) = &area.load_set else {
             continue;
         };
-        if pl.skip_areas.contains(&k) {
+        if placed_objects.skip_areas.contains(&index) {
             continue;
         }
-        let Some(placed) = out.labels.areas[k].clone() else {
+        let Some(placed) = out.labels.areas[index].clone() else {
             continue;
         };
-        let r = vec![
+        let record = vec![
             out.quoted(&placed.label),
             text(out.story(placed.story)),
             word("TYPE"),
             text("UNIFLOADSET"),
             out.quoted(&set.0),
         ];
-        out.record("AREALOAD", r);
+        out.record("AREALOAD", record);
     }
-    for p in &m.load_patterns {
-        for l in &p.area_loads {
+}
+
+/// Write uniform pressures with the direction and sign used by the text.
+fn shell_pressures(
+    out: &mut Out,
+    model: &Model,
+    placed_objects: &Placed,
+    areas: &HashMap<&Id, usize>,
+) {
+    for pattern in &model.load_patterns {
+        for load in &pattern.area_loads {
             let placed = areas
-                .get(&l.area)
-                .filter(|k| !pl.skip_areas.contains(k))
-                .and_then(|&k| out.labels.areas[k].clone());
+                .get(&load.area)
+                .filter(|index| !placed_objects.skip_areas.contains(index))
+                .and_then(|&index| out.labels.areas[index].clone());
             let Some(placed) = placed else {
                 out.report.not_written(
                     "loads (on objects not written)",
@@ -428,9 +521,9 @@ pub(super) fn loads(out: &mut Out) {
                 );
                 continue;
             };
-            let (d, s) = direction(l.dir);
+            let (direction, sign) = direction(load.dir);
             let label = out.quoted(&placed.label);
-            let lc = out.quoted(&p.id.0);
+            let pattern_name = out.quoted(&pattern.id.0);
             out.record(
                 "AREALOAD",
                 vec![
@@ -439,25 +532,37 @@ pub(super) fn loads(out: &mut Out) {
                     word("TYPE"),
                     text("UNIFF"),
                     word("DIR"),
-                    text(d),
+                    text(direction),
                     word("LC"),
-                    lc,
+                    pattern_name,
                     word("FVAL"),
-                    number(s * l.q),
+                    number(sign * load.q),
                 ],
             );
         }
     }
-    // Wind pressure coefficients of the patterns with exposure from areas.
-    for p in &m.load_patterns {
-        let Some(w) = p.wind.as_ref().filter(|w| w.exposure_from.areas()) else {
+}
+
+/// Wind pressure coefficients of the patterns with exposure from areas.
+fn shell_wind_pressures(
+    out: &mut Out,
+    model: &Model,
+    placed_objects: &Placed,
+    areas: &HashMap<&Id, usize>,
+) {
+    for pattern in &model.load_patterns {
+        let Some(wind) = pattern
+            .wind
+            .as_ref()
+            .filter(|wind| wind.exposure_from.areas())
+        else {
             continue;
         };
-        for c in &w.area_cp {
+        for coefficient in &wind.area_cp {
             let placed = areas
-                .get(&c.area)
-                .filter(|k| !pl.skip_areas.contains(k))
-                .and_then(|&k| out.labels.areas[k].clone());
+                .get(&coefficient.area)
+                .filter(|index| !placed_objects.skip_areas.contains(index))
+                .and_then(|&index| out.labels.areas[index].clone());
             let Some(placed) = placed else {
                 out.report.not_written(
                     "load_patterns[].wind.area_cp (on areas not written)",
@@ -467,8 +572,12 @@ pub(super) fn loads(out: &mut Out) {
                 continue;
             };
             let label = out.quoted(&placed.label);
-            let lc = out.quoted(&p.id.0);
-            let windward = if c.face == Face::Leeward { "NO" } else { "YES" };
+            let pattern_name = out.quoted(&pattern.id.0);
+            let windward = if coefficient.face == Face::Leeward {
+                "NO"
+            } else {
+                "YES"
+            };
             out.record(
                 "AREALOAD",
                 vec![
@@ -479,14 +588,13 @@ pub(super) fn loads(out: &mut Out) {
                     word("WINDWARD"),
                     text(windward),
                     word("LC"),
-                    lc,
+                    pattern_name,
                     word("CP"),
-                    number(c.cp),
+                    number(coefficient.cp),
                 ],
             );
         }
     }
-    out.placed = Some(pl);
 }
 
 /// `DIR "X X+ECC ..."`: a seismic pattern's directions in order; and whether one is eccentric.
@@ -554,8 +662,7 @@ fn overwrites(out: &mut Out, n: &Token, list: &[osab_solver::seismic::EccOverrid
     }
 }
 
-/// `SEISMIC` and `WIND` records with their `WINDEXPOSURE`, as the program writes them (the lateral probes'
-/// texts, 2026-11-20); the prepared model holds only what they can say ([`super::prepare`]).
+/// `SEISMIC` and `WIND` records with their `WINDEXPOSURE`, as the program writes them; the prepared model holds only what they can say ([`super::prepare`]).
 fn lateral(out: &mut Out) {
     let m = out.m;
     for p in &m.load_patterns {
@@ -814,14 +921,14 @@ fn code_wind(out: &mut Out, n: Token, asce722: bool, w: &WindCode) {
     }
 }
 
-/// `WIND "p" "KDS 41 12 00:2022" ...` as the program writes it (the KDS wind probes' texts, AUTO_WIND_KDS_STUDY.md)
+/// `WIND "p" "KDS 41 12 00:2022" ...` as the program writes it,
 /// with `WINDEXPOSURE "p" "SET" "1" ANGLE 0` and `"2" ANGLE 90`: the wind along X or Y by `DIRECTION` (the prepared
-/// model has no other angle); `KZT` when it is not 1 (the program reads it, though its own text leaves it out:
-/// measured 2026-11-26); the along-wind, across-wind and torsional damping in `DRG1`, `DRG2`, `DRG3`; the simplified
+/// model has no other angle); `KZT` when it is not 1 (the program reads it, though its own text leaves it out);
+/// the along-wind, across-wind and torsional damping in `DRG1`, `DRG2`, `DRG3`; the simplified
 /// procedure (`METHODS "S"`, `CE` the program's list position of Ce 1, 1.5 or 2), a high-rise building with its
 /// across-wind and torsional loads and scale factors, the user's GD (`GDSOURCE "U"`, `GDUSER`); `RHT`, `XWIDTH`
 /// (across the wind) and `YWIDTH` (along it): the user's, or as OSAB's story forces take them, since the program uses
-/// them. No pressure coefficients: the program works its own out (measured: none written, or others, gave the same).
+/// them. No pressure coefficients: the program works its own out.
 /// The user's beta is not written (the program's text keeps no value: `prepare.rs` says so).
 fn kds_wind(out: &mut Out, n: Token, w: &WindCode) {
     let (h, b, d) = osab_solver::wind::kds_dimensions(out.m, w).unwrap_or((0.0, 0.0, 0.0));
@@ -947,7 +1054,7 @@ fn kds_wind(out: &mut Out, n: Token, w: &WindCode) {
     for (set, angle) in [("1", 0.0), ("2", 90.0)] {
         let own = if y { set == "2" } else { set == "1" };
         if own && !w.widths.is_empty() {
-            // The user's exposure widths per story and diaphragm, the set's angle on its first row (study S7).
+            // The user's exposure widths per story and diaphragm, the set's angle on its first row.
             for (k, e) in w.widths.iter().enumerate() {
                 let mut row = vec![n.clone(), text("SET"), text(set)];
                 if k == 0 {
@@ -993,6 +1100,17 @@ pub(super) fn options(out: &mut Out) {
         Dimension::ThreeD => "UX UY UZ RX RY RZ",
     };
     out.record("ACTIVEDOF", vec![text(dof)]);
+    if m.hinge_properties
+        .iter()
+        .any(|p| p.effective_kind() != osab_solver::model::HingeKind::FiberWall)
+        || !m.hinge_rules.is_empty()
+        || m.frames.iter().any(|f| !f.hinges.is_empty())
+    {
+        out.record(
+            "MODELHINGESINLINKS",
+            vec![text("Yes"), word("HINGEDAMPINGOPTION"), text("KT")],
+        );
+    }
     if let Some(MeshSetting::Auto(s)) = &m.mesh {
         let mut r = vec![
             word("MESHTYPE"),
@@ -1034,12 +1152,17 @@ pub(super) fn options(out: &mut Out) {
     }
 
     out.section("MASS SOURCE");
-    let ms = m.mass_source.clone().unwrap_or_default_source();
+    let default = osab_solver::model::MassSource::default();
+    let sources = if m.mass_sources().is_empty() {
+        std::slice::from_ref(&default)
+    } else {
+        m.mass_sources()
+    };
     let yes = |b: bool| text(if b { "Yes" } else { "No" });
-    out.record(
-        "MASSSOURCE",
-        vec![
-            text("MsSrc1"),
+    for (i, ms) in sources.iter().enumerate() {
+        let name = out.quoted(ms.id.as_ref().map_or("MsSrc1", |id| id.0.as_str()));
+        let mut head = vec![
+            name.clone(),
             word("INCLUDEELEMENTS"),
             yes(ms.elements),
             word("INCLUDEADDEDMASS"),
@@ -1054,38 +1177,22 @@ pub(super) fn options(out: &mut Out) {
             yes(!ms.lateral_only),
             word("LUMPATSTORIES"),
             yes(ms.lump_at_stories),
-            word("ISDEFAULT"),
-            yes(true),
-        ],
-    );
-    for l in &ms.loads {
-        let Some(p) = &l.pattern else {
-            continue;
-        };
-        let p = out.quoted(&p.0);
-        out.record("MASSSOURCELOAD", vec![text("MsSrc1"), p, number(l.scale)]);
+        ];
+        if i == 0 {
+            head.extend([word("ISDEFAULT"), yes(true)]);
+        }
+        out.record("MASSSOURCE", head);
+        for l in &ms.loads {
+            let Some(p) = &l.pattern else {
+                continue;
+            };
+            let p = out.quoted(&p.0);
+            out.record("MASSSOURCELOAD", vec![name.clone(), p, number(l.scale)]);
+        }
     }
 }
 
-/// The default mass source when the model gives none.
-trait DefaultSource {
-    fn unwrap_or_default_source(self) -> osab_solver::model::MassSource;
-}
-
-impl DefaultSource for Option<osab_solver::model::MassSource> {
-    fn unwrap_or_default_source(self) -> osab_solver::model::MassSource {
-        self.unwrap_or(osab_solver::model::MassSource {
-            elements: true,
-            joint_masses: true,
-            loads: Vec::new(),
-            lateral_only: true,
-            lump_at_stories: true,
-        })
-    }
-}
-
-/// The covers, bar size and inner layer of cracked floors as the concrete slab design preference (ACI 318-14,
-/// the code OSAB's cracked rules were measured with).
+/// The covers, bar size and inner layer of cracked floors as the concrete slab design preference (ACI 318-14).
 pub(super) fn slab_preference(out: &mut Out) {
     let Some(c) = out.m.cracking.clone() else {
         return;
@@ -1115,25 +1222,27 @@ pub(super) fn slab_preference(out: &mut Out) {
 pub(super) fn cases(out: &mut Out) {
     let m = out.m;
     out.section("LOAD CASES");
-    // The modal case, as the program writes it: Eigen, or Ritz with its starting loads in order (each with its
-    // cycle limit; `TARGETPAR 0`: no target mass participation).
-    if let Some(c) = &m.modal {
+    // Modal cases in their model order, with each Ritz case's starting loads in order
+    // (`TARGETPAR 0`: no target mass participation).
+    for c in m.modal_cases() {
         let n = out.quoted(&c.id.0);
         let ritz = c.kind == ModalType::Ritz;
-        out.record(
-            "LOADCASE",
-            vec![
-                n.clone(),
-                word("TYPE"),
-                text(if ritz {
-                    "Modal - Ritz"
-                } else {
-                    "Modal - Eigen"
-                }),
-                word("INITCOND"),
-                text("PRESET"),
-            ],
-        );
+        let init = initial_condition(c.stiffness_from.as_ref(), c.stiffness.is_model());
+        let mut head = vec![
+            n.clone(),
+            word("TYPE"),
+            text(if ritz {
+                "Modal - Ritz"
+            } else {
+                "Modal - Eigen"
+            }),
+            word("INITCOND"),
+            out.quoted(init),
+        ];
+        if let Some(source) = &c.mass_source {
+            head.extend([word("MASSSOURCE"), out.quoted(&source.0)]);
+        }
+        out.record("LOADCASE", head);
         if ritz {
             for st in &c.starts {
                 let mut r = vec![n.clone()];
@@ -1186,25 +1295,37 @@ pub(super) fn cases(out: &mut Out) {
                 ],
             );
         }
-        out.report.count("modal cases", 1);
+    }
+    if m.has_modal() {
+        out.report.count("modal cases", m.modal_cases().len());
     }
     for c in &m.load_cases {
         let n = out.quoted(&c.id.0);
-        // A short-term cracked case is a nonlinear static case with the program's cracked option (its text,
-        // 2026-11-22).
-        let (kind, init) = match c.cracked {
-            Some(_) => ("Nonlinear Static", "NONE"),
-            None => ("Linear Static", "PRESET"),
+        if let Some(nonlinear) = c.nonlinear.as_ref().filter(|nl| nl.stages.is_some()) {
+            staged_case(out, c, &n, nonlinear);
+            continue;
+        }
+        // A short-term cracked case is a nonlinear static case with the program's cracked option.
+        let (kind, init) = if let Some(nonlinear) = &c.nonlinear {
+            (
+                "Nonlinear Static",
+                nonlinear
+                    .continue_from
+                    .as_ref()
+                    .map_or("NONE", |id| id.0.as_str()),
+            )
+        } else if c.cracked.is_some() {
+            ("Nonlinear Static", "NONE")
+        } else {
+            (
+                "Linear Static",
+                initial_condition(c.stiffness_from.as_ref(), c.stiffness.is_model()),
+            )
         };
+        let init = out.quoted(init);
         out.record(
             "LOADCASE",
-            vec![
-                n.clone(),
-                word("TYPE"),
-                text(kind),
-                word("INITCOND"),
-                text(init),
-            ],
+            vec![n.clone(), word("TYPE"), text(kind), word("INITCOND"), init],
         );
         for l in &c.loads {
             let p = out.quoted(&l.pattern.0);
@@ -1212,6 +1333,20 @@ pub(super) fn cases(out: &mut Out) {
                 "LOADCASE",
                 vec![n.clone(), word("LOADPAT"), p, word("SF"), number(l.scale)],
             );
+        }
+        let geometry = match c.nonlinear.as_ref().map(|nonlinear| nonlinear.geometry) {
+            Some(Geometry::PDelta) => Some("PDelta"),
+            Some(Geometry::Large) => Some("LargeDispl"),
+            Some(Geometry::None) | None => None,
+        };
+        if let Some(geometry) = geometry {
+            out.record(
+                "LOADCASE",
+                vec![n.clone(), word("NLGEOMTYPE"), text(geometry)],
+            );
+        }
+        if let Some(nonlinear) = &c.nonlinear {
+            pushover(out, &n, nonlinear);
         }
         if let Some(k) = c.cracked {
             out.record(
@@ -1232,6 +1367,7 @@ pub(super) fn cases(out: &mut Out) {
     }
     out.report.count("load cases", m.load_cases.len());
     spectrum_cases(out);
+    super::time::cases(out);
     out.section("LOAD COMBINATIONS");
     for c in &m.load_combinations {
         let n = out.quoted(&c.id.0);
@@ -1239,6 +1375,11 @@ pub(super) fn cases(out: &mut Out) {
             ComboType::LinearAdd => "Linear Add",
             ComboType::Envelope => "Envelope",
             ComboType::Srss => "SRSS",
+            ComboType::Mean => {
+                out.report
+                    .not_written("mean combinations", "the text model has no mean", 1);
+                continue;
+            }
         };
         out.record("COMBO", vec![n.clone(), word("TYPE"), text(kind)]);
         for it in &c.items {
@@ -1258,17 +1399,328 @@ pub(super) fn cases(out: &mut Out) {
         .count("load combinations", m.load_combinations.len());
 }
 
-/// Response spectrum cases on the modal case, as the program writes them (measured 2026-11-21 in its texts of
-/// b63 and b64): `MODALCASE`, one `ACCEL "U1" FUNC "f" SF s [ANGLE a]` record per load (SF an acceleration),
+fn staged_case(out: &mut Out, c: &LoadCase, n: &Token, nonlinear: &NonlinearCase) {
+    let m = out.m;
+    let init = nonlinear
+        .continue_from
+        .as_ref()
+        .map_or("NONE", |id| id.0.as_str());
+    let init = out.quoted(init);
+    out.record(
+        "LOADCASE",
+        vec![
+            n.clone(),
+            word("TYPE"),
+            text("Nonlinear Static Staged Construction"),
+            word("INITCOND"),
+            init,
+        ],
+    );
+    let stages = nonlinear.stages.as_deref().unwrap_or(&[]);
+    for (si, stage) in stages.iter().enumerate() {
+        let sname = stage
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("Stage {}", si + 1));
+        let st_tok = out.quoted(&sname);
+        let mut hdr = vec![n.clone(), word("STAGE"), st_tok.clone()];
+        if stage.days != 0.0 {
+            hdr.push(word("DURATION"));
+            hdr.push(number(stage.days));
+        }
+        hdr.push(word("PROVIDEOUTPUT"));
+        hdr.push(text("Yes"));
+        out.record("LOADCASE", hdr);
+
+        let group_name = |gid: &Id| -> String {
+            if m.groups
+                .iter()
+                .find(|g| &g.id == gid)
+                .is_some_and(|g| is_all_objects_group(m, g))
+            {
+                "All".into()
+            } else {
+                gid.0.clone()
+            }
+        };
+
+        for a in &stage.add {
+            let gn = out.quoted(&group_name(&a.group));
+            let mut rec = vec![
+                n.clone(),
+                word("STAGE"),
+                st_tok.clone(),
+                word("OPERATION"),
+                text("Add Structure"),
+                word("OBJECTTYPE"),
+                text("Group"),
+                word("OBJECTNAME"),
+                gn,
+            ];
+            if a.age != 0.0 {
+                rec.push(word("AGE"));
+                rec.push(number(a.age));
+            }
+            out.record("LOADCASE", rec);
+        }
+        for r in &stage.remove {
+            let gn = out.quoted(&group_name(&r.group));
+            out.record(
+                "LOADCASE",
+                vec![
+                    n.clone(),
+                    word("STAGE"),
+                    st_tok.clone(),
+                    word("OPERATION"),
+                    text("Remove Structure"),
+                    word("OBJECTTYPE"),
+                    text("Group"),
+                    word("OBJECTNAME"),
+                    gn,
+                ],
+            );
+        }
+        for ch in &stage.change {
+            let gn = out.quoted(&group_name(&ch.group));
+            let sec = out.quoted(&ch.section.0);
+            out.record(
+                "LOADCASE",
+                vec![
+                    n.clone(),
+                    word("STAGE"),
+                    st_tok.clone(),
+                    word("OPERATION"),
+                    text("Change Sections"),
+                    word("OBJECTTYPE"),
+                    text("Group"),
+                    word("OBJECTNAME"),
+                    gn,
+                    word("SECTIONTYPE"),
+                    text("Frame"),
+                    word("SECTIONNAME"),
+                    sec,
+                ],
+            );
+            if !ch.drop_loads() && crate::core::stages::stage_change_loaded(m, c, si, &ch.group) {
+                out.report.warnings.push(Warning {
+                    rule: "case.staged.change-keeps-loads".into(),
+                    what: format!(
+                        "staged section change keeping loads ({} / {} / {})",
+                        c.id.0, sname, ch.group.0
+                    ),
+                    effect: "in the text a change of section takes the loads off the parts; OSAB keeps them".into(),
+                    count: 1,
+                });
+            }
+        }
+        for ld in &stage.loads {
+            let (op, obj) = match &ld.on {
+                LoadOn::All | LoadOn::Missing => ("Load Objects", "All".to_string()),
+                LoadOn::Added => ("Load Objects If Added", "All".to_string()),
+                LoadOn::Group(gid) => ("Load Objects", group_name(gid)),
+            };
+            let gn = out.quoted(&obj);
+            let pat = out.quoted(&ld.pattern.0);
+            out.record(
+                "LOADCASE",
+                vec![
+                    n.clone(),
+                    word("STAGE"),
+                    st_tok.clone(),
+                    word("OPERATION"),
+                    text(op),
+                    word("OBJECTTYPE"),
+                    text("Group"),
+                    word("OBJECTNAME"),
+                    gn,
+                    word("LOADTYPE"),
+                    text("Load Pattern"),
+                    word("LOADNAME"),
+                    pat,
+                    word("SF"),
+                    number(ld.scale),
+                ],
+            );
+        }
+    }
+
+    let save_each = nonlinear.save_stages.as_deref() == Some("each");
+    let mut wrote_max_time_steps = false;
+    if save_each {
+        if let Some(steps) = nonlinear.stage_steps.filter(|&s| s > 1) {
+            let max_td = nonlinear.time_steps.unwrap_or(steps);
+            wrote_max_time_steps = true;
+            out.record(
+                "LOADCASE",
+                vec![
+                    n.clone(),
+                    word("RESULTSSAVEDSTAGED"),
+                    text("TwoOrMoreTimesEachStage"),
+                    word("MINSTEPSINSTANTANEOUS"),
+                    Token::Number(steps.to_string()),
+                    word("MAXSTEPSTIMEDEPENDENT"),
+                    Token::Number(max_td.to_string()),
+                ],
+            );
+        } else {
+            out.record(
+                "LOADCASE",
+                vec![n.clone(), word("RESULTSSAVEDSTAGED"), text("EachStageEnd")],
+            );
+        }
+    } else {
+        out.record(
+            "LOADCASE",
+            vec![n.clone(), word("RESULTSSAVEDSTAGED"), text("FinalStageEnd")],
+        );
+        if nonlinear.stage_steps.is_some() {
+            out.report.not_written(
+                "load_cases[].nonlinear.stage_steps",
+                "stage_steps with save_stages \"last\" has no ETABS text spelling: FinalStageEnd written",
+                1,
+            );
+        }
+    }
+
+    if matches!(
+        nonlinear.time_effects,
+        Some(serde_json::Value::Bool(true) | serde_json::Value::Object(_))
+    ) {
+        let mut td_rec = vec![n.clone(), word("TIMEDEPMATPROP"), text("Yes")];
+        if !wrote_max_time_steps {
+            if let Some(ts) = nonlinear.time_steps {
+                td_rec.extend([word("MAXSTEPSTIMEDEPENDENT"), Token::Number(ts.to_string())]);
+            }
+        }
+        out.record("LOADCASE", td_rec);
+        if nonlinear.frame_creep.as_deref() != Some("end_forces") {
+            out.report.note(format!(
+                "case {}: ETABS uses end-force frame creep (frame_creep \"end_forces\"), whereas OSAB uses consistent frame creep",
+                c.id
+            ));
+        }
+        if nonlinear.time_grid.as_deref() != Some("equal") {
+            out.report.note(format!(
+                "case {}: ETABS divides each stage into equal time steps (time_grid \"equal\"), whereas OSAB uses a growing time grid",
+                c.id
+            ));
+        }
+    }
+
+    if nonlinear.geometry == Geometry::PDelta {
+        out.record(
+            "LOADCASE",
+            vec![n.clone(), word("NLGEOMTYPE"), text("PDelta")],
+        );
+    }
+
+    // Note when a case built from an automatic construction sequence is written as a staged case.
+    let looks_like_auto_seq = !stages.is_empty()
+        && stages.iter().enumerate().all(|(si, st)| {
+            st.add.len() == 1
+                && st.remove.is_empty()
+                && st.change.is_empty()
+                && st.add[0]
+                    .group
+                    .0
+                    .starts_with(&format!("{} {}: ", c.id.0, si + 1))
+                && st.add[0].group.0.contains(" to ")
+        });
+    if looks_like_auto_seq {
+        out.report.note(format!(
+            "automatic construction sequence {} is written as a staged construction case",
+            c.id.0
+        ));
+    }
+}
+
+fn pushover(out: &mut Out, name: &Token, nonlinear: &NonlinearCase) {
+    let mut displacement = false;
+    if let Some(control) = &nonlinear.control {
+        let dof = match control.dof {
+            Some(JointDof::UX) => Some("U1"),
+            Some(JointDof::UY) => Some("U2"),
+            Some(JointDof::UZ) => Some("U3"),
+            _ => None,
+        };
+        let point = control
+            .joint
+            .as_ref()
+            .and_then(|joint| out.placed.as_ref()?.point.get(joint));
+        if let Some((dof, (point, story))) = dof.zip(point) {
+            let kind = match control.kind {
+                ControlKind::Displacement => "Monitored",
+                ControlKind::Conjugate => "Conjugate",
+            };
+            out.record(
+                "LOADCASE",
+                vec![
+                    name.clone(),
+                    word("LOADCONTROL"),
+                    text("Displacement"),
+                    word("DISPLTYPE"),
+                    text(kind),
+                    word("MONITOREDDISPL"),
+                    text("Joint"),
+                    word("DISPLMAG"),
+                    number(control.target),
+                    word("DOF"),
+                    text(dof),
+                    word("JOINT"),
+                    text(point),
+                    text(out.story(*story)),
+                ],
+            );
+            displacement = true;
+        } else {
+            out.report.not_written(
+                "load_cases[].nonlinear.control",
+                "only a translational control DOF at a joint in the text has a known spelling",
+                1,
+            );
+        }
+    }
+    if let Some(save) = &nonlinear.save {
+        let mut record = vec![
+            name.clone(),
+            word("RESULTSSAVED"),
+            text("Multiple"),
+            word("MINSAVED"),
+            Token::Number(save.min_steps.to_string()),
+            word("MAXSAVED"),
+            Token::Number(save.max_steps.to_string()),
+        ];
+        if !save.positive_only {
+            record.extend([word("POSITIVEONLY"), text("No")]);
+        }
+        out.record("LOADCASE", record);
+    } else if displacement {
+        out.record(
+            "LOADCASE",
+            vec![name.clone(), word("RESULTSSAVED"), text("Final")],
+        );
+    }
+}
+
+pub(super) fn initial_condition(predecessor: Option<&Id>, model_stiffness: bool) -> &str {
+    predecessor.map_or(if model_stiffness { "PRESET" } else { "NONE" }, |id| {
+        id.0.as_str()
+    })
+}
+
+/// Response spectrum cases on their selected modal case: `MODALCASE`, one `ACCEL "U1" FUNC "f" SF s [ANGLE a]` record per load (SF an acceleration),
 /// `MODECOMBO "SRSS"`/`"ABS"` (CQC: none), `DIRCOMBO "ABS" [DIRSF f]`/`"CQC3"` (SRSS: none; DIRSF 1: none),
 /// `MODALDAMPTYPE "Constant" CONSTDAMP d` and `ECCENRATIOTYPICAL e` (0: none).
 fn spectrum_cases(out: &mut Out) {
     let m = out.m;
-    let Some(modal) = &m.modal else {
+    if !m.has_modal() {
         return;
-    };
-    let modal = out.quoted(&modal.id.0);
+    }
     for c in &m.spectrum_cases {
+        let Some(modal) = m.modal_of(c) else {
+            continue;
+        };
+        let modal = out.quoted(&modal.id.0);
         let n = out.quoted(&c.id.0);
         out.record(
             "LOADCASE",
@@ -1277,7 +1729,7 @@ fn spectrum_cases(out: &mut Out) {
                 word("TYPE"),
                 text("Response Spectrum"),
                 word("MODALCASE"),
-                modal.clone(),
+                modal,
             ],
         );
         for l in &c.loads {

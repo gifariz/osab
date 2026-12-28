@@ -1,0 +1,40 @@
+{
+ "version": 5,
+ "title": "Beam with a prop, four construction stages",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [
+  {"id": "C", "E": 24000000.0, "nu": 0.25, "weight": 0.0}
+ ],
+ "sections": [
+  {"id": "BEAM", "A": 0.12, "I22": 0.0009, "I33": 0.0016, "J": 0.0012, "As2": 0.1, "As3": 0.1},
+  {"id": "PROP", "A": 0.09, "I22": 0.000675, "I33": 0.000675, "J": 0.00114}
+ ],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 3.0},
+  {"id": "2", "x": 4.0, "y": 0.0, "z": 3.0},
+  {"id": "3", "x": 8.0, "y": 0.0, "z": 3.0},
+  {"id": "4", "x": 4.0, "y": 0.0, "z": 0.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": ["ux", "uy", "uz", "rx", "rz"]},
+  {"node": "2", "fix": ["uy", "rx", "rz"]},
+  {"node": "3", "fix": ["uy", "uz", "rx", "rz"]},
+  {"node": "4", "fix": "fixed"}
+ ],
+ "frames": [
+  {"id": "B1", "type": "frame", "nodes": ["1", "2"], "material": "C", "section": "BEAM"},
+  {"id": "B2", "type": "frame", "nodes": ["2", "3"], "material": "C", "section": "BEAM"},
+  {"id": "P", "type": "frame", "nodes": ["4", "2"], "material": "C", "section": "PROP", "releases": {"j": ["M2", "M3"]}}
+ ],
+ "groups": [
+  {"id": "BEAM", "frames": ["B1", "B2"]},
+  {"id": "PROP", "frames": ["P"]}
+ ],
+ "load_patterns": [
+  {"id": "D", "frame_loads": [{"type": "uniform", "frame": "B1", "dir": "Z", "w": -10.0}, {"type": "uniform", "frame": "B2", "dir": "Z", "w": -10.0}]},
+  {"id": "L", "frame_loads": [{"type": "uniform", "frame": "B1", "dir": "Z", "w": -4.0}, {"type": "uniform", "frame": "B2", "dir": "Z", "w": -4.0}]}
+ ],
+ "load_cases": [
+  {"id": "STAGES", "nonlinear": {"save_stages": "each", "stages": [{"name": "DEAD", "add": [{"group": "BEAM"}], "loads": [{"pattern": "D", "on": "all"}]}, {"name": "PROP", "add": [{"group": "PROP"}]}, {"name": "LIVE", "loads": [{"pattern": "L", "on": "all"}]}, {"name": "PROP OUT", "remove": [{"group": "PROP"}]}]}}
+ ]
+}

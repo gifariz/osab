@@ -4,16 +4,19 @@
 //! that definitions come before the objects that use them and objects before their loads. Every section
 //! is looked up in the rules: unknown sections and keywords are left out and reported; ignored and dropped
 //! ones are counted; `Map` records go to their handler, which reads them through [`Rec`] so that every
-//! key it does not take is reported. Objects get OSAB's own new-object names (CONVERTER_PLAN.md,
-//! section 5): the plan objects and their story assignments are numbered once, before the first
+//! key it does not take is reported. Objects get OSAB's own new-object names:
+//! the plan objects and their story assignments are numbered once, before the first
 //! assignment is read ([`objects::number`]).
 
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::model::{Story, MODEL_FORMAT};
+use osab_solver::model::Story;
 use osab_solver::{Id, Model};
 
-use super::{assigns, cases, cracking, loads, objects, options, rules, sections};
+use super::{
+    assigns, cases, cracking, gauges, hinges, loads, objects, options, rules, sections, staged,
+    wall_fibers,
+};
 use crate::core::import_ctx::{drive, report_bad_lines, Held, RuleGroup, RuleRecord};
 use crate::extra::Extra;
 use crate::report::Report;
@@ -43,6 +46,8 @@ pub(super) struct Ctx {
     pub held: Held,
     /// Frame section -> its material.
     pub section_material: HashMap<String, String>,
+    /// Concrete column section bars from `CONCRETE SECTIONS`.
+    pub concrete_sections: HashMap<String, sections::ConcreteColumnBars>,
     pub sections: HashMap<String, usize>,
     pub area_sections: HashMap<String, usize>,
     pub materials: HashMap<String, usize>,
@@ -56,8 +61,14 @@ pub(super) struct Ctx {
     /// Point spring properties, named and unnamed (springs assigned to joints directly).
     pub springs: assigns::Springs,
     pub cases: cases::Cases,
+    pub gauges: gauges::Gauges,
+    pub hinges: hinges::Hinges,
+    pub wall_fibers: wall_fibers::WallFibers,
     pub options: options::Options,
     pub cracking: cracking::Raw,
+    pub time_dep: staged::TimeDepRaw,
+    /// Areas with `MATERIALOVERWRITE "m"`: `(area_index, material_name)`.
+    pub area_material_overwrites: Vec<(usize, String)>,
     /// KDS 41 12 00 wind patterns' widths in the text (`XWIDTH`, `YWIDTH`), by pattern index: compared with
     /// OSAB's at the end.
     pub kds_widths: Vec<(usize, f64, f64, Option<f64>)>,
@@ -154,6 +165,7 @@ pub fn import_full(
         geo: objects::Geometry::default(),
         held: Held::new(true),
         section_material: HashMap::new(),
+        concrete_sections: HashMap::new(),
         sections: HashMap::new(),
         area_sections: HashMap::new(),
         materials: HashMap::new(),
@@ -162,10 +174,15 @@ pub fn import_full(
         catalogue_noted: false,
         encased: HashMap::new(),
         springs: assigns::Springs::default(),
-        cases: cases::Cases::default(),
+        cases: cases::Cases::new(file),
+        gauges: gauges::Gauges::default(),
+        hinges: hinges::Hinges::default(),
+        wall_fibers: wall_fibers::WallFibers::default(),
         cracking: cracking::Raw::default(),
         kds_widths: Vec::new(),
         options: options::Options::default(),
+        time_dep: staged::TimeDepRaw::default(),
+        area_material_overwrites: Vec::new(),
         no_length: extra
             .map(|e| {
                 let mut m: HashMap<(String, String, String), Vec<f64>> = HashMap::new();
@@ -224,6 +241,8 @@ pub fn import_full(
         objects::number(&mut ctx, file);
     }
     report_bad_lines(&mut ctx.report, &file.bad_lines);
+    sections::finish_shell_modifiers(&mut ctx);
+    cases::remove_unsupported_static(&mut ctx);
     cracking::finish(&mut ctx, file);
     finish(&mut ctx);
     if crack_setup {
@@ -231,8 +250,9 @@ pub fn import_full(
     }
 
     let mut model = ctx.model;
-    model.version = Some(MODEL_FORMAT);
+    model.version = Some(model.format_needed());
     model.title = ctx.titles.join(" / ");
+    ctx.report.populate_warnings(&model, rules::warns);
     Ok((model, ctx.report))
 }
 
@@ -319,19 +339,33 @@ fn handle(ctx: &mut Ctx, rec: &mut Rec) {
         "diaphragm" | "pier-name" | "spandrel-name" => sections::names(ctx, rec),
         "material" => sections::material(ctx, rec),
         "frame-section" => sections::frame_section(ctx, rec),
+        "concrete-section" => sections::concrete_section(ctx, rec),
         "shell-prop" | "deck-prop" => sections::shell_prop(ctx, rec),
         "point" | "line" | "area" => objects::connectivity(ctx, rec),
         "group" => objects::group(ctx, rec),
         "link-prop" => objects::link_property(ctx, rec),
+        "link-prop.points" => objects::link_point(ctx, rec),
         "nonprismatic" => sections::nonprismatic(ctx, rec),
+        "hinge-prop" => hinges::property(ctx, rec),
+        "hinge-assign" => hinges::assign(ctx, rec),
+        "hinge-overwrite" => hinges::overwrite(ctx, rec),
+        "area-hinge-assign" => wall_fibers::area_hinge_assign(ctx, rec),
+        "area-wall-reinf" => wall_fibers::area_wall_reinf(ctx, rec),
         "link" => objects::link(ctx, rec),
         "link-assign" => objects::link_assign(ctx, rec),
+        "line-gauge-prop" => gauges::line_prop(ctx, rec),
+        "area-gauge-prop" => gauges::area_prop(ctx, rec),
+        "line-gauge" => gauges::line_object(ctx, rec),
+        "area-gauge" => gauges::area_object(ctx, rec),
+        "line-gauge-assign" => gauges::line_assign(ctx, rec),
+        "area-gauge-assign" => gauges::area_assign(ctx, rec),
         "point-spring" => assigns::point_spring(ctx, rec),
         "area-spring" => assigns::area_spring(ctx, rec),
         "line-spring" => assigns::line_spring(ctx, rec),
         "point-assign" => assigns::point(ctx, rec),
         "line-assign" => assigns::line(ctx, rec),
         "area-assign" => assigns::area(ctx, rec),
+        "area.user-mesh" => assigns::user_mesh(ctx, rec),
         "pattern" => loads::pattern(ctx, rec),
         "point-load" => loads::point(ctx, rec),
         "line-load" => loads::line(ctx, rec),
@@ -340,11 +374,14 @@ fn handle(ctx: &mut Ctx, rec: &mut Rec) {
         "pattern.seismic" => loads::seismic(ctx, rec),
         "pattern.wind" => loads::wind(ctx, rec),
         "pattern.wind.exposure" => loads::wind_exposure(ctx, rec),
-        "options.active-dof" | "options.mesh" | "options.p-delta" => options::analysis(ctx, rec),
+        "options.active-dof" | "options.mesh" | "options.p-delta" | "options.hinges" => {
+            options::analysis(ctx, rec)
+        }
         "mass-source" | "mass-source.load" => options::mass_source(ctx, rec),
         "analysis-model" => options::analysis_model(ctx, rec),
         "function" => cases::function(ctx, rec),
         "case" => cases::case(ctx, rec),
+        "case.auto-construction" => staged::auto_construction(ctx, rec),
         "combo" => cases::combo(ctx, rec),
         id => ctx.report.internal.push(format!(
             "line {}: rule {id} has no handler",
@@ -403,6 +440,11 @@ fn finish(ctx: &mut Ctx) {
     // After the code patterns' own checks: what they leave out is known.
     loads::extra_loads(ctx);
     objects::finish_links(ctx);
+    gauges::finish(ctx);
+    hinges::finish(ctx);
+    wall_fibers::finish(ctx);
+    assigns::finish_material_overwrites(ctx);
+    hinges::finish_fiber_frames(ctx);
     sections::finish_nonprismatic(ctx);
     crate::incomplete_orthotropic(
         &mut ctx.model,
@@ -427,6 +469,7 @@ fn finish(ctx: &mut Ctx) {
             sections.join(", ")
         ));
     }
+    assigns::finish_user_meshes(ctx);
     // Frames and areas left out with their section, and their names.
     let (rf, ra) = (&ctx.geo.removed_frames, &ctx.geo.removed_areas);
     if !rf.is_empty() || !ra.is_empty() {
@@ -462,6 +505,14 @@ fn finish(ctx: &mut Ctx) {
     ctx.model
         .materials
         .retain(|m| !held_materials.contains(&m.id.0));
+    assigns::check_user_meshes(ctx);
+    staged::finish(ctx);
+    staged::finish_time_effects(ctx);
+    crate::core::on_cracked::finish(&mut ctx.model, &mut ctx.report);
+    super::history::fast_refused(ctx);
+    crate::core::cases::finish_large_cases(&mut ctx.model, &mut ctx.report);
+    cases::finish_combos(ctx);
+    crate::core::populate_limit_states(&mut ctx.model, &mut ctx.report);
     let unused: Vec<String> = ctx
         .held
         .definitions

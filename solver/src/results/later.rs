@@ -1,4 +1,4 @@
-//! Results worked out after the run (docs/phases/RESULTS_DESIGN.md): a kind of results of a case from its
+//! Results worked out after the run: a kind of results of a case from its
 //! joint displacements, through the same code the run uses, so the numbers are the same to the last digit.
 //! Nothing is factorized or solved; what the run worked out by solving and the results need besides the
 //! displacements (P-Delta from loads: each frame's axial force and the P-Delta load's displacements; the
@@ -50,12 +50,30 @@ pub struct RunState {
     /// patterns; seismic loads with the period from the modes): results worked out later make those loads again
     /// from them; else empty.
     pub modes: Vec<ModeState>,
+    /// The nonlinear static cases that stopped short of their whole load, with the level reached (their
+    /// loads in recovery are that level of the case's); else empty.
+    pub levels: Vec<(Id, f64)>,
+    /// The end displacements of the nonlinear static cases later cases continue (and of those whose geometric
+    /// stiffness they carry), by id: results worked out later of those cases need them; else empty.
+    pub named: Vec<(Id, Vec<f64>)>,
+}
+
+impl RunState {
+    /// The load level of case `id`'s results: 1 unless it is a nonlinear static case that stopped short.
+    pub fn level(&self, id: &Id) -> f64 {
+        self.levels
+            .iter()
+            .find(|(c, _)| c == id)
+            .map_or(1.0, |(_, l)| *l)
+    }
 }
 
 /// Works out one kind of results of a load case or one-valued combination (by id) from its joint
 /// displacements (every DOF of every joint of the analysis model, in its order, as the case's
 /// `displacements`). The result holds that kind's fields; the others are empty.
-pub type Derive<'a> = dyn Fn(&Id, Kind, &[f64]) -> Result<CaseResults, Error> + 'a;
+/// The last argument is the level of a nonlinear static case's saved step (a case with steps);
+/// None: the level its results are at in the run.
+pub type Derive<'a> = dyn Fn(&Id, Kind, &[f64], Option<f64>) -> Result<CaseResults, Error> + 'a;
 
 /// A results context for a session of requests: `session` is called once with the function that works
 /// results out; the set-up (elements, ties, cuts) lives while it runs.
@@ -82,6 +100,8 @@ pub struct Replay<'a> {
     pub kind: Kind,
     pub state: Option<&'a RunState>,
     pub modes: &'a [ModeState],
+    /// The modes of the modal cases after the first, by modal case (only those spectrum cases use).
+    pub other_modes: &'a [(Id, Vec<ModeState>)],
     /// Per spectrum case with an eccentricity: the displacements under its torques.
     pub torques: &'a [(Id, Vec<f64>)],
     /// A load case's or one-valued combination's displacements, by id.

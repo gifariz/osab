@@ -4,12 +4,15 @@ import { consumeConversion } from "../../model/fileUnits";
 import { withLabels } from "../../model/labels";
 import { EditError, newModel } from "../../model/ops";
 import { withUnits } from "../../model/ops/settings";
+import { consumeStrippedHistory } from "../../model/timeHistory";
 import type { Id, Model } from "../../model/types";
 import { viewOptionsOf } from "../../scene/viewOptions";
 import { unitSystemOf } from "../../units/units";
+import { acceptanceFingerprint } from "./results";
 import { emptySelection, filterSelection, type SelectionKey } from "./selection";
 import { defaultDrawProps } from "./tools";
 import { defaultView } from "./views";
+import { readViewState } from "../viewState";
 import type { SliceCreator, Store } from "../store";
 
 export interface EditOptions {
@@ -36,7 +39,8 @@ export interface DocumentSlice {
   undo(): void;
   redo(): void;
   load(model: Model, fileName: string, filePath: string | null): void;
-  markSaved(fileName: string, filePath: string | null): void;
+  /** The model is saved; `whole` false: something of it is not (its results), so closing it still asks. */
+  markSaved(fileName: string, filePath: string | null, whole?: boolean): void;
 }
 
 export const UNDO_LIMIT = 200;
@@ -73,11 +77,13 @@ export const createDocumentSlice = (model: Model): SliceCreator<DocumentSlice> =
         return true;
       }
       if (next === s.model) return true;
+      const accStale = !keepResults || (s.acceptanceSig !== null && acceptanceFingerprint(next) !== s.acceptanceSig);
       if (options?.undo === false) {
         const hadResults = s.results !== null && !keepResults;
         apply({
           ...(options.markDirty === false ? {} : { dirty: true }),
           ...(keepResults ? {} : { results: null, meshView: null }),
+          ...(accStale ? { acceptance: null, acceptanceSig: null } : {}),
           ...(hadResults ? {
             display: { ...s.display, mode: "model" },
             notice: { text: t("msg.resultsCleared"), level: "info" },
@@ -108,6 +114,7 @@ export const createDocumentSlice = (model: Model): SliceCreator<DocumentSlice> =
         drawProps: defaultDrawProps(next, s.drawProps),
         results: keepResults ? s.results : null,
         meshView: keepResults ? s.meshView : null,
+        ...(accStale ? { acceptance: null, acceptanceSig: null } : {}),
         memberPanel: null,
         highlight: emptySelection,
         display,
@@ -162,10 +169,14 @@ export const createDocumentSlice = (model: Model): SliceCreator<DocumentSlice> =
       const model = withLabels(opened);
       // A file read in other units: say so (it is saved in kN and m).
       const from = consumeConversion();
+      // Obsolete direct-history settings stripped on read: mark dirty and show a sticky notice.
+      const stripped = consumeStrippedHistory();
+      // The views, hidden and selected objects and display settings the file keeps (a results view shows once its results are in).
+      const { display: savedDisplay, ...saved } = readViewState(model);
       replaceModel(model, {
         fileName,
         filePath,
-        dirty: false,
+        dirty: !!stripped,
         past: [],
         future: [],
         selection: emptySelection,
@@ -182,16 +193,34 @@ export const createDocumentSlice = (model: Model): SliceCreator<DocumentSlice> =
         memberPanel: null,
         highlight: emptySelection,
         drawProps: defaultDrawProps(model),
-        display: { ...get().display, mode: "model", caseId: null, loadsPattern: null, options: viewOptionsOf(model.gui?.viewOptions) },
+        display: { ...get().display, caseId: null, loadsPattern: null, ...savedDisplay, mode: "model", options: viewOptionsOf(model.gui?.viewOptions) },
         loadId: get().loadId + 1,
         hidden: emptySelection,
         prevHidden: emptySelection,
+        ...saved,
       });
-      if (from) set({ notice: { text: t("msg.fileConverted", { from }), level: "info" } });
+      const notes: string[] = [];
+      if (from) notes.push(t("msg.fileConverted", { from }));
+      if (stripped) {
+        const list = stripped.cases.length <= 5
+          ? stripped.cases.join(", ")
+          : `${stripped.cases.slice(0, 5).join(", ")} (${stripped.cases.length})`;
+        const key = stripped.constant && stripped.lineSearchOff
+          ? "msg.historyStrippedBoth"
+          : stripped.constant
+            ? "msg.historyStrippedConstant"
+            : "msg.historyStrippedLineSearch";
+        notes.push(t(key, { list }));
+      }
+      set({
+        notice: notes.length
+          ? { text: notes.join(" "), level: "info", ...(stripped ? { sticky: true } : {}) }
+          : null,
+      });
     },
 
-    markSaved(fileName, filePath) {
-      set({ fileName, filePath, dirty: false });
+    markSaved(fileName, filePath, whole = true) {
+      set({ fileName, filePath, dirty: !whole });
     },
   } satisfies DocumentSlice;
 

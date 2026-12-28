@@ -1,3 +1,4 @@
+use super::drawn::some_row_fits;
 use crate::model::lateral::wind::{Exposure, ExposureFrom, WindCode, WindStandard};
 use crate::model::Model;
 
@@ -119,7 +120,7 @@ impl WindCode {
                     exposure from the diaphragms"
                 ));
             }
-            if model.modal.is_none() {
+            if !model.has_modal() {
                 return Err(format!("{what}: the wind response needs a modal case"));
             }
         }
@@ -149,7 +150,7 @@ impl WindCode {
 
     /// Checks the modal case and standard the high-rise and flexible-building options need.
     fn check_modal_needs(&self, model: &Model, what: &str) -> Result<(), String> {
-        if self.high_rise && (self.across || self.torsion) && model.modal.is_none() {
+        if self.high_rise && (self.across || self.torsion) && !model.has_modal() {
             return Err(format!(
                 "{what}: a high-rise building's across-wind and torsional loads need a modal case"
             ));
@@ -159,7 +160,7 @@ impl WindCode {
                 "{what}: a flexible building's gust factor is for KDS 41 12 00 wind loads"
             ));
         }
-        if self.flexible && self.gd.is_none() && model.modal.is_none() {
+        if self.flexible && self.gd.is_none() && !model.has_modal() {
             return Err(format!(
                 "{what}: a flexible building's gust factor needs a modal case"
             ));
@@ -328,21 +329,17 @@ impl WindCode {
         Ok(())
     }
 
-    /// Checks the user's exposure widths: known story and diaphragm, sizes 0 or more.
+    /// Checks the user's exposure widths: sizes 0 or more. Rows of a story or a diaphragm the model does not have are
+    /// left out with a note ([`crate::loads::left_over_rows`]) while others fit; when none does, the pattern would make no
+    /// wind loads at all.
     fn check_widths(&self, model: &Model, what: &str) -> Result<(), String> {
+        let rows: Vec<_> = self
+            .widths
+            .iter()
+            .map(|w| (&w.story, &w.diaphragm))
+            .collect();
+        some_row_fits(&rows, model, what, "exposure widths")?;
         for w in &self.widths {
-            if !model.stories.iter().any(|s| s.id == w.story) {
-                return Err(format!(
-                    "{what}: exposure width at unknown story {}",
-                    w.story
-                ));
-            }
-            if !model.diaphragms.iter().any(|d| d.id == w.diaphragm) {
-                return Err(format!(
-                    "{what}: exposure width on unknown diaphragm {}",
-                    w.diaphragm
-                ));
-            }
             if ![w.width, w.depth, w.x, w.y].iter().all(|v| v.is_finite())
                 || w.width < 0.0
                 || w.depth < 0.0

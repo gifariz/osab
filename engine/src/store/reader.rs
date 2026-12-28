@@ -9,29 +9,52 @@ use serde_json::Value;
 
 use super::format::{
     decode, engine, fields, floats, io, kind_name, model_hash, record_crc, unseal, CaseEntry,
-    Index, Unsealed, M_TAG, P_TAG, T_TAG, U_TAG, VERSION,
+    Index, Unsealed, M_TAG, P_TAG, T_TAG, U_TAG, VERSION, VERSION_COMPONENTS, VERSION_HISTORY,
+    VERSION_STEPS,
 };
+use super::steps::{HistoryColumn, StepInfo, StepRow, H_TAG, S_TAG};
 use super::writer::put_block;
 
 /// A results folder opened for reading, and for storing kinds worked out later.
 pub struct Stored {
     dir: PathBuf,
-    index: Index,
+    pub(super) stamp: super::stamp::Stamp,
+    pub(super) index: Index,
     /// Per kind: each case's stored block (offset, length).
     blocks: HashMap<Kind, HashMap<usize, (u64, u64)>>,
     open: HashMap<Kind, (std::fs::File, std::fs::File, u64)>,
 }
 
 impl Stored {
-    /// Opens a folder made by this program version for the model it holds.
+    /// Opens a folder made by this program version for the model it holds. A folder whose run did not finish
+    /// (its index written while the run went on) is refused: [`Stored::open_partial`] reads what it stored.
     pub fn open(dir: &Path) -> Result<Stored, String> {
+        let s = Stored::open_partial(dir)?;
+        if s.index.partial {
+            return Err(format!(
+                "{}: the run did not finish ({} of its cases stored): run the analysis again",
+                dir.display(),
+                s.index.cases.len()
+            ));
+        }
+        Ok(s)
+    }
+
+    /// [`Stored::open`], also for a folder whose run did not finish (a crash, a run stopped by an error): the
+    /// cases its index lists can be read (their displacements and stored blocks); what needs the end of the
+    /// run (its summary, its modes and P-Delta state, kinds worked out later) is refused.
+    pub fn open_partial(dir: &Path) -> Result<Stored, String> {
+        Self::stamped(dir, Self::read_folder)
+    }
+
+    fn read_folder(dir: &Path) -> Result<Stored, String> {
         let index_path = dir.join("index.json");
         let text = std::fs::read_to_string(&index_path).map_err(|e| io("read", &index_path, e))?;
         let index: Index = serde_json::from_str(&text)
             .map_err(|_| format!("{}: not a results folder of this format", dir.display()))?;
-        if index.version != VERSION {
+        if ![VERSION, VERSION_STEPS, VERSION_HISTORY, VERSION_COMPONENTS].contains(&index.version) {
             return Err(format!(
-                "{}: results folder format {} (made by another version of OSAB), this version reads format {VERSION} only: run the analysis again",
+                "{}: results folder format {} (made by another version of OSAB), this version reads formats {VERSION} to {VERSION_HISTORY} and {VERSION_COMPONENTS} only: run the analysis again",
                 dir.display(),
                 index.version
             ));
@@ -46,15 +69,44 @@ impl Stored {
         }
         let mut s = Stored {
             dir: dir.to_path_buf(),
+            stamp: Default::default(),
             index,
             blocks: HashMap::new(),
             open: HashMap::new(),
         };
-        if model_hash(&s.model()?) != s.index.model_hash {
+        let model = s.model()?;
+        if model_hash(&model) != s.index.model_hash {
             return Err(format!(
                 "{}: the model was changed: run the analysis again",
                 dir.display()
             ));
+        }
+        for case in &mut s.index.cases {
+            if let Some(info) = case
+                .steps
+                .as_ref()
+                .filter(|i| i.coordinate == super::Coordinate::Stage)
+            {
+                #[derive(serde::Deserialize)]
+                struct Names {
+                    stages: Vec<String>,
+                }
+                let path = dir.join(&info.folder).join("steps.json");
+                // Snapshot rows remain usable even if their optional labels are lost.
+                let count = model
+                    .load_cases
+                    .iter()
+                    .find(|c| c.id.0 == case.id)
+                    .map_or(0, |c| c.stages().len());
+                case.stage_names = std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Names>(&bytes).ok())
+                    .map(|names| names.stages)
+                    .filter(|names| {
+                        names.len() == count && names.iter().all(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| (1..=count).map(|i| format!("stage {i}")).collect());
+            }
         }
         for kind in Kind::ALL {
             s.blocks.insert(kind, s.read_index(kind));
@@ -138,6 +190,232 @@ impl Stored {
         }
     }
 
+    /// Per index entry, whether its case's results still hold for `model` (an edit of the model the folder
+    /// was made for): its fingerprint ([`super::fingerprints`]) is the same in both. A case `model` lacks does not.
+    pub fn kept(&self, model: &Model) -> Result<Vec<bool>, String> {
+        let old = super::fingerprints(&self.model()?);
+        let new = super::fingerprints(model);
+        Ok(self
+            .index
+            .cases
+            .iter()
+            .map(|c| {
+                old.cases
+                    .get(&c.id)
+                    .is_some_and(|f| new.cases.get(&c.id) == Some(f))
+            })
+            .collect())
+    }
+
+    /// The steps of the case of entry `case` (one of its two entries, maximum or minimum), when it has steps.
+    fn step_info(&self, case: usize) -> Result<&StepInfo, String> {
+        self.index
+            .cases
+            .get(case)
+            .and_then(|c| c.steps.as_ref())
+            .ok_or_else(|| format!("case {}: it has no steps", self.case_name(case)))
+    }
+
+    /// The step table of a case with steps (`case`: either of its entries), in the order the run saved them.
+    pub fn steps(&self, case: usize) -> Result<Vec<StepRow>, String> {
+        let info = self.step_info(case)?;
+        let id = &self.index.cases[case].id;
+        let name = |k: usize| format!("saved step {} of case {id}", k + 1);
+        let file = format!("{}/steps.bin", info.folder);
+        (0..info.count)
+            .map(|k| {
+                let v = self.record(&file, S_TAG, Some(6), k, &name)?;
+                StepRow::from_values(&v).ok_or_else(|| {
+                    format!(
+                        "{}: {}: not a step (the file is damaged)",
+                        self.dir.join(&file).display(),
+                        name(k)
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The histories of a case with steps: their columns and, per saved step, one value per column (none
+    /// when the case has no histories).
+    pub fn history(&self, case: usize) -> Result<(Vec<HistoryColumn>, Vec<Vec<f64>>), String> {
+        let info = self.step_info(case)?;
+        let path = self.dir.join(&info.folder).join("hist.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let columns: Vec<HistoryColumn> =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let id = &self.index.cases[case].id;
+        let name = |k: usize| format!("the histories of saved step {} of case {id}", k + 1);
+        let file = format!("{}/hist.bin", info.folder);
+        let rows = (0..info.count)
+            .map(|k| self.record(&file, H_TAG, Some(columns.len()), k, &name))
+            .collect::<Result<_, _>>()?;
+        Ok((columns, rows))
+    }
+
+    /// A history case's modal coordinates: the modes' numbers, then per saved
+    /// step q, its rate and its acceleration of each mode (3 x modes values). None for another case with steps.
+    #[allow(clippy::type_complexity)]
+    pub fn modal(&self, case: usize) -> Result<Option<(Vec<usize>, Vec<Vec<f64>>)>, String> {
+        let info = self.step_info(case)?;
+        let path = self.dir.join(&info.folder).join("modal.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Ok(None);
+        };
+        #[derive(serde::Deserialize)]
+        struct Modes {
+            modes: Vec<usize>,
+        }
+        let modes: Modes =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let id = &self.index.cases[case].id;
+        let name = |k: usize| format!("the modal coordinates of saved step {} of case {id}", k + 1);
+        let file = format!("{}/modal.bin", info.folder);
+        let rows = (0..info.count)
+            .map(|k| {
+                self.record(
+                    &file,
+                    super::steps::Q_TAG,
+                    Some(3 * modes.modes.len()),
+                    k,
+                    &name,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Some((modes.modes, rows)))
+    }
+
+    /// The displacements of saved step `n` of a history case (every joint DOF of the analysis model): its
+    /// snapshot's when it has one, else the shapes of the modes it used times its modal coordinates there
+    ///.
+    pub fn step_displacements(&self, case: usize, n: usize) -> Result<Vec<f64>, String> {
+        // A snapshot is read as it is (nothing else of the case needed).
+        let rows = self.steps(case)?;
+        if rows.get(n).is_some_and(StepRow::snapshot) {
+            let k = rows[..n].iter().filter(|r| r.snapshot()).count();
+            return self.snapshot(case, k);
+        }
+        self.step_basis(case)?.displacements(self, case, n)
+    }
+
+    /// What every saved step of a case with steps is made from, read once (a window showing many steps keeps it):
+    /// its rows, and for a history case the modes it used, their modal coordinates per row and their shapes.
+    pub fn step_basis(&self, case: usize) -> Result<StepBasis, String> {
+        let rows = self.steps(case)?;
+        let id = self.index.cases[case].id.clone();
+        let Some((modes, q)) = self.modal(case)? else {
+            return Ok(StepBasis {
+                id,
+                rows,
+                q: Vec::new(),
+                shapes: Vec::new(),
+                joints: self.index.joints,
+                modal: false,
+            });
+        };
+        let model = self.run_model()?;
+        let hc = model
+            .history_cases
+            .iter()
+            .find(|c| c.id.0 == id)
+            .ok_or_else(|| format!("case {id}: not a history case"))?;
+        let modal = match &hc.modal {
+            Some(m) => model.modal_case(m),
+            None => model.first_modal(),
+        }
+        .ok_or_else(|| format!("case {id}: its modal case is not in the model"))?;
+        let states = if model.first_modal().is_some_and(|f| f.id == modal.id) {
+            self.mode_states()?
+        } else {
+            self.other_mode_states()?
+                .into_iter()
+                .find(|(m, _)| *m == modal.id)
+                .map(|(_, s)| s)
+                .unwrap_or_default()
+        };
+        let shapes = modes
+            .iter()
+            .map(|number| {
+                states
+                    .get(number - 1)
+                    .map(|s| s.shape.clone())
+                    .ok_or_else(|| {
+                        format!("case {id}: the shapes of its modes are not in the folder")
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(StepBasis {
+            id,
+            rows,
+            q,
+            shapes,
+            joints: self.index.joints,
+            modal: true,
+        })
+    }
+
+    /// The displacements of snapshot `k` (the k-th saved step with a snapshot, from 0) of a case with steps.
+    pub fn snapshot(&self, case: usize, k: usize) -> Result<Vec<f64>, String> {
+        let info = self.step_info(case)?;
+        let id = &self.index.cases[case].id;
+        let name = |k: usize| format!("the displacements of snapshot {} of case {id}", k + 1);
+        let file = format!("{}/u.bin", info.folder);
+        self.record(&file, U_TAG, Some(6 * self.index.joints), k, &name)
+    }
+
+    /// A stored kind of snapshot `k` of a case with steps, as JSON (None when not stored).
+    pub fn snapshot_block(
+        &self,
+        case: usize,
+        k: usize,
+        kind: Kind,
+    ) -> Result<Option<Value>, String> {
+        let info = self.step_info(case)?;
+        let dir = self.dir.join(&info.folder);
+        let name = kind_name(kind);
+        let (bin, idx) = (
+            dir.join(format!("{name}.bin")),
+            dir.join(format!("{name}.idx")),
+        );
+        let len = std::fs::metadata(&bin).map_or(0, |m| m.len());
+        let text = std::fs::read_to_string(&idx).unwrap_or_default();
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        let mut at = None;
+        for line in whole.lines() {
+            let p: Vec<u64> = line.split(' ').filter_map(|x| x.parse().ok()).collect();
+            if let [s, a, n] = p[..] {
+                if s as usize == k && a + n <= len {
+                    at = Some((a, n));
+                }
+            }
+        }
+        let Some((a, n)) = at else {
+            return Ok(None);
+        };
+        let mut f = std::fs::File::open(&bin).map_err(|e| io("read", &bin, e))?;
+        f.seek(SeekFrom::Start(a))
+            .map_err(|e| io("read", &bin, e))?;
+        let mut bytes = vec![0u8; n as usize];
+        f.read_exact(&mut bytes).map_err(|e| io("read", &bin, e))?;
+        let what = format!(
+            "{}: the {name} block of snapshot {} of case {}",
+            bin.display(),
+            k + 1,
+            self.index.cases[case].id
+        );
+        match unseal(&bytes, k, kind) {
+            Unsealed::Payload(p) => decode(p).map(Some).map_err(|e| format!("{what}: {e}")),
+            Unsealed::Damaged => Err(format!(
+                "{what}: its check sum does not match (the file is damaged)"
+            )),
+            _ => Err(format!(
+                "{what}: not the block of that snapshot (the folder is damaged)"
+            )),
+        }
+    }
+
     pub fn joints(&self) -> usize {
         self.index.joints
     }
@@ -158,21 +436,39 @@ impl Stored {
     }
 
     /// The model as the run analysed it: when its modal case failed, the run went on without that case
-    /// and the response spectrum cases (`osab_solver::analyze_each`), and the cases listed here are that
-    /// run's. Results worked out later replay this model, so they meet the same cases in the same order.
+    /// and the response spectrum cases (`osab_solver::analyze_each`); cases the run did not analyse
+    /// (`osab_solver::not_analysed`) were left out; the cases listed here are that run's. Results worked
+    /// out later replay this model, so they meet the same cases in the same order.
     pub fn run_model(&self) -> Result<Model, String> {
         let mut model = self.model()?;
         let summary = self.summary()?;
         for f in summary["failed"].as_array().into_iter().flatten() {
             if let Some(case) = f["case"].as_str() {
-                model = osab_solver::without_modal(&model, &osab_solver::Id(case.to_string()));
+                model = osab_solver::without_failed(&model, &osab_solver::Id(case.to_string()));
             }
         }
         Ok(model)
     }
 
+    /// Whether the run did not finish (opened by [`Stored::open_partial`]).
+    pub fn partial(&self) -> bool {
+        self.index.partial
+    }
+
+    /// An error for what needs the end of the run, in a folder whose run did not finish.
+    fn finished(&self) -> Result<(), String> {
+        if self.index.partial {
+            return Err(format!(
+                "{}: the run did not finish: its stored cases can be read, nothing else (run the analysis again)",
+                self.dir.display()
+            ));
+        }
+        Ok(())
+    }
+
     /// The run's summary (cases with their heads only).
     pub fn summary(&self) -> Result<Value, String> {
+        self.finished()?;
         let path = self.dir.join("summary.json");
         let text = std::fs::read_to_string(&path).map_err(|e| io("read", &path, e))?;
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -225,7 +521,8 @@ impl Stored {
             .and_then(|b| b.checked_add(8))
             .filter(|_| stored_per > 0)
             .ok_or_else(|| damaged("the file's head is damaged"))?;
-        if !(len - 16).is_multiple_of(stride) {
+        // A run that did not finish may have left part of a record after the last case its index names.
+        if !self.index.partial && !(len - 16).is_multiple_of(stride) {
             return Err(damaged(
                 "the file's length does not fit its records (it was cut short)",
             ));
@@ -257,8 +554,29 @@ impl Stored {
 
     /// A case's displacements: UX..RZ of every analysis joint, in `joint_ids` order.
     pub fn displacements(&self, case: usize) -> Result<Vec<f64>, String> {
+        if self
+            .index
+            .cases
+            .get(case)
+            .is_some_and(|c| !c.keeps("primary"))
+        {
+            return Ok(Vec::new());
+        }
         let name = |k: usize| format!("the displacements of case {}", self.case_name(k));
         self.record("u.bin", U_TAG, Some(6 * self.index.joints), case, &name)
+    }
+
+    /// The displacements at the end of a case, from which the cases go on that continue it or use its stiffness. The
+    /// entries of a case with saved steps are its largest and smallest values, so its last step is the end.
+    pub fn end_displacements(&self, id: &str) -> Result<Vec<f64>, String> {
+        let k = self
+            .case_number(id)
+            .ok_or_else(|| format!("{id}: no stored displacements"))?;
+        let c = &self.index.cases[k];
+        match &c.steps {
+            Some(s) if s.count > 0 && c.keeps("primary") => self.step_displacements(k, s.count - 1),
+            _ => self.displacements(k),
+        }
     }
 
     /// A mode's shape, as the displacements.
@@ -268,8 +586,10 @@ impl Stored {
     }
 
     /// The run's state for results worked out later (P-Delta from loads, floors plated after the
-    /// factorization, the modes when its wind loads need them), when it has one.
+    /// factorization, the modes when its wind loads need them, the levels of nonlinear static cases that
+    /// stopped short), when it has one.
     pub fn run_state(&self) -> Result<Option<RunState>, String> {
+        self.finished()?;
         let mut state = RunState::default();
         let path = self.dir.join("pdelta.bin");
         let pdelta = std::fs::read(&path).ok();
@@ -307,7 +627,25 @@ impl Stored {
         if osab_solver::wind::needs_modes(&model) || osab_solver::seismic::needs_modes(&model) {
             state.modes = self.mode_states()?;
         }
-        Ok((pdelta.is_some() || plated.is_some() || !state.modes.is_empty()).then_some(state))
+        // Nonlinear static cases that stopped short: their level (their loads in recovery).
+        for c in &self.index.cases {
+            if let Some(level) = c.level.filter(|l| *l != 1.0) {
+                state.levels.push((osab_solver::Id(c.id.clone()), level));
+            }
+        }
+        // The end displacements of the nonlinear static cases later cases continue: the stored ones.
+        for id in osab_solver::named_cases(&model) {
+            if self.case_number(&id.0).is_some() {
+                let u = self.end_displacements(&id.0)?;
+                state.named.push((id, u));
+            }
+        }
+        Ok((pdelta.is_some()
+            || plated.is_some()
+            || !state.modes.is_empty()
+            || !state.levels.is_empty()
+            || !state.named.is_empty())
+        .then_some(state))
     }
 
     /// The run's modes as spectrum cases need them (shapes from `modes.bin`, the rest from the summary).
@@ -328,6 +666,92 @@ impl Stored {
                     static_mode: m["static_mode"].as_bool().unwrap_or(false),
                     shape: self.mode_shape(i)?,
                 })
+            })
+            .collect()
+    }
+
+    /// The modal cases after the first, by id, with their modes' count (the index's order).
+    pub fn other_modal_cases(&self) -> Vec<(String, usize)> {
+        self.index
+            .other_modes
+            .iter()
+            .map(|o| (o.id.clone(), o.modes))
+            .collect()
+    }
+
+    /// Mode `mode` (from 0) of the `k`-th modal case after the first (from 0, the index's order): its shape,
+    /// as the displacements.
+    pub fn other_mode_shape(&self, k: usize, mode: usize) -> Result<Vec<f64>, String> {
+        let id = self
+            .index
+            .other_modes
+            .get(k)
+            .map_or_else(|| format!("number {}", k + 2), |o| o.id.clone());
+        let name = |m: usize| format!("the shape of mode {} of modal case {id}", m + 1);
+        let file = format!("modes/{}.bin", k + 1);
+        self.record(&file, M_TAG, Some(6 * self.index.joints), mode, &name)
+    }
+
+    /// The buckling cases, by id, with their modes' count (the index's order).
+    pub fn buckling_cases(&self) -> Vec<(String, usize)> {
+        self.index
+            .buckling
+            .iter()
+            .map(|o| (o.id.clone(), o.modes))
+            .collect()
+    }
+
+    /// Mode `mode` (from 0) of the `k`-th buckling case (from 0, the index's order): its shape, as the
+    /// displacements.
+    pub fn buckling_shape(&self, k: usize, mode: usize) -> Result<Vec<f64>, String> {
+        let id = self
+            .index
+            .buckling
+            .get(k)
+            .map_or_else(|| format!("number {}", k + 1), |o| o.id.clone());
+        let name = |m: usize| format!("the shape of mode {} of buckling case {id}", m + 1);
+        let file = format!("buckling/{}.bin", k + 1);
+        self.record(&file, M_TAG, Some(6 * self.index.joints), mode, &name)
+    }
+
+    /// The modes of the modal cases after the first, by modal case, as spectrum cases on them need them
+    /// (shapes from `modes/<k>.bin`, the rest from the summary's `other_modal`).
+    pub fn other_mode_states(&self) -> Result<Vec<(osab_solver::Id, Vec<ModeState>)>, String> {
+        if self.index.other_modes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let summary = self.summary()?;
+        let num = |v: &Value| v.as_f64().unwrap_or(0.0);
+        self.index
+            .other_modes
+            .iter()
+            .enumerate()
+            .map(|(k, o)| {
+                let head = summary["other_modal"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|m| m["id"] == o.id.as_str()))
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: modal case {} is not in the summary (the folder is damaged)",
+                            self.dir.display(),
+                            o.id
+                        )
+                    })?;
+                let modes = head["modes"].as_array().map_or(&[][..], Vec::as_slice);
+                let states = modes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        Ok(ModeState {
+                            period: num(&m["period"]),
+                            eigenvalue: num(&m["eigenvalue"]),
+                            participation: std::array::from_fn(|d| num(&m["participation"][d])),
+                            static_mode: m["static_mode"].as_bool().unwrap_or(false),
+                            shape: self.other_mode_shape(k, i)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok((osab_solver::Id(o.id.clone()), states))
             })
             .collect()
     }
@@ -409,11 +833,15 @@ impl Stored {
     /// out again they would take the uncracked one), stay an error.
     pub fn readable_block(&mut self, case: usize, kind: Kind) -> Result<Option<Value>, String> {
         match self.block(case, kind) {
-            Err(e) if kind != Kind::Primary && self.index.cases[case].cracked => Err(format!(
-                "{e}; case {}: a cracked case's results are made by its run only: run the analysis again",
-                self.case_name(case)
-            )),
+            Err(e) if kind != Kind::Primary && self.index.cases[case].made_by_run() => {
+                Err(format!(
+                    "{e}; case {}: {}: run the analysis again",
+                    self.case_name(case),
+                    self.index.cases[case].made_by_run_only()
+                ))
+            }
             Err(e) if kind != Kind::Primary => {
+                self.still_there()?;
                 self.log(&format!(
                     "the stored {} of case {} could not be read ({e}): worked out again (a disk that damages files?)",
                     kind_name(kind),
@@ -439,6 +867,9 @@ impl Stored {
     /// written does not stop the request.
     pub fn log(&self, line: &str) {
         eprintln!("results folder {}: {line}", self.dir.display());
+        if self.still_there().is_err() {
+            return;
+        }
         let path = self.dir.join("log.txt");
         let written = std::fs::OpenOptions::new()
             .create(true)
@@ -452,6 +883,7 @@ impl Stored {
 
     /// Stores a kind of a case worked out later.
     pub fn put(&mut self, case: usize, kind: Kind, c: &CaseResults) -> Result<(), String> {
+        self.still_there()?;
         let before = self.open.get(&kind).map(|o| o.2).unwrap_or_else(|| {
             std::fs::metadata(self.dir.join(format!("{}.bin", kind_name(kind))))
                 .map_or(0, |m| m.len())
@@ -467,13 +899,15 @@ impl Stored {
     }
 
     /// Deletes every stored kind but `primary` (the displacements and primary blocks stay), except the
-    /// kinds of cracked cases (made by the run with their cracked stiffness: kept).
+    /// kinds of cracked cases (made by the run with their cracked stiffness: kept) and of the maximum and
+    /// minimum of cases with steps (made over their steps: kept).
     pub fn delete_derived(&mut self) -> Result<(), String> {
+        self.still_there()?;
         self.open.clear();
         for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Primary) {
             let mut kept = Vec::new();
             for (k, c) in self.index.cases.iter().enumerate() {
-                if c.cracked {
+                if c.made_by_run() {
                     if let Some(v) = self.block(k, kind)? {
                         kept.push((k, v));
                     }
@@ -503,6 +937,62 @@ impl Stored {
             self.blocks.insert(kind, self.read_index(kind));
             deleted?;
         }
+        let acc = self.dir.join("acceptance.json");
+        if acc.exists() {
+            std::fs::remove_file(&acc).map_err(|e| io("delete", &acc, e))?;
+        }
         Ok(())
+    }
+}
+
+/// What the saved steps of a case are made from ([`Stored::step_basis`]): a step with a snapshot is read from
+/// it, another is its modal coordinates times the modes' shapes.
+#[derive(Debug, Clone)]
+pub struct StepBasis {
+    id: String,
+    rows: Vec<StepRow>,
+    q: Vec<Vec<f64>>,
+    shapes: Vec<Vec<f64>>,
+    joints: usize,
+    modal: bool,
+}
+
+impl StepBasis {
+    /// How many saved steps the case has.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The displacements of saved step `n` (every joint DOF): its snapshot's (read from `folder`, case `case`),
+    /// else the modes' shapes times its modal coordinates.
+    pub fn displacements(
+        &self,
+        folder: &Stored,
+        case: usize,
+        n: usize,
+    ) -> Result<Vec<f64>, String> {
+        let id = &self.id;
+        let row = self
+            .rows
+            .get(n)
+            .ok_or_else(|| format!("case {id}: no saved step {n}"))?;
+        if row.snapshot() {
+            let k = self.rows[..n].iter().filter(|r| r.snapshot()).count();
+            return folder.snapshot(case, k);
+        }
+        if !self.modal {
+            return Err(format!("case {id}: its steps keep no modal coordinates"));
+        }
+        let mut u = vec![0.0f64; 6 * self.joints];
+        for (shape, qi) in self.shapes.iter().zip(&self.q[n]) {
+            for (x, s) in u.iter_mut().zip(shape) {
+                *x += qi * s;
+            }
+        }
+        Ok(u)
     }
 }

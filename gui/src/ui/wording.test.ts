@@ -1,4 +1,4 @@
-// Walk-through item 12 (2026-11-29): the status bar's selection is singular for one ("1 frame"), and Cracking
+// The status bar's selection is singular for one ("1 frame"), and Cracking
 // Settings gives the bar modulus' default in the model's display unit, the one beside the field.
 
 import { describe, expect, it } from "vitest";

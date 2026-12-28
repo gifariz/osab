@@ -24,7 +24,9 @@ pub(super) fn one_case(
     m.load_cases = vec![c];
     m.load_combinations.clear();
     m.spectrum_cases.clear();
-    m.modal = None;
+    m.buckling_cases.clear();
+    m.history_cases.clear();
+    m.clear_modal();
     m.not_run.clear();
     let (areas, frames) = modifiers(model, elems, factors);
     for (i, md) in areas {
@@ -38,7 +40,7 @@ pub(super) fn one_case(
 
 type Modifiers = (Vec<(usize, AreaModifiers)>, Vec<(usize, FrameModifiers)>);
 
-fn modifiers(model: &Model, elems: &[Element], factors: &[[f64; 2]]) -> Modifiers {
+pub(super) fn modifiers(model: &Model, elems: &[Element], factors: &[[f64; 2]]) -> Modifiers {
     let mut areas = Vec::new();
     let mut frames = Vec::new();
     for (e, f) in elems.iter().zip(factors) {
@@ -268,7 +270,9 @@ pub(super) fn solve_case(
         (n, worst.0, elems[worst.1].id(model).clone())
     };
     // The analyses differ only in the floors' stiffness values: their equation order is made once.
-    let (inner, _legacy_orders) = options.case_orders();
+    let (mut inner, _legacy_orders) = options.case_orders();
+    // The analyses of the series write nothing to the run log: the case's line says how many there were.
+    inner.log = Default::default();
     let mut factors = vec![[1.0, 1.0]; elems.len()];
     let mut previous: Option<Vec<f64>> = None;
     let mut previous_uz: Option<Vec<f64>> = None;

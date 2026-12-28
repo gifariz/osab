@@ -1,6 +1,7 @@
 use crate::model::{
-    coords, Area, AreaCardinal, AreaModifiers, Frame, FrameModifiers, Material, MaterialType,
-    Model, Node, Nonprismatic, NonprismaticPart, NonprismaticSegment, Section, SlabType,
+    coords, Area, AreaCardinal, AreaModifiers, Frame, FrameModifiers, InsertionOffsets, Material,
+    MaterialType, Model, Node, Nonprismatic, NonprismaticPart, NonprismaticSegment, Section,
+    SlabType,
 };
 
 impl Material {
@@ -298,7 +299,10 @@ impl Model {
     /// (at `a` and `b`) to the element's ends (the section's centroid), global. None: the element runs
     /// between the joints (no insertion point, or one that moves the drawing only).
     pub fn frame_arms(&self, f: &Frame, a: [f64; 3], b: [f64; 3]) -> Option<[[f64; 3]; 2]> {
-        let ins = f.insertion.as_ref().filter(|i| i.transform)?;
+        let ins = f
+            .insertion
+            .as_ref()
+            .filter(|i| i.transform && self.insertion_offsets == InsertionOffsets::AsAssigned)?;
         let sec = self.section(&f.section)?;
         let ax = crate::axes::local_axes(a, b, f.angle);
         let centroid = sec.centroid_offset.unwrap_or([0.0; 2]);
@@ -328,7 +332,9 @@ impl Model {
     /// Rigid arm of an area whose insertion point changes its stiffness: from each joint to the
     /// shell's mid-plane (along local 3 `axis3`), global. None: the mid-plane is the plane of the joints.
     pub fn area_arm(&self, a: &Area, axis3: [f64; 3]) -> Option<[f64; 3]> {
-        let ins = a.insertion.filter(|i| i.transform)?;
+        let ins = a
+            .insertion
+            .filter(|i| i.transform && self.insertion_offsets == InsertionOffsets::AsAssigned)?;
         let t = self.area_section(&a.section)?.thickness;
         let s = match ins.point {
             AreaCardinal::Top => -0.5,

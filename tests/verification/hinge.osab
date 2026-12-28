@@ -1,0 +1,32 @@
+{
+ "version": 5,
+ "title": "Cantilever with a bending hinge",
+ "units": {"force": "kN", "length": "m"},
+ "mesh": "off",
+ "materials": [
+  {"id": "S", "E": 200000000.0, "nu": 0.3}
+ ],
+ "sections": [
+  {"id": "B", "A": 0.01, "I22": 4.5e-05, "I33": 4.5e-05, "J": 1e-05}
+ ],
+ "hinge_properties": [
+  {"id": "H", "type": "moment-rotation", "direction": "M3", "relative": {"moment": false, "rotation": false}, "points": [[0, 60], [0.04, 66], [0.06, 12], [0.1, 12]], "beyond_last": "extrapolate", "hysteresis": "kinematic"}
+ ],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 0.0},
+  {"id": "2", "x": 3.0, "y": 0.0, "z": 0.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"},
+  {"node": "2", "fix": ["uy", "rx", "rz"]}
+ ],
+ "frames": [
+  {"id": "B", "type": "frame", "nodes": ["1", "2"], "material": "S", "section": "B", "hinges": [{"property": "H", "at": 0.0}]}
+ ],
+ "load_patterns": [
+  {"id": "P", "node_loads": [{"node": "2", "fz": -1.0}]}
+ ],
+ "load_cases": [
+  {"id": "PUSH", "loads": [{"pattern": "P"}], "nonlinear": {"control": {"type": "displacement", "joint": "2", "dof": "UZ", "target": -0.25}, "events": "on", "tolerance": 1e-09, "save": {"min_steps": 25, "max_steps": 200}}}
+ ]
+}

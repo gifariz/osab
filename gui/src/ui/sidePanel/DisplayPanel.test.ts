@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import patch from "../../../../tests/benchmarks/b18_membrane_patch/model.json";
-import { setUnitSystem } from "../../commands/settings";
+import { runCommand } from "../../commands/registry";
 import { t } from "../../i18n";
 import { normalizeModel } from "../../model/ops";
 import { useStore } from "../../state/store";
@@ -37,7 +37,7 @@ it.each([["shells", "forcePerLength"], ["deformed", "displacement"]] as const)(
     get().setDisplay({ mode, shellComponent: "F11", deformedContour: "UX", contourRange: range });
     flushSync(() => root.render(createElement(DisplayPanel)));
     expect(field("side.rangeMin").value).toBe(unitFormat("SI").show(range.min, quantity));
-    flushSync(() => setUnitSystem("US"));
+    flushSync(() => runCommand("settings.units", { system: "US" }));
     const U = unitFormat("US");
     expect(field("side.rangeMin").value).toBe(U.show(range.min, quantity));
     expect(field("side.rangeMax").value).toBe(U.show(range.max, quantity));
@@ -53,9 +53,33 @@ it("converts a partially entered range and keeps the empty bound editable", () =
   flushSync(() => root.render(createElement(DisplayPanel)));
   flushSync(() => field("side.rangeAuto").click());
   enter(field("side.rangeMin"), "-25.4");
-  flushSync(() => setUnitSystem("US"));
+  flushSync(() => runCommand("settings.units", { system: "US" }));
   expect(field("side.rangeMin").value).toBe("-1");
   expect(field("side.rangeMax").value).toBe("");
   expect(field("side.rangeMax").disabled).toBe(false);
   expect(get().display.contourRange).toBeNull();
+});
+
+it("disables Cubic curve with a reason for a large-displacement deformed case", () => {
+  const m = normalizeModel(patch);
+  const withLarge = {
+    ...m,
+    load_cases: [...m.load_cases, { id: "LARGE", loads: [{ pattern: m.load_patterns[0].id, scale: 1 }], nonlinear: { geometry: "large" as const } }],
+  };
+  get().load(withLarge, "large.osab", null);
+  get().setResults({
+    title: "",
+    units: { force: "kN", length: "m" },
+    notes: [],
+    cases: [{ id: "LARGE", displacements: [], reactions: [], frames: [] } as never],
+  });
+  get().setDisplay({ mode: "deformed", caseId: "LARGE" });
+  flushSync(() => root.render(createElement(DisplayPanel)));
+
+  const labels = Array.from(host.querySelectorAll("label.check"));
+  const cubicLabel = labels.find((l) => l.textContent?.includes(t("side.cubicCurve")))!;
+  const cubicInput = cubicLabel.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  expect(cubicInput.disabled).toBe(true);
+  expect(cubicInput.checked).toBe(false);
+  expect(host.textContent).toContain(t("side.cubicCurveLargeHint"));
 });

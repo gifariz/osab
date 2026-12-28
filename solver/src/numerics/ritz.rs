@@ -6,7 +6,7 @@
 //! passes of v -= q (qᵀ K v)); one whose stiffness norm is then at most 1e-6 of its uncleaned norm adds
 //! nothing and stops its stream. The modes come from the small problem Qᵀ M Q y = μ Qᵀ K Q y (μ = 1/ω²):
 //! a mode with μ > 0 has φ = Q y / √μ at unit modal mass, one with μ = 0 (a load on massless
-//! coordinates) is a static mode, φ = Q y at unit stiffness (docs/phases/RITZ_PLAN.md).
+//! coordinates) is a static mode, φ = Q y at unit stiffness.
 //!
 //! Every accepted vector keeps K q alongside it (K q = its right-hand side, cleaned the same way), so no
 //! product with K is needed.
@@ -182,7 +182,7 @@ mod tests {
     use crate::sparse::{Pattern, SymMatrix};
     use std::sync::Arc;
 
-    /// K, M diagonal (four independent oscillators in X, the probe `spring_starts`).
+    /// K, M diagonal (four independent oscillators in X).
     fn oscillators() -> (Factor, SymSparse, Vec<f64>) {
         let k = [8.0, 75.0, 405.0, 1372.0];
         let m = [2.0, 3.0, 5.0, 7.0];
@@ -208,7 +208,7 @@ mod tests {
             cycles: 0,
         }];
         let one = modes(&k, &m, &starts, 1);
-        // λ = Σ m_i/ω_i² / Σ m_i/ω_i⁴ with ω² = 4, 25, 81, 196 (the study's hand quotient).
+        // λ = Σ m_i/ω_i² / Σ m_i/ω_i⁴ with ω² = 4, 25, 81, 196 (by hand).
         let w2 = [4.0, 25.0, 81.0, 196.0];
         let lambda = mass.iter().zip(w2).map(|(m, w)| m / w).sum::<f64>()
             / mass.iter().zip(w2).map(|(m, w)| m / (w * w)).sum::<f64>();

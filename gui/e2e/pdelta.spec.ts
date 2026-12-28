@@ -42,7 +42,11 @@ test("B68: P-Delta iterative from loads, set by clicking, matches the benchmark 
   const pd = await open(page, "b68_p_delta_columns");
   await setOptions(page, pd);
   await run(page, "b68_p_delta_columns", 5217);
-  await expect(page.getByText(/P-Delta from loads: \d+ iteration/)).toBeVisible();
+  // The run's messages (Analyze > Analysis Messages) say how many iterations it took.
+  await menu(page, "Analyze", "Analysis Messages");
+  const messages = page.getByRole("dialog", { name: "Analysis Messages" });
+  await expect(messages.getByText(/P-Delta from loads: \d+ iteration/)).toBeVisible();
+  await messages.getByRole("button", { name: "Close", exact: true }).click();
 
   // The pattern the P-Delta load uses cannot be deleted; None takes the options away.
   await menu(page, "Define", "Load Patterns");

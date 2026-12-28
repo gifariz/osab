@@ -1,5 +1,4 @@
-//! Null objects and the *Include in mesh* option in the mesh step (Phase 3b step 6g, probe findings
-//! 2h): null frames and areas get no elements and pass their loads to the floor under them (or drop them,
+//! Null objects and the *Include in mesh* option in the mesh step: null frames and areas get no elements and pass their loads to the floor under them (or drop them,
 //! where there is no floor), joints with nothing attached are left out of the mesh with
 //! their loads going to the element they lie in, and a frame left out of the mesh is tied to the floor
 //! where it crosses element edges.

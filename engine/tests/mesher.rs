@@ -19,6 +19,7 @@ impl Mesher for AnalysisModel {
             parent: Default::default(),
             notes: Vec::new(),
             left_out: Vec::new(),
+            hinge_links: Default::default(),
         })
     }
 }

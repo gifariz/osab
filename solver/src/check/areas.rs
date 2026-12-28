@@ -1,12 +1,31 @@
 use super::{bad, Index};
 use crate::model::{
     coords, Area, AreaPropertyType, AreaSection, Frame, Id, Material, Model, Node, ShellType,
+    SlabElement, WallElement,
 };
 use crate::Error;
+
+/// What helps where the mesh of a right-angled plan leaves other shapes in a floor: the Rectangular mesh runs along the
+/// floors' local axes, and in the General mesh a side a hair longer than a multiple of the mesh size gets one part more
+/// than the side opposite.
+const FLOOR_HELP: &str = "If the drawing has right angles only, set the floor mesh to Rectangular and turn the floors' local axes along their edges; with the General mesh give the coordinates with at least 9 digits after the point in metres";
+/// The same for a wall, which has no such choice of mesh.
+const MORE_DIGITS: &str = "If the drawing has right angles only, give its coordinates with more digits (9 after the point in metres): rounded ones can make the mesh leave other shapes";
 
 impl Model {
     pub(super) fn check_area_sections(&self, materials: &Index<'_, Material>) -> Result<(), Error> {
         for s in &self.area_sections {
+            if s.wall_reinforcement.is_some() && !s.hinges.is_empty() {
+                return bad(format!(
+                    "area section {}: cannot have both wall_reinforcement and hinges",
+                    s.id
+                ));
+            }
+            if s.wall_reinforcement.is_some() && !self.areas.iter().any(|a| a.section == s.id) {
+                if let Err(why) = self.fiber_section(s, None) {
+                    return bad(format!("area section {}: wall_reinforcement: {why}", s.id));
+                }
+            }
             if !materials.contains_key(&s.material) {
                 return bad(format!(
                     "area section {}: unknown material {}",
@@ -101,6 +120,32 @@ impl Model {
             if !area_sections.contains_key(&a.section) {
                 return bad(format!("area {}: unknown area section {}", a.id, a.section));
             }
+            let section = area_sections[&a.section];
+            if a.wall_reinforcement.is_some() && !a.hinges.is_empty() {
+                return bad(format!(
+                    "area {}: cannot have both wall_reinforcement and hinges",
+                    a.id
+                ));
+            }
+            if a.wall_reinforcement.is_some() && !section.hinges.is_empty() {
+                return bad(format!(
+                    "area {}: cannot have wall_reinforcement while area section {} has hinges",
+                    a.id, section.id
+                ));
+            }
+            if !a.hinges.is_empty() && section.wall_reinforcement.is_some() {
+                return bad(format!(
+                    "area {}: cannot have hinges while area section {} has wall_reinforcement",
+                    a.id, section.id
+                ));
+            }
+            if a.reinforced(section) {
+                a.check_fiber_shape(&pts, self.wall_slope())
+                    .map_err(Error::Invalid)?;
+                if let Err(why) = self.fiber_section(section, a.wall_reinforcement.as_ref()) {
+                    return bad(format!("area {}: wall_reinforcement: {why}", a.id));
+                }
+            }
             if !a.angle.is_finite() {
                 return bad(format!("area {}: angle must be a number", a.id));
             }
@@ -109,6 +154,20 @@ impl Model {
             }
             if let Some(problem) = crate::area::shape_problem(&pts) {
                 return bad(format!("area {}: {problem}", a.id));
+            }
+            if self.wall_element == WallElement::Simplified
+                && crate::area::is_wall_area(&pts, self.wall_slope())
+            {
+                if let Some(problem) = crate::area::rectangle_problem(&pts, "wall") {
+                    return bad(format!("area {}: {problem}. {MORE_DIGITS}", a.id));
+                }
+            }
+            if self.slab_element == SlabElement::Simplified
+                && !crate::area::is_wall_area(&pts, self.wall_slope())
+            {
+                if let Some(problem) = crate::area::rectangle_problem(&pts, "slab") {
+                    return bad(format!("area {}: {problem}. {FLOOR_HELP}", a.id));
+                }
             }
         }
         for ec in &self.edge_constraints {

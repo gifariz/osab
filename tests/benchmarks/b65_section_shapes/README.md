@@ -8,7 +8,4 @@ from its section of the same kind (composite sections by table edit).
 
 - Hand: statics and the self weight of the shapes with a closed-form area.
 
-No torsion: the torsion constants do not enter the results; the shear
-areas (within 1 %, filled pipes 4 %) change the tip displacements far less than the tolerance.
-
 Reference files: `hand.json` (84 values).

@@ -42,6 +42,37 @@ impl Model {
         }
 
         for m in &self.materials {
+            if let Some(n) = &m.nonlinear {
+                use crate::model::{MaterialRule, MaterialType};
+                let concrete = n.hysteresis == MaterialRule::Concrete;
+                if m.kind.is_some_and(|kind| {
+                    kind != if concrete {
+                        MaterialType::Concrete
+                    } else {
+                        MaterialType::Steel
+                    }
+                }) {
+                    return bad(format!(
+                        "material {}: {:?} hysteresis needs {} material",
+                        m.id,
+                        n.hysteresis,
+                        if concrete { "concrete" } else { "steel" }
+                    ));
+                }
+                if let Some(limits) = &n.limits {
+                    for (state, l) in limits {
+                        if l.compression.is_none() && l.tension.is_none()
+                            || l.compression.is_some_and(|x| !x.is_finite() || x >= 0.0)
+                            || l.tension.is_some_and(|x| !x.is_finite() || x <= 0.0)
+                        {
+                            return bad(format!("material {}: limits for {state} need negative compression or positive tension",m.id));
+                        }
+                    }
+                }
+                if let Err(why) = n.fiber_law(1.0, 1.0) {
+                    return bad(format!("material {}: nonlinear: {why}", m.id));
+                }
+            }
             if !(m.e > 0.0) {
                 return bad(format!("material {}: E must be > 0", m.id));
             }
@@ -340,11 +371,42 @@ impl Model {
             let (Some(ni), Some(nj)) = (nodes.get(&l.nodes[0]), nodes.get(&l.nodes[1])) else {
                 return bad(format!("link {}: unknown node", l.id));
             };
-            if length(ni, nj) < 1e-9 {
-                return bad(format!(
-                    "link {}: both ends are at the same point (use one joint instead)",
-                    l.id
-                ));
+            let len = length(ni, nj);
+            match (len < 1e-9, l.direction) {
+                (true, None) => {
+                    return bad(format!(
+                        "link {}: both ends are at the same point (use one joint instead)",
+                        l.id
+                    ));
+                }
+                (false, Some(_)) => {
+                    return bad(format!(
+                        "link {}: direction is allowed only when both ends are at the same point",
+                        l.id
+                    ));
+                }
+                (true, Some(d)) => {
+                    if l.kind != LinkKind::Linear {
+                        return bad(format!(
+                            "link {}: a rigid link cannot have coincident ends",
+                            l.id
+                        ));
+                    }
+                    if l.nodes[0] == l.nodes[1] {
+                        return bad(format!(
+                            "link {}: both ends are the same joint {}",
+                            l.id, l.nodes[0]
+                        ));
+                    }
+                    let mag = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    if !(mag.is_finite() && mag > 1e-12) {
+                        return bad(format!(
+                            "link {}: direction must be a non-zero finite vector",
+                            l.id
+                        ));
+                    }
+                }
+                (false, None) => {}
             }
         }
         Ok(())

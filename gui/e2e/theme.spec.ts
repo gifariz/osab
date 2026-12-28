@@ -56,3 +56,23 @@ test("switch between light and dark themes", async ({ page }) => {
     await page.screenshot({ path: `${shots}/theme-light-forces.png` });
   }
 });
+
+test("an old saved Same as Windows opens light; one chosen again is kept", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  // Preferences saved before version 2 kept "system", the theme's default then: it opens light now.
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem("osab.test.seeded")) {
+      localStorage.setItem("osab.prefs", JSON.stringify({ theme: "system", lang: "en" }));
+      sessionStorage.setItem("osab.test.seeded", "1");
+    }
+  });
+  await openApp(page);
+  const html = page.locator("html");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  // Chosen again in Preferences: it follows the system, also after a reload.
+  await chooseTheme(page, "system");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("osab.prefs")!).v)).toBeGreaterThanOrEqual(2);
+});

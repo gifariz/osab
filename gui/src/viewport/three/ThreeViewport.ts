@@ -9,12 +9,14 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
+import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
+import { fittedHalf } from "../../model/animationExport";
 import type { Vec3 } from "../../model/types";
 import { pickKey, type Bounds, type PickRef, type PickStyle, type SceneData } from "../../scene/types";
 import type { ViewSpec } from "../../state/store";
-import { DEFAULT_DRAW_SIZES, FRAME_LINE_PX, JOINT_DOT_PX, type DrawSizes, type Interaction, type Viewport, type ViewportEvents } from "../Viewport";
+import { DEFAULT_DRAW_SIZES, FRAME_LINE_PX, JOINT_DOT_PX, isCrossingBox, type DrawSizes, type Interaction, type ViewCamera, type Viewport, type ViewportEvents } from "../Viewport";
+import { LONG_PRESS_MS, fingersOf, gestureMove, gestureStep, type Fingers, type ScreenPoint } from "../touch";
 import { t } from "../../i18n";
 import { dotTexture } from "./icons";
 import { NavCube } from "./navCube";
@@ -100,6 +102,7 @@ export class ThreeViewport implements Viewport {
     gapSize: { value: 1 },
     jointScale: { value: 1 },
     symbolScale: { value: 1 },
+    contourSwing: { value: new THREE.Vector2(0, 0) },
   };
   /** Sizes of texts, joint dots, lines and symbols (Preferences). */
   private sizes: DrawSizes = DEFAULT_DRAW_SIZES;
@@ -138,6 +141,13 @@ export class ThreeViewport implements Viewport {
   private down: { x: number; y: number; button: number } | null = null;
   /** A 3D orbit in progress (right-drag): the last mouse position and the point it turns about. */
   private orbit: { x: number; y: number; pivot: THREE.Vector3 } | null = null;
+  /** Fingers on the view (touch pointers), by pointer id. */
+  private touches = new Map<number, ScreenPoint>();
+  /** Two or three fingers moving the view: where they were last, and the point two fingers turn the 3D view about. */
+  private gesture: (Fingers & { pivot: THREE.Vector3 | null }) | null = null;
+  /** A gesture or a long press ran: the fingers do nothing more until every one is up. */
+  private touchDone = false;
+  private longPress = 0;
   private boxDiv: HTMLDivElement;
   private rubber: LineSegments2;
   private snapMarker: THREE.Points;
@@ -200,6 +210,7 @@ export class ThreeViewport implements Viewport {
     on("pointerdown", (e) => this.onDown(e));
     on("pointerup", (e) => this.onUp(e));
     on("pointerleave", () => this.onLeave());
+    on("pointercancel", (e) => this.onCancel(e));
     on("contextmenu", (e) => e.preventDefault());
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -326,6 +337,104 @@ export class ThreeViewport implements Viewport {
     if (this.shared.swing.value === swing) return;
     this.shared.swing.value = swing;
     this.requestRender();
+  }
+
+  setContourSwing(s: { size: boolean; low: number } | null): void {
+    const v = this.shared.contourSwing.value;
+    const [x, y] = s ? [s.size ? 2 : 1, s.low] : [0, 0];
+    if (v.x === x && v.y === y) return;
+    v.set(x, y);
+    this.requestRender();
+  }
+
+  refreshMotion(): void {
+    if (this.overlayLayer?.refreshMotion()) this.requestRender();
+  }
+
+  viewSize() {
+    const dpr = window.devicePixelRatio || 1;
+    return { width: Math.round(this.width * dpr), height: Math.round(this.height * dpr) };
+  }
+
+  captureFrame(o: { width: number; height: number; background: string; swing?: number }): HTMLCanvasElement {
+    const { width: W, height: H } = o;
+    const r = this.renderer;
+    const aspect = W / H;
+    // The fitted camera and how many times bigger than on screen things are drawn (`k`).
+    let camera: THREE.Camera;
+    let k: number;
+    if (this.camera === this.ortho) {
+      const c = this.ortho.clone();
+      const half = fittedHalf({ w: (c.right - c.left) / 2, h: (c.top - c.bottom) / 2 }, aspect);
+      [c.left, c.right, c.top, c.bottom] = [-half.w, half.w, half.h, -half.h];
+      c.updateProjectionMatrix();
+      k = (H * (this.ortho.top - this.ortho.bottom)) / (2 * half.h * this.height);
+      camera = c;
+    } else {
+      const c = this.persp.clone();
+      const tan = Math.tan(THREE.MathUtils.degToRad(c.fov / 2));
+      const half = fittedHalf({ w: tan * c.aspect, h: tan }, aspect);
+      c.aspect = aspect;
+      c.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(half.h));
+      c.updateProjectionMatrix();
+      k = (H * tan) / (half.h * this.height);
+      camera = c;
+    }
+    camera.updateMatrixWorld();
+    const [view, swing, ratio, clear] = [this.shared.view.value.clone(), this.shared.swing.value, r.getPixelRatio(), r.getClearColor(new THREE.Color()).clone()];
+    const [hover, helpers] = [this.hoverGroup.visible, this.helpers.visible];
+    this.shared.view.value.set(W / k, H / k);
+    if (o.swing !== undefined) this.shared.swing.value = o.swing;
+    this.hoverGroup.visible = false;
+    this.helpers.visible = false;
+    r.setPixelRatio(1);
+    r.setSize(W, H, false);
+    r.setClearColor(o.background);
+    const projView = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    for (const layer of [this.baseLayer, this.overlayLayer]) layer?.sortFaces(projView, true);
+    r.render(this.scene, camera);
+    const out = document.createElement("canvas");
+    out.width = W;
+    out.height = H;
+    const ctx = out.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(r.domElement, 0, 0);
+    this.drawTexts(ctx, camera, W, H, k);
+    // The view on screen as it was.
+    this.shared.view.value.copy(view);
+    this.shared.swing.value = swing;
+    this.hoverGroup.visible = hover;
+    this.helpers.visible = helpers;
+    r.setPixelRatio(ratio);
+    r.setSize(this.width, this.height);
+    r.setClearColor(clear);
+    this.render();
+    return out;
+  }
+
+  /** The texts shown (labels, values) written on a frame where the camera puts them, `k` times their size. */
+  private drawTexts(ctx: CanvasRenderingContext2D, camera: THREE.Camera, W: number, H: number, k: number) {
+    if (this.labels.domElement.style.visibility === "hidden") return;
+    const p = new THREE.Vector3();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    this.scene.traverseVisible((o) => {
+      if (!(o instanceof CSS2DObject)) return;
+      const el = o.element;
+      const text = el.textContent?.trim();
+      if (!text || !el.isConnected || el.style.display === "none") return;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return;
+      o.getWorldPosition(p).project(camera);
+      if (p.z < -1 || p.z > 1 || Math.abs(p.x) > 1.05 || Math.abs(p.y) > 1.05) return;
+      const size = parseFloat(style.fontSize) * k;
+      ctx.font = `${style.fontWeight} ${size}px ${style.fontFamily}`;
+      ctx.fillStyle = style.color;
+      // As on screen: the lines under each other from one left edge, the block centred on its point (`.lbl`).
+      const lines = text.split("\n");
+      const x = ((p.x + 1) / 2) * W - Math.max(...lines.map((l) => ctx.measureText(l).width)) / 2;
+      const y = ((1 - p.y) / 2) * H;
+      lines.forEach((l, i) => ctx.fillText(l, x, y + (i - (lines.length - 1) / 2) * 1.2 * size));
+    });
   }
 
   setParallel(on: boolean): void {
@@ -549,6 +658,50 @@ export class ThreeViewport implements Viewport {
     this.cameraMoved();
   }
 
+  getCamera(): ViewCamera {
+    const target = this.controls.target;
+    const forward = target.clone().sub(this.camera.position).normalize();
+    const half =
+      this.camera === this.ortho
+        ? (this.ortho.top - this.ortho.bottom) / 2 / this.ortho.zoom
+        : this.persp.position.distanceTo(target) * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
+    const up = this.camera.up;
+    return { target: [target.x, target.y, target.z], forward: [forward.x, forward.y, forward.z], up: [up.x, up.y, up.z], half };
+  }
+
+  setCamera(c: ViewCamera): void {
+    const target = new THREE.Vector3(...c.target);
+    let forward = new THREE.Vector3(...c.forward);
+    let up = new THREE.Vector3(...c.up);
+    if (this.view.kind !== "3d") {
+      // A plan or elevation view keeps its direction and its plane.
+      ({ forward, up } = viewAxes(this.view.kind));
+      target.setComponent(this.view.kind === "plan" ? 2 : this.view.kind === "elev-xz" ? 1 : 0, this.view.at);
+    }
+    if (!(c.half > 0) || forward.lengthSq() < 1e-12 || up.lengthSq() < 1e-12 || [target.x, target.y, target.z].some((v) => !Number.isFinite(v))) return;
+    forward.normalize();
+    if (this.camera === this.persp) {
+      const dist = c.half / Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
+      this.persp.up.copy(up);
+      this.persp.position.copy(target).addScaledVector(forward, -dist);
+      this.persp.near = dist / 1000;
+      this.persp.far = dist * 100;
+      this.persp.lookAt(target);
+      this.persp.updateProjectionMatrix();
+    } else {
+      const radius = this.boundsRadius();
+      const aspect = this.width / this.height;
+      this.ortho.up.copy(up);
+      this.ortho.position.copy(target).addScaledVector(forward, -radius * 20);
+      this.ortho.lookAt(target);
+      Object.assign(this.ortho, { top: c.half, bottom: -c.half, left: -c.half * aspect, right: c.half * aspect, zoom: 1, near: 0.001, far: radius * 60 });
+      this.ortho.updateProjectionMatrix();
+    }
+    this.controls.target.copy(target);
+    this.controls.update();
+    this.cameraMoved();
+  }
+
   project(p: Vec3): { x: number; y: number } | null {
     const v = new THREE.Vector3(...p).project(this.camera);
     if (v.z < -1 || v.z > 1) return null;
@@ -579,6 +732,7 @@ export class ThreeViewport implements Viewport {
 
   dispose(): void {
     window.cancelAnimationFrame(this.turnFrame);
+    window.clearTimeout(this.longPress);
     this.navCube?.dispose();
     this.cleanup.forEach((f) => f());
     this.resizeObserver.disconnect();
@@ -616,6 +770,8 @@ export class ThreeViewport implements Viewport {
     c.screenSpacePanning = true;
     c.zoomToCursor = true;
     c.enableDamping = false;
+    // Fingers are handled by the view itself (see `onTouchDown`): one finger as the left button, two or three move it.
+    c.touches = { ONE: null as unknown as THREE.TOUCH, TWO: null as unknown as THREE.TOUCH };
   }
 
   private resize() {
@@ -906,8 +1062,143 @@ export class ThreeViewport implements Viewport {
     this.cameraMoved();
   }
 
+  // ---- touch ----
+
+  /** A finger goes down: false when it starts (or changes) a gesture of two or more fingers instead of a press. */
+  private onTouchDown(e: PointerEvent, x: number, y: number): boolean {
+    this.touches.set(e.pointerId, { x, y });
+    if (this.touches.size === 1 && !this.touchDone) {
+      window.clearTimeout(this.longPress);
+      const { clientX, clientY } = e;
+      this.longPress = window.setTimeout(() => this.onLongPress(clientX, clientY), LONG_PRESS_MS);
+      return true;
+    }
+    this.startGesture();
+    return false;
+  }
+
+  /** A finger comes up: false when it ends a gesture or a long press (no click, no box). */
+  private onTouchUp(e: PointerEvent): boolean {
+    this.touches.delete(e.pointerId);
+    window.clearTimeout(this.longPress);
+    if (!this.touchDone) return true;
+    this.down = null;
+    if (this.touches.size >= 2) this.startGesture();
+    else this.endGesture();
+    if (this.touches.size === 0) this.touchDone = false;
+    return false;
+  }
+
+  /** The browser took the fingers (or the pen) away: nothing it started happens. */
+  private onCancel(e: PointerEvent) {
+    window.clearTimeout(this.longPress);
+    this.touches.delete(e.pointerId);
+    this.down = null;
+    this.orbit = null;
+    this.boxDiv.style.display = "none";
+    if (this.touches.size >= 2) this.startGesture();
+    else this.endGesture();
+    if (this.touches.size === 0) this.touchDone = false;
+    this.controls.enabled = true;
+  }
+
+  /** A finger held still: the menu the right button opens, for what is under it. */
+  private onLongPress(clientX: number, clientY: number) {
+    const start = this.down;
+    if (this.touches.size !== 1 || !start || start.button !== 0) return;
+    this.down = null;
+    this.touchDone = true;
+    this.boxDiv.style.display = "none";
+    this.emit("context", { pick: this.pickAt(start.x, start.y), clientX, clientY });
+  }
+
+  /** Two or more fingers: a press in progress is dropped, and the fingers move the view from here. */
+  private startGesture() {
+    window.clearTimeout(this.longPress);
+    this.down = null;
+    this.orbit = null;
+    this.touchDone = true;
+    this.boxDiv.style.display = "none";
+    const f = fingersOf([...this.touches.values()]);
+    const pivot = gestureMove(this.view.kind === "3d", f.count) === "orbit" ? this.pivotAt(f.center.x, f.center.y) : null;
+    this.gesture = { ...f, pivot };
+    if (pivot) {
+      (this.pivotMarker.geometry.getAttribute("position") as THREE.BufferAttribute).setXYZ(0, pivot.x, pivot.y, pivot.z);
+      this.pivotMarker.geometry.getAttribute("position").needsUpdate = true;
+    }
+    this.pivotMarker.visible = !!pivot;
+    this.requestRender();
+  }
+
+  private endGesture() {
+    if (!this.gesture) return;
+    this.gesture = null;
+    this.pivotMarker.visible = false;
+    this.requestRender();
+  }
+
+  /** The fingers moved: their middle turns or pans the view, their pinch zooms about the middle. */
+  private moveGesture() {
+    const g = this.gesture!;
+    const next = fingersOf([...this.touches.values()]);
+    const { dx, dy, scale } = gestureStep(g, next);
+    if (gestureMove(this.view.kind === "3d", g.count) === "orbit" && g.pivot) {
+      window.cancelAnimationFrame(this.turnFrame);
+      this.orbitBy(g.pivot, (-dx / this.width) * ORBIT_TURN, (dy / this.height) * ORBIT_TURN);
+    } else if (dx || dy) this.panBy(dx, dy);
+    if (scale !== 1) this.zoomAt(next.center.x, next.center.y, scale);
+    this.gesture = { ...next, pivot: g.pivot };
+  }
+
+  /** Moves the view with the screen: the model follows a drag of (dx, dy) pixels. */
+  private panBy(dx: number, dy: number) {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    const s = 1 / this.pixelsPerUnit();
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const move = right.multiplyScalar(-dx * s).add(up.multiplyScalar(dy * s));
+    cam.position.add(move);
+    this.controls.target.add(move);
+    this.controls.update();
+    this.cameraMoved();
+  }
+
+  /** Zooms by `factor` (above 1: closer) keeping the point under (x, y), at the target's depth, where it is on screen. */
+  private zoomAt(x: number, y: number, factor: number) {
+    if (!(factor > 0)) return;
+    const target = this.controls.target;
+    const at = (): THREE.Vector3 => {
+      this.camera.updateMatrixWorld();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2((x / this.width) * 2 - 1, 1 - (y / this.height) * 2), this.camera);
+      const normal = target.clone().sub(this.camera.position).normalize();
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, target);
+      return ray.ray.intersectPlane(plane, new THREE.Vector3()) ?? target.clone();
+    };
+    const before = at();
+    if (this.camera === this.ortho) {
+      this.ortho.zoom *= factor;
+      this.ortho.updateProjectionMatrix();
+      const shift = before.sub(at());
+      this.ortho.position.add(shift);
+      target.add(shift);
+    } else {
+      this.persp.position.sub(before).multiplyScalar(1 / factor).add(before);
+      target.sub(before).multiplyScalar(1 / factor).add(before);
+    }
+    this.controls.update();
+    this.cameraMoved();
+  }
+
   private onMove(e: PointerEvent) {
     const { x, y } = this.local(e);
+    if (e.pointerType === "touch" && this.touches.has(e.pointerId)) {
+      this.touches.set(e.pointerId, { x, y });
+      if (this.gesture) return this.moveGesture();
+      if (this.touchDone) return;
+      if (this.down && Math.hypot(x - this.down.x, y - this.down.y) > CLICK_PX) window.clearTimeout(this.longPress);
+    }
     if (this.orbit) {
       // Right-drag in 3D: drag right turns the model right, drag down shows it more from above.
       const dx = x - this.orbit.x;
@@ -928,8 +1219,8 @@ export class ThreeViewport implements Viewport {
           width: `${Math.abs(dx)}px`,
           height: `${Math.abs(dy)}px`,
         });
-        // Shift + drag deselects what the box touches (dashed); a plain drag selects what lies wholly inside.
-        this.boxDiv.classList.toggle("crossing", e.shiftKey);
+        // Right to left: what the box touches (dashed); left to right: what lies wholly inside it.
+        this.boxDiv.classList.toggle("crossing", isCrossingBox(this.down.x, x));
         return;
       }
     }
@@ -964,6 +1255,7 @@ export class ThreeViewport implements Viewport {
 
   private onDown(e: PointerEvent) {
     const { x, y } = this.local(e);
+    if (e.pointerType === "touch" && !this.onTouchDown(e, x, y)) return;
     this.down = { x, y, button: e.button };
     // Right drag, or Shift + middle drag, rotates the 3D view (the middle button alone pans).
     const shiftMiddle = e.button === 1 && e.shiftKey;
@@ -980,6 +1272,7 @@ export class ThreeViewport implements Viewport {
   }
 
   private onUp(e: PointerEvent) {
+    if (e.pointerType === "touch" && !this.onTouchUp(e)) return;
     const start = this.down;
     this.down = null;
     if (this.orbit) {
@@ -1010,8 +1303,8 @@ export class ThreeViewport implements Viewport {
     }
     if (this.boxDiv.style.display === "block") {
       this.boxDiv.style.display = "none";
-      // A plain box takes what lies wholly inside it; Shift + box (deselecting) what it touches.
-      const crossing = e.shiftKey;
+      // Left to right: what lies wholly inside the box; right to left: what it touches (Shift: either deselects).
+      const crossing = isCrossingBox(start.x, x);
       const r = { x0: Math.min(x, start.x), x1: Math.max(x, start.x), y0: Math.min(y, start.y), y1: Math.max(y, start.y) };
       this.emit("box", { picks: this.boxPicks(r, crossing), crossing, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
     }
@@ -1033,37 +1326,44 @@ export class ThreeViewport implements Viewport {
     const s = pk.s;
     const inside = (o: number) => !Number.isNaN(s[o]) && s[o] >= r.x0 && s[o] <= r.x1 && s[o + 1] >= r.y0 && s[o + 1] <= r.y1;
     const at = (o: number) => (Number.isNaN(s[o]) ? null : { x: s[o], y: s[o + 1] });
-    const out = new Map<string, PickRef>();
-    for (let i = 0; i < pointRef.length; i++) if (inside(pk.pointAt3(i))) out.set(pickKey(refs[pointRef[i]]), refs[pointRef[i]]);
+    // Every drawn piece of an object (its dots, lines and faces: an area's face and its edges, a frame drawn in
+    // several pieces) counts: a window takes an object only when all of them are inside, a crossing box when it
+    // touches any.
+    const objects = new Map<string, { pick: PickRef; all: boolean; any: boolean }>();
+    const note = (pick: PickRef, all: boolean, any: () => boolean) => {
+      const key = pickKey(pick);
+      const o = objects.get(key) ?? { pick, all: true, any: false };
+      objects.set(key, o);
+      if (!all) o.all = false;
+      if (crossing && !o.any) o.any = any();
+    };
+    for (let i = 0; i < pointRef.length; i++) {
+      const ins = inside(pk.pointAt3(i));
+      note(refs[pointRef[i]], ins, () => ins);
+    }
     if (this.interaction.pick === "all") {
       for (let i = 0; i < lineRef.length; i++) {
         const [oa, ob] = pk.line3(i);
-        const [a, b] = [at(oa), at(ob)];
         const [ia, ib] = [inside(oa), inside(ob)];
-        const hit = crossing ? ia || ib || (!!a && !!b && segmentHitsRect(a, b, r)) : ia && ib;
-        if (hit) out.set(pickKey(refs[lineRef[i]]), refs[lineRef[i]]);
+        note(refs[lineRef[i]], ia && ib, () => {
+          const [a, b] = [at(oa), at(ob)];
+          return ia || ib || (!!a && !!b && segmentHitsRect(a, b, r));
+        });
       }
-      // Faces: a window takes those wholly inside, a crossing box those it touches.
-      const faces = new Map<string, { pick: PickRef; all: boolean; any: boolean }>();
       for (let i = 0; i < triRef.length; i++) {
-        const pick = refs[triRef[i]];
-        const key = pickKey(pick);
-        const f = faces.get(key) ?? { pick, all: true, any: false };
-        faces.set(key, f);
         const corners = pk.triangle3(i);
         const ins = corners.map(inside);
-        if (!ins.every((x) => x)) f.all = false;
-        if (crossing && !f.any) {
+        note(refs[triRef[i]], ins.every((x) => x), () => {
           const [a, b, c] = corners.map(at);
-          f.any =
+          return (
             ins.some((x) => x) ||
             (!!a && !!b && !!c && ([[a, b], [b, c], [c, a]] as const).some(([p, q]) => segmentHitsRect(p, q, r))) ||
-            (!!a && !!b && !!c && barycentric(r.x0, r.y0, a.x, a.y, b.x, b.y, c.x, c.y) !== null);
-        }
+            (!!a && !!b && !!c && barycentric(r.x0, r.y0, a.x, a.y, b.x, b.y, c.x, c.y) !== null)
+          );
+        });
       }
-      for (const [key, f] of faces) if (crossing ? f.any || f.all : f.all) out.set(key, f.pick);
     }
-    return [...out.values()];
+    return [...objects.values()].filter((o) => (crossing ? o.any || o.all : o.all)).map((o) => o.pick);
   }
 }
 

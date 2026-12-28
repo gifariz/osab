@@ -7,7 +7,7 @@ slab corners reaching past the slab edges (like automatic rigid zones). Where ob
 elements: the object inside another (K1 in P1), else Stiff over Drop over Slab (K2, K3 over F1), else the
 smaller one. Every object's load acts on its whole area. Rectangular mesh, 1.0 m: the Stiff areas' edges are
 off the 1 m grid, so their lines only cut the cells next to them (local lines, joints tied by edge
-constraints; docs/phases/PHASE3B_PLAN.md, probe findings 2g). DEAD: 5 kN/m^2 on F1; EXTRA: 2 kN/m^2 on P1, 4
+constraints). DEAD: 5 kN/m^2 on F1; EXTRA: 2 kN/m^2 on P1, 4
 kN/m^2 on K1 and K2; LAT: joint loads at two column tops.
 
 Hand: reaction totals.

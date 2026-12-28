@@ -5,17 +5,29 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { t } from "../../i18n";
+import { loadAcceptance } from "../../actions";
+import { notRunStoppedReason } from "../../model/caseStatus";
+import { t, type Key } from "../../i18n";
 import { backend } from "../../ipc/backend";
+import { useGeneratedHinges } from "../../ipc/hingeLibraryCache";
 import { hasKind, kindsOfCase, withKind } from "../../ipc/resultCases";
-import type { CaseResult, Id } from "../../model/types";
+import type { CaseResult, Id, StepTable } from "../../model/types";
 import { resultKey, resultLabel } from "../../scene/buildResultsScene";
+import { acceptanceFingerprint } from "../../state/slices/results";
+import { labelWithStatus } from "../caseStatus";
+import { useStepTables } from "../stepTables";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
 import { Dialog } from "../Dialog";
+import { getTableDef } from "../../model/tables/registry";
+import { ImportExcelPanel } from "../tables/ImportExcelPanel";
+import { TableEditor } from "../tables/TableEditor";
+import { readOnlyReason } from "../tables/readOnlyReason";
 import { viewRows, type Cell, type SortBy } from "../tables/grid";
 import { workbook } from "../tables/xlsx";
-import { PATTERN_TABLES, TABLE_KINDS, TABLE_LABEL, TABLE_TREE, VALUE_TABLES, CASE_TABLES, buildTable, hasTable, type TableData, type TableGroup, type TableId } from "../tables/tableData";
+import { MAX_IMPORT_BYTES, exportEditableSheet } from "../tables/xlsxImport";
+import { readWorkbook, type ReadSheet } from "../tables/xlsxRead";
+import { PATTERN_TABLES, TABLE_ENVELOPE_KIND, TABLE_KINDS, TABLE_LABEL, TABLE_TREE, VALUE_TABLES, CASE_TABLES, buildAcceptanceTables, buildTable, hasTable, type TableData, type TableGroup, type TableId } from "../tables/tableData";
 
 const num = (v: number) => (v === 0 ? "0" : Number(v.toPrecision(6)).toString());
 
@@ -49,13 +61,13 @@ function tablesOf(g: TableGroup, has: (id: TableId) => boolean): TableId[] {
 }
 
 /** A tick box that shows "some" (indeterminate) when part of a group is ticked. */
-function Tick(props: { label: string; checked: boolean; some?: boolean; onChange: (on: boolean) => void }) {
+function Tick(props: { label: string; checked: boolean; some?: boolean; title?: string; onChange: (on: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     if (ref.current) ref.current.indeterminate = !!props.some && !props.checked;
   });
   return (
-    <label className="tree-row">
+    <label className="tree-row" title={props.title}>
       <input ref={ref} type="checkbox" aria-label={props.label} checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} /> {props.label}
     </label>
   );
@@ -64,7 +76,8 @@ function Tick(props: { label: string; checked: boolean; some?: boolean; onChange
 function ChooseTables(props: { onOk: (c: Choice) => void }) {
   const model = useStore((s) => s.model);
   const results = useStore((s) => s.results);
-  const has = (id: TableId) => hasTable(id, model, results);
+  const hingeLibrary = useGeneratedHinges(model);
+  const has = (id: TableId) => hasTable(id, model, results, hingeLibrary);
   const all = TABLE_TREE.flatMap((g) => tablesOf(g, has));
   const [tables, setTables] = useState<TableId[]>(() => remembered.tables.filter(has));
   const patternIds = model.load_patterns.map((p) => p.id);
@@ -84,7 +97,7 @@ function ChooseTables(props: { onOk: (c: Choice) => void }) {
             typeof it === "string" ? (
               has(it) && (
                 <li key={it}>
-                  <Tick label={t(TABLE_LABEL[it])} checked={tables.includes(it)} onChange={(on) => set([it], on)} />
+                  <Tick label={t(TABLE_LABEL[it])} title={readOnlyReason(it) ?? undefined} checked={tables.includes(it)} onChange={(on) => set([it], on)} />
                 </li>
               )
             ) : (
@@ -127,6 +140,19 @@ function ChooseTables(props: { onOk: (c: Choice) => void }) {
       </select>
     </div>
   );
+  const stagedIds = useMemo(
+    () => (results ? [...new Set(results.cases.filter((c) => c.steps?.coordinate === "stage").map((c) => c.id))] : []),
+    [results],
+  );
+  const stageTablesList = useStepTables(stagedIds.length ? results : null, stagedIds);
+  const stageTables = useMemo(() => {
+    const map = new Map<Id, StepTable>();
+    stagedIds.forEach((id, i) => {
+      const tbl = stageTablesList[i];
+      if (tbl) map.set(id, tbl);
+    });
+    return map;
+  }, [stagedIds, stageTablesList]);
   return (
     <Dialog
       title={t("tbl.chooseTitle")}
@@ -151,7 +177,7 @@ function ChooseTables(props: { onOk: (c: Choice) => void }) {
             picker(
               t("tbl.casesLabel"),
               t("tbl.casesSelect"),
-              results.cases.map((c) => [resultKey(c), resultLabel(c)]),
+              results.cases.map((c) => [resultKey(c), labelWithStatus(model, results, c, stageTables.get(c.id))]),
               cases,
               setCases,
               usesCases,
@@ -197,16 +223,126 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
   const model = useStore((s) => s.model);
   const results = useStore((s) => s.results);
   const run = useStore((s) => s.resultsRun);
+  const acceptance = useStore((s) => s.acceptance);
+  const acceptanceSig = useStore((s) => s.acceptanceSig);
+  const acceptanceError = useStore((s) => s.acceptanceError);
   const U = useUnits();
-  const has = (id: TableId) => hasTable(id, model, results);
+  const hingeLibrary = useGeneratedHinges(model);
+  const has = (id: TableId) => hasTable(id, model, results, hingeLibrary);
   const tables = props.choice.tables.filter(has);
   const [table, setTable] = useState<TableId | undefined>(tables[0]);
   const active = table && tables.includes(table) ? table : tables[0];
+  const [editingTable, setEditingTable] = useState<TableId | null>(null);
+  const [editDirty, setEditDirty] = useState(false);
+  const [importState, setImportState] = useState<{ fileName: string; sheets: ReadSheet[] | null; error: string | null } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const activeDef = active ? getTableDef(active) : undefined;
+  const isEditing = editingTable !== null && editingTable === active && !!activeDef;
+
+  const handleImportFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setImportState({
+        fileName: file.name,
+        sheets: null,
+        error: t("tbl.importTooLarge", {
+          size: (file.size / (1024 * 1024)).toFixed(1),
+          limit: (MAX_IMPORT_BYTES / (1024 * 1024)).toFixed(0),
+        }),
+      });
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const res = await readWorkbook(bytes);
+    if (!res.ok) {
+      setImportState({ fileName: file.name, sheets: null, error: res.error });
+    } else {
+      setImportState({ fileName: file.name, sheets: res.sheets, error: null });
+    }
+  };
+
+  const confirmLeaveEdit = async (): Promise<boolean> => {
+    if (!isEditing || !editDirty) return true;
+    return backend.confirm(t("tbl.discardAsk"), t("tbl.discardTitle"));
+  };
+
+  const switchTab = (id: TableId) => {
+    if (id === active) return;
+    if (isEditing && editDirty) {
+      void confirmLeaveEdit().then((ok) => {
+        if (!ok) return;
+        setEditingTable(null);
+        setEditDirty(false);
+        setTable(id);
+      });
+      return;
+    }
+    setEditingTable(null);
+    setEditDirty(false);
+    setTable(id);
+  };
+
+  const handleChoose = () => {
+    if (isEditing && editDirty) {
+      void confirmLeaveEdit().then((ok) => {
+        if (!ok) return;
+        setEditingTable(null);
+        setEditDirty(false);
+        props.onChoose();
+      });
+      return;
+    }
+    setEditingTable(null);
+    setEditDirty(false);
+    props.onChoose();
+  };
+
+  const handleClose = () => {
+    if (isEditing && editDirty) {
+      void confirmLeaveEdit().then((ok) => {
+        if (!ok) return;
+        setEditingTable(null);
+        setEditDirty(false);
+        close();
+      });
+      return;
+    }
+    setEditingTable(null);
+    setEditDirty(false);
+    close();
+  };
+  const needsAcceptance = tables.includes("acceptance");
+  const accFresh = !!acceptance && acceptanceSig === acceptanceFingerprint(model);
+  const [accLoading, setAccLoading] = useState(false);
+  useEffect(() => {
+    if (!needsAcceptance || accFresh || !results) return;
+    let cancelled = false;
+    setAccLoading(true);
+    void loadAcceptance().finally(() => {
+      if (!cancelled) setAccLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsAcceptance, accFresh, results, run, model]);
   // The chosen cases (all when none were chosen), and their values for the tables that need them.
   const heads = useMemo(
     () => (results?.cases ?? []).flatMap((c, i) => (!props.choice.cases || props.choice.cases.includes(resultKey(c)) ? [{ c, i }] : [])),
     [results, props.choice.cases],
   );
+  const stagedIds = useMemo(
+    () => [...new Set(heads.filter(({ c }) => c.steps?.coordinate === "stage").map(({ c }) => c.id))],
+    [heads],
+  );
+  const stageTablesList = useStepTables(stagedIds.length ? results : null, stagedIds);
+  const stageTables = useMemo(() => {
+    const map = new Map<Id, StepTable>();
+    stagedIds.forEach((id, i) => {
+      const tbl = stageTablesList[i];
+      if (tbl) map.set(id, tbl);
+    });
+    return map;
+  }, [stagedIds, stageTablesList]);
   // The kinds of results the chosen tables need (each fetched for every chosen case that has it).
   const needKinds = useMemo(() => (results ? [...new Set(tables.flatMap((id) => (TABLE_KINDS[id] ? [TABLE_KINDS[id]!] : [])))] : []), [results, tables.join()]);
   const [values, setValues] = useState<{ run: number; cases: Map<number, CaseResult>; done: number; total: number; stopped: boolean }>({ run, cases: new Map(), done: 0, total: 0, stopped: false });
@@ -263,39 +399,106 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
       heads: heads.map(({ c }) => c),
       patterns: props.choice.patterns ? new Set(props.choice.patterns) : null,
       U,
+      acceptance: accFresh ? acceptance : null,
+      hingeLibrary,
+      stepTables: stageTables,
     });
+  const accTables = useMemo(
+    () => (active === "acceptance" && accFresh && acceptance ? buildAcceptanceTables(acceptance, model, U) : null),
+    [active, accFresh, acceptance, model, U],
+  );
   const data = useMemo<TableData | null>(() => {
     if (!active) return null;
+    if (active === "acceptance") return accTables ? accTables.checks : null;
     if (VALUE_TABLES.includes(active) && loading) return null;
     return build(active);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, loading, model, results, heads, loaded, props.choice.patterns, U]);
+  }, [active, loading, accTables, model, results, heads, loaded, props.choice.patterns, U, hingeLibrary, stageTables]);
   /** Every chosen table into one workbook, a sheet each (all rows, in the table's order). */
   const exportExcel = async () => {
-    const sheets = tables.map((id) => {
+    const sheets = tables.flatMap((id) => {
+      if (id === "acceptance" && accFresh && acceptance) {
+        const sub = buildAcceptanceTables(acceptance, model, U);
+        return [
+          ...(sub.summaryChecks.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceSummary")}`, ...sheetRows(t("tbl.acceptanceSummary"), sub.summaryChecks, (v) => v) }]
+            : []),
+          { name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceChecks")}`, ...sheetRows(t("tbl.acceptanceChecks"), sub.checks, (v) => v) },
+          ...(sub.drifts.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceDrifts")}`, ...sheetRows(t("tbl.acceptanceDrifts"), sub.drifts, (v) => v) }]
+            : []),
+          ...(sub.driftProfiles.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceDriftProfiles")}`, ...sheetRows(t("tbl.acceptanceDriftProfiles"), sub.driftProfiles, (v) => v) }]
+            : []),
+          ...(sub.forces.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceForces")}`, ...sheetRows(t("tbl.acceptanceForces"), sub.forces, (v) => v) }]
+            : []),
+          { name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceComponents")}`, ...sheetRows(t("tbl.acceptanceComponents"), sub.components, (v) => v) },
+          ...(sub.bands.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceBands")}`, ...sheetRows(t("tbl.acceptanceBands"), sub.bands, (v) => v) }]
+            : []),
+          ...(sub.records.rows.length > 0
+            ? [{ name: `${t(TABLE_LABEL[id])} - ${t("tbl.acceptanceRecords")}`, ...sheetRows(t("tbl.acceptanceRecords"), sub.records, (v) => v) }]
+            : []),
+        ];
+      }
+      const def = getTableDef(id);
+      if (def) {
+        return [exportEditableSheet(def, t(TABLE_LABEL[id]), model, U)];
+      }
       const d = build(id);
-      return { name: t(TABLE_LABEL[id]), ...sheetRows(t(TABLE_LABEL[id]), d, (v, k) => (typeof v === "number" && d.qs[k] ? U.value(v, d.qs[k]!) : v)) };
+      return [{ name: t(TABLE_LABEL[id]), ...sheetRows(t(TABLE_LABEL[id]), d, (v, k) => (typeof v === "number" && d.qs[k] ? U.value(v, d.qs[k]!) : v)) }];
     });
     await saveExport(`${baseOf(useStore.getState().fileName)} tables.xlsx`, workbook(sheets), { name: "Excel", extensions: ["xlsx"] });
   };
   const spectrumShown = !!active && CASE_TABLES.includes(active) && heads.some(({ c }) => c.spectrum);
+  const activeEnvKind = active ? TABLE_ENVELOPE_KIND[active] : undefined;
+  const notRunCases = active && CASE_TABLES.includes(active)
+    ? heads.flatMap(({ c }) => {
+        const reason = notRunStoppedReason(c);
+        return reason ? [`${resultLabel(c, model, stageTables.get(c.id))}: ${t("cs.failed", { reason })}`] : [];
+      })
+    : [];
+  const omittedCases = activeEnvKind
+    ? heads.filter(({ c }) => c.envelopes !== undefined && !c.envelopes.includes(activeEnvKind)).map(({ c }) => resultLabel(c, model, stageTables.get(c.id)))
+    : [];
   return (
     <Dialog
       title={t("tbl.title")}
       wide
+      beforeClose={confirmLeaveEdit}
       buttons={
         <>
-          <button onClick={props.onChoose}>{t("tbl.choose")}</button>
-          <button disabled={!tables.length || loading} onClick={() => void exportExcel()}>
+          <button onClick={() => void handleChoose()}>{t("tbl.choose")}</button>
+          <button disabled={!tables.length || loading} onClick={() => void exportExcel()} data-testid="tbl-export-excel-btn">
             {t("tbl.exportExcel")}
           </button>
-          <button onClick={close}>{t("dlg.close")}</button>
+          <button
+            disabled={isEditing}
+            onClick={() => importInputRef.current?.click()}
+            data-testid="tbl-import-excel-btn"
+          >
+            {t("tbl.importExcel")}
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".xlsx"
+            style={{ display: "none" }}
+            data-testid="tbl-import-file"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              void handleImportFile(f);
+            }}
+          />
+          <button onClick={() => void handleClose()}>{t("dlg.close")}</button>
         </>
       }
     >
       <div className="tabs">
         {tables.map((id) => (
-          <button key={id} className={active === id ? "tab active" : "tab"} onClick={() => setTable(id)}>
+          <button key={id} className={active === id ? "tab active" : "tab"} title={readOnlyReason(id) ?? undefined} onClick={() => void switchTab(id)}>
             {t(TABLE_LABEL[id])}
           </button>
         ))}
@@ -310,10 +513,29 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
       {active === "diaphragmAccelerations" && <p className="hint">{t("tbl.diaphragmAccelerationsHint")}</p>}
       {active === "lateralLoads" && <p className="hint">{t("tbl.lateralLoadsHint")}</p>}
       {(active === "pierForces" || active === "spandrelForces") && <p className="hint">{t("tbl.pierForcesHint")}</p>}
+      {notRunCases.length > 0 && (
+        <p className="error" data-testid="table-not-run-reason">
+          {notRunCases.join("; ")}
+        </p>
+      )}
       {spectrumShown && <p className="hint">{t("tbl.spectrumHint")}</p>}
+      {activeEnvKind && omittedCases.length > 0 && (
+        <p className="hint note" data-testid="table-envelopes-omitted">
+          {t("tbl.envelopesNotKept", { kind: t(`hc.env.${activeEnvKind}` as Key), cases: omittedCases.join(", ") })}
+        </p>
+      )}
       {(active === "frameModifiers" || active === "areaModifiers") && <p className="hint">{t("tbl.modifiersHint")}</p>}
       {loadError && <p className="error">{loadError}</p>}
-      {active && !data && !loadError && (
+      {(active === "generatedHinges" || active === "hingeAssignments") && hingeLibrary.loadError && (
+        <p className="error" data-testid="table-hinge-library-error">
+          {t("df.hlLoadError", { msg: hingeLibrary.loadError })}
+        </p>
+      )}
+      {active === "acceptance" && accLoading && !accTables && <p className="hint note">{t("status.busy.acceptance")}</p>}
+      {active === "acceptance" && !accLoading && !accTables && acceptanceError && (
+        <p className="error">{acceptanceError.kind === "no_results" ? t("msg.caseGone") : acceptanceError.message}</p>
+      )}
+      {active && active !== "acceptance" && !data && !loadError && (
         <div className="table-progress">
           <progress max={Math.max(1, values.total)} value={values.done} />
           <span className="hint note">{t("tbl.loading", { done: values.done, all: values.total })}</span>
@@ -321,14 +543,91 @@ function TableViewer(props: { choice: Choice; onChoose: () => void }) {
         </div>
       )}
       {values.stopped && values.done < values.total && <p className="hint note">{t("tbl.stopped", { done: values.done, all: values.total })}</p>}
-      {active && data && <Grid key={active} id={active} data={data} />}
+      {active === "acceptance" && accTables && (
+        <>
+          {accTables.nothingNote && (
+            <p className="hint note" data-testid="table-acceptance-nothing">
+              {accTables.nothingNote}
+            </p>
+          )}
+          {accTables.carriedNote && (
+            <p className="hint note" data-testid="table-acceptance-carried">
+              {accTables.carriedNote}
+            </p>
+          )}
+          {accTables.summaryChecks.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceSummary")}</h4>
+              <Grid key="acceptance-summary" id={active} testId="table-acceptance-summary" data={accTables.summaryChecks} />
+            </>
+          )}
+          <h4 className="subtable-title">{t("tbl.acceptanceChecks")}</h4>
+          <Grid key="acceptance-checks" id={active} testId="table-acceptance-checks" data={accTables.checks} />
+          {accTables.drifts.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceDrifts")}</h4>
+              <Grid key="acceptance-drifts" id={active} testId="table-acceptance-drifts" data={accTables.drifts} />
+            </>
+          )}
+          {accTables.driftProfiles.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceDriftProfiles")}</h4>
+              <Grid key="acceptance-drift-profiles" id={active} testId="table-acceptance-drift-profiles" data={accTables.driftProfiles} />
+            </>
+          )}
+          {accTables.forces.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceForces")}</h4>
+              <Grid key="acceptance-forces" id={active} testId="table-acceptance-forces" data={accTables.forces} />
+            </>
+          )}
+          <h4 className="subtable-title">{t("tbl.acceptanceComponents")}</h4>
+          <Grid key="acceptance-components" id={active} testId="table-acceptance-components" data={accTables.components} />
+          {accTables.bands.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceBands")}</h4>
+              <Grid key="acceptance-bands" id={active} testId="table-acceptance-bands" data={accTables.bands} />
+            </>
+          )}
+          {accTables.records.rows.length > 0 && (
+            <>
+              <h4 className="subtable-title">{t("tbl.acceptanceRecords")}</h4>
+              <Grid key="acceptance-records" id={active} testId="table-acceptance-records" data={accTables.records} />
+            </>
+          )}
+        </>
+      )}
+      {importState && (
+        <ImportExcelPanel
+          fileName={importState.fileName}
+          sheets={importState.sheets}
+          readError={importState.error}
+          model={model}
+          onClose={() => setImportState(null)}
+        />
+      )}
+      {!importState && active && active !== "acceptance" && isEditing && activeDef && (
+        <TableEditor
+          key={`${active}-edit`}
+          def={activeDef}
+          model={model}
+          onDirtyChange={setEditDirty}
+          onExit={() => {
+            setEditingTable(null);
+            setEditDirty(false);
+          }}
+        />
+      )}
+      {!importState && active && active !== "acceptance" && !isEditing && data && (
+        <Grid key={active} id={active} data={data} canEdit={!!activeDef} readOnlyReason={readOnlyReason(active)} onEdit={() => setEditingTable(active)} />
+      )}
     </Dialog>
   );
 }
 
 /** One table: column headers sort it (ascending, descending, back to the table's order); the row under them filters each column. */
-function Grid(props: { id: TableId; data: TableData }) {
-  const { head, qs, rows } = props.data;
+function Grid(props: { id: TableId; testId?: string; data: TableData; canEdit?: boolean; readOnlyReason?: string | null; onEdit?: () => void }) {
+  const { head, qs, rows, warnRows } = props.data;
   const U = useUnits();
   const [sort, setSort] = useState<SortBy | null>(null);
   const [filters, setFilters] = useState<string[]>(() => head.map(() => ""));
@@ -362,6 +661,15 @@ function Grid(props: { id: TableId; data: TableData }) {
       <div className="row table-tools">
         <span className="hint note">{order.length === rows.length ? t("tbl.rows", { n: rows.length }) : t("tbl.rowsOf", { n: order.length, all: rows.length })}</span>
         {filters.some((f) => f.trim()) && <button onClick={() => setFilters(head.map(() => ""))}>{t("tbl.clearFilters")}</button>}
+        {props.canEdit && props.onEdit ? (
+          <button onClick={props.onEdit} data-testid="tbl-edit-btn">
+            {t("tbl.edit")}
+          </button>
+        ) : props.readOnlyReason ? (
+          <button disabled title={props.readOnlyReason} data-testid="tbl-edit-btn">
+            {t("tbl.edit")}
+          </button>
+        ) : null}
         <button onClick={copy}>{t("tbl.copy")}</button>
         <button onClick={saveCsv}>{t("tbl.saveCsv")}</button>
       </div>
@@ -370,7 +678,7 @@ function Grid(props: { id: TableId; data: TableData }) {
         ref={wrap}
         onScroll={(e) => virtual && setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
       >
-        <table className="data" data-testid={`table-${props.id}`}>
+        <table className="data" data-testid={props.testId ?? `table-${props.id}`}>
           <thead>
             <tr>
               {head.map((h, k) => (
@@ -401,7 +709,7 @@ function Grid(props: { id: TableId; data: TableData }) {
           <tbody>
             {first > 0 && <tr className="spacer" aria-hidden style={{ height: first * ROW_HEIGHT }} />}
             {order.slice(first, last).map((i) => (
-              <tr key={i} style={virtual ? { height: ROW_HEIGHT } : undefined}>
+              <tr key={i} className={warnRows?.[i] ? "warn" : undefined} style={virtual ? { height: ROW_HEIGHT } : undefined}>
                 {rows[i].map((v, k) => (
                   <td key={k} className={typeof v === "number" ? "num" : ""}>
                     {shown(v, k)}

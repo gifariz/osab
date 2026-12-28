@@ -1,7 +1,6 @@
 //! Labels by plan position, the same on every story: the rule of OSAB's app (`gui/src/model/labels.ts`), which
-//! was measured against ETABS (docs/SOURCES.md, *Labels by plan position*; probe data
-//! `checks/probe_data/etabs_story_labels.json`), so the export writes one plan object per label and the
-//! object's assignments on each of its stories (CONVERTER_PLAN.md section 5).
+//! is in docs/SOURCES.md (*Labels by plan position*), so the export writes one plan object per label and the
+//! object's assignments on each of its stories.
 //!
 //! An object's label is a letter by its type (J joints, C / B / D frames by direction, null frames too, L links,
 //! F / W areas by slope, openings and null areas too) and a number. Rules:

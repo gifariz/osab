@@ -1,4 +1,4 @@
-//! Load patterns and load cases (docs/phases/LOAD_PATTERNS_PLAN.md): a case applies patterns times scale
+//! Load patterns and load cases: a case applies patterns times scale
 //! factors (self-weight multipliers too), a pattern may be applied twice or not at all, an empty case
 //! gives zero, files whose cases hold their own loads still work, the mass source takes patterns, and
 //! bad references are refused. The model: one 3 m cantilever column.
@@ -61,7 +61,7 @@ fn a_case_applies_its_patterns_times_the_scale_factors() {
     let r = analyze(&model(json!({}))).unwrap();
     let w = W * A * 3.0;
     close(reaction(&r, "Dead"), [0.0, 0.0, w, 0.0, 0.0, 0.0]);
-    // 2 Dead + 0.5 Live + SDL - W: as the probe (2 x 17.672 + 5 + 4 kN there).
+    // 2 Dead + 0.5 Live + SDL - W.
     close(
         reaction(&r, "C1"),
         [5.0, 0.0, 2.0 * w + 9.0, 0.0, 15.0, 0.0],

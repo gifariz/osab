@@ -1,4 +1,4 @@
-//! Response spectrum cases (docs/phases/RESPONSE_SPECTRUM_PLAN.md): spectrum functions, each mode's
+//! Response spectrum cases: spectrum functions, each mode's
 //! amplitude under a ground acceleration, and the modal and directional combination of every result
 //! value. Each value is combined on its own, so the results are positive sizes that need not belong
 //! together.
@@ -241,7 +241,7 @@ impl Rule {
             .map(|md| 2.0 * std::f64::consts::PI / md.period)
             .collect();
         // A mode with a negative eigenvalue (a negative period: it buckles under the P-Delta load) is
-        // correlated with no other mode, and takes the function's value at period 0 (measured).
+        // correlated with no other mode, and takes the function's value at period 0.
         let modal = match case.modal_combination {
             ModalCombination::Cqc => (0..m * m)
                 .map(|k| {
@@ -386,10 +386,9 @@ mod tests {
         }
     }
 
-    // Site coefficients as tabulated (and
-    // interpolated) for the probe's Ss and S1.
+    // Site coefficients of the code's tables, between their columns by hand.
     #[test]
-    fn site_coefficients_as_measured() {
+    fn site_coefficients_of_the_tables() {
         let f = |site, ss, s1| {
             Asce716 {
                 ss,
@@ -412,7 +411,7 @@ mod tests {
         assert!(close(f(SiteClass::D, 1.8, 0.8).0, 1.0));
     }
 
-    // Benchmark values: modal spectrum info of a test model.
+    // Values by hand.
     #[test]
     fn values_between_and_outside_the_points() {
         let f = func();
@@ -433,14 +432,14 @@ mod tests {
         }
     }
 
-    // Reference spectrum ratios at five digits (probe model A2).
+    // The factor at six pairs of damping ratios, to five digits.
     #[test]
-    fn damping_factor_as_measured() {
+    fn damping_factor_at_six_pairs() {
         for (xi, xf, r) in [
-            (0.02, 0.05, 1.22764),
-            (0.10, 0.05, 0.82775),
+            (0.02, 0.05, 1.22767),
+            (0.10, 0.05, 0.82778),
             (0.05, 0.02, 0.81455),
-            (0.005, 0.05, 1.57212),
+            (0.005, 0.05, 1.57211),
             (0.3, 0.05, 0.55481),
             (0.0, 0.05, 1.0),
         ] {

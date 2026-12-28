@@ -12,16 +12,16 @@ import { objectTypes } from "../model/objectTypes";
 import { areaMidPlaneOffset, insertionText } from "../model/insertion";
 import { endOffsets } from "../model/offsets";
 import { gridOf, restraintsOf, springsOf, withStories } from "../model/ops";
-import { DOFS, FORCES, type Area, type Frame, type Id, type Link, type LoadDir, type MeshInfo, type Model, type ModelNode, type StiffZone, type Vec3 } from "../model/types";
+import { DOFS, FORCES, type Area, type Frame, type Id, type Link, type LoadDir, type MeshInfo, type Model, type ModelNode, type OneSided, type StiffZone, type Vec3 } from "../model/types";
 import { frameOf, nodeOf } from "./lookup";
 import { filteredOut, meshEdges, storedEdges } from "./mesh";
 import type { Selection, ViewSpec } from "../state/store";
 import { addAreaFace, addAreaLoads, areaCorners, areaSolid, frameSolid } from "./areas";
 import { modelUnits } from "../units/display";
 import { COLORS } from "./palette";
-import { emptyScene, pickKey, type Bounds, type PickStyle, type SceneData, type SceneGlyph } from "./types";
+import { emptyScene, pickKey, type Bounds, type PickStyle, type SceneData, type SceneGlyph, type SceneLine } from "./types";
 import { defaultViewOptions, type ViewOptions } from "./viewOptions";
-import { storyBelowEdges } from "./storyBelow";
+import { type BelowFill, storyBelowEdges } from "./storyBelow";
 import { boundsSize, inView, modelBounds } from "./view";
 
 export { COLORS };
@@ -40,6 +40,11 @@ export interface ModelSceneOptions {
   loadsPattern: Id | null;
   /** Results are drawn on top: show the model faintly, without loads or object texts. */
   dimmed: boolean;
+  /**
+   * With `dimmed`: whether the faint wire of the model (joints, frames, links, areas, the mesh) is drawn under the
+   * results (missing: yes). Off for a deformed shape shown alone; the grid and the supports stay.
+   */
+  undeformed?: boolean;
   /** Objects not drawn (View > Hide). */
   hidden?: Partial<Selection>;
   /** What the view shows (View > Set Display Options); missing = the defaults. */
@@ -215,7 +220,9 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   const modTag = t("vo.modTag");
 
   const offsets = endOffsets(m);
-  for (const e of m.frames) {
+  // The model's own objects, unless the results are drawn without the undeformed model under them.
+  const wire = !o.dimmed || o.undeformed !== false;
+  for (const e of wire ? m.frames : []) {
     const na = nodeOf(m, e.nodes[0]);
     const nb = nodeOf(m, e.nodes[1]);
     if (!na || !nb || hidElems.has(e.id) || !inView(pos(na), o.view) || !inView(pos(nb), o.view)) continue;
@@ -265,7 +272,7 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
 
   // Links: lines in their own colour with a zigzag on their middle. A linear link's property and local axes
   // (turned by its angle) are its own; a rigid link is named Rigid and has no angle.
-  for (const l of m.links) {
+  for (const l of wire ? m.links : []) {
     const na = nodeOf(m, l.nodes[0]);
     const nb = nodeOf(m, l.nodes[1]);
     if (!na || !nb || typeHidden.has("link") || hidLinks.has(l.id) || !inView(pos(na), o.view) || !inView(pos(nb), o.view)) continue;
@@ -285,13 +292,15 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
   const hiAreas = new Set(o.highlight.areas);
   const hidAreas = new Set([...(o.hidden?.areas ?? []), ...typeOut.areas]);
   const shownArea = new Map<Id, Vec3[]>();
-  for (const a of m.areas) {
+  for (const a of wire ? m.areas : []) {
     const corners = areaCorners(m, a.nodes);
     if (!corners || hidAreas.has(a.id) || !corners.every((q) => inView(q, o.view))) continue;
     shownArea.set(a.id, corners);
     const p = shrink ? shrunk(corners, centroid(corners)) : corners;
     const { color, opacity, dashed } = looks.area(a, selAreas.has(a.id), hiAreas.has(a.id));
     const ref = { kind: "area" as const, id: a.id };
+    // Edges of an area drawn with a face (filled or extruded): white, unless selected or highlighted.
+    const edge = selAreas.has(a.id) || hiAreas.has(a.id) ? color : COLORS.areaEdge;
     if (a.opening && !o.dimmed) {
       // An opening: its outline only (a see-through face so it can be picked).
       addAreaFace(scene, p, color, opacity!, color, 1, dashed, ref);
@@ -302,14 +311,14 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
       const th = m.area_sections.find((x) => x.id === a.section)?.thickness ?? 0;
       // Drawn at its insertion point: the mid-plane away from the joints for a floor at its top.
       const mid = areaMidPlaneOffset(m, a, corners);
-      scene.meshes.push({ positions: areaSolid(p.map((q) => add(q, mid)), th), color, opacity: 1, shaded: true, pick: ref });
-      for (let k = 0; k < p.length; k++) scene.lines.push({ a: p[k], b: p[(k + 1) % p.length], color, width: 1, dashed, pick: ref });
+      scene.meshes.push({ positions: areaSolid(p.map((q) => add(q, mid)), th), color, opacity: 1, shaded: true, behind: true, pick: ref });
+      for (let k = 0; k < p.length; k++) scene.lines.push({ a: p[k], b: p[(k + 1) % p.length], color: edge, width: 1, dashed, pick: ref });
     } else if (o.dimmed) {
       // Results are drawn on top (contours, deformed faces): edges only, so nothing fights with them.
       for (let k = 0; k < p.length; k++) scene.lines.push({ a: p[k], b: p[(k + 1) % p.length], color, width: 1, pick: ref });
     } else {
       // Fill off: edges only (a nearly clear face keeps the area pickable).
-      addAreaFace(scene, p, color, opacity!, color, 1.5, dashed, ref);
+      addAreaFace(scene, p, color, opacity!, vo.fill ? edge : color, 1.5, dashed, ref);
     }
     const ar = vo.area;
     addText(
@@ -324,24 +333,33 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
         ar.piers && !!a.pier && t("vo.pierTag", { id: a.pier }),
         ar.spandrels && !!a.spandrel && t("vo.spandrelTag", { id: a.spandrel }),
         // Floors: whether cracked load cases crack them.
-        ar.cracking && isFloor(a) && t(a.cracking === false ? "vo.crackNo" : "vo.crackYes"),
+        ar.cracking && isFloor(a) && t(a.cracking === true ? "vo.crackYes" : "vo.crackNo"),
       ],
       "lbl-elem",
     );
     if (ar.localAxes && !o.dimmed) addAxes(centroid(corners), areaAxes(corners, a.angle ?? 0));
+    // A one-sided area spring: ticks on the side it acts from (the soil of a compression-only floor spring).
+    const side = vo.supports && !o.dimmed && !a.opening ? oneSidedAreaSpring(m, a) : undefined;
+    if (side) for (const [q, r] of soilTicks(corners)) scene.lines.push({ a: q, b: r, color: COLORS.spring, width: 1.5, dashed: side === "tension" });
     // One-way floors (decks, one-way Membranes) show their span direction in plan views.
     if (o.view.kind === "plan" && !o.dimmed && !a.opening && m.area_sections.find((x) => x.id === a.section)?.one_way) {
       for (const [q, r] of spanSymbol(corners, a.angle ?? 0)) scene.lines.push({ a: q, b: r, color: COLORS.span, width: 1.5 });
     }
   }
-  // Plan views: the columns and walls of the story below, as their outlines at the plan's level.
-  if (o.view.kind === "plan") {
+  // Plan views: the columns and walls of the story below, as their outlines at the plan's level (columns filled).
+  if (o.view.kind === "plan" && wire) {
     const at = o.view.at;
     const lower = gridOf(m).stories.map((s) => s.z).filter((z) => z < at - 1e-6);
     const below = lower.length ? Math.max(...lower) : null;
     const frameById = new Map(m.frames.map((e) => [e.id, e]));
     const areaById = new Map(m.areas.map((a) => [a.id, a]));
-    for (const e of storyBelowEdges(m, at, below, 1e-6 * size, (id) => hidElems.has(id), (id) => hidAreas.has(id))) {
+    const fills: BelowFill[] = [];
+    const edges = storyBelowEdges(m, at, below, 1e-6 * size, (id) => hidElems.has(id), (id) => hidAreas.has(id), fills);
+    for (const f of fills) {
+      const { color } = looks.frame(frameById.get(f.id)!, selElems.has(f.id), hiElems.has(f.id));
+      scene.meshes.push({ positions: f.positions, color, opacity: o.dimmed ? 0.3 : 1, pick: { kind: "frame", id: f.id } });
+    }
+    for (const e of edges) {
       const { color, dashed } = e.kind === "frame"
         ? looks.frame(frameById.get(e.id)!, selElems.has(e.id), hiElems.has(e.id))
         : looks.area(areaById.get(e.id)!, selAreas.has(e.id), hiAreas.has(e.id));
@@ -355,16 +373,24 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
       z.corners.forEach((a, k) => scene.lines.push({ a, b: z.corners[(k + 1) % z.corners.length], color: COLORS.offset, width: 1.5, dashed: true }));
     }
   }
-  // The analysis mesh on the areas shown; stored meshes are always drawn.
-  const edges = o.mesh ? meshEdges(m, o.mesh, (id) => shownArea.has(id)) : storedEdges(m, (id) => shownArea.has(id));
-  for (const [a, b] of edges) scene.lines.push({ a, b, color: COLORS.mesh, width: 1 });
+  // The analysis mesh on the areas shown (white); the stored meshes when asked for (grey), the analysis mesh
+  // then left off their areas so the two are not drawn over each other.
+  const meshLines: SceneLine[] = [];
+  if (wire) {
+    const stored = vo.userMesh ? new Set(m.areas.filter((a) => a.user_mesh).map((a) => a.id)) : new Set<Id>();
+    if (o.mesh) for (const [a, b] of meshEdges(m, o.mesh, (id) => shownArea.has(id) && !stored.has(id))) meshLines.push({ a, b, color: COLORS.mesh, width: 1 });
+    if (vo.userMesh) for (const [a, b] of storedEdges(m, (id) => shownArea.has(id))) meshLines.push({ a, b, color: COLORS.userMesh, width: 1 });
+  }
+  // Area edges and mesh lines first: lines at one depth draw in order, so members along them stay on top.
+  const under = scene.lines.filter((l) => l.pick?.kind === "area");
+  scene.lines = [...under, ...meshLines, ...scene.lines.filter((l) => l.pick?.kind !== "area")];
 
   const jointsShown = !typeHidden.has("joint");
   const shownNode = (id: Id) => {
     const n = nodeOf(m, id);
     return n && !hidNodes.has(n.id) && inView(pos(n), o.view) ? n : null;
   };
-  if (jointsShown) {
+  if (jointsShown && wire) {
     for (const n of m.nodes) {
       const p = pos(n);
       if (hidNodes.has(n.id) || !inView(p, o.view)) continue;
@@ -405,7 +431,7 @@ export function buildModelScene(m: Model, o: ModelSceneOptions): ModelScene {
     }
   }
 
-  if (diaphragms) addDiaphragmExtents(scene, m, o.view, hidNodes, jointsShown, shownArea);
+  if (diaphragms && wire) addDiaphragmExtents(scene, m, o.view, hidNodes, jointsShown, shownArea);
 
   if (!o.dimmed && o.loadsPattern !== null) {
     const types = o.loadTypes ?? "all";
@@ -677,4 +703,23 @@ function addLoads(scene: SceneData, m: Model, patternId: Id, view: ViewSpec, siz
       }
     }
   }
+}
+
+/** How an area's spring acts in nonlinear static cases along local 3: compression only, tension only, or both ways (undefined). */
+export function oneSidedAreaSpring(m: Model, a: Area): OneSided | undefined {
+  return a.area_spring ? m.area_spring_props?.find((p) => p.id === a.area_spring)?.one_sided?.u3 : undefined;
+}
+
+/**
+ * Ticks on an area's -3 side, where a one-sided area spring acts from (docs/MODEL_FORMAT.md, area springs:
+ * compression only resists movement against local 3, so the soil is on the -3 side): from the centroid and from
+ * each corner pulled a quarter of the way in, a fifth of the area's largest corner distance long.
+ */
+export function soilTicks(corners: Vec3[]): [Vec3, Vec3][] {
+  const c = centroid(corners);
+  const e3 = areaAxes(corners)[2];
+  let size = 0;
+  for (const p of corners) for (const q of corners) size = Math.max(size, Math.hypot(...sub(p, q)));
+  const len = 0.2 * size;
+  return [c, ...corners.map((p) => add(p, scale(sub(c, p), 0.25)))].map((p) => [p, add(p, scale(e3, -len))]);
 }

@@ -5,12 +5,15 @@ import { useState } from "react";
 
 import { t, tn, type Key } from "../../i18n";
 
-import { assignFrame, restraintsOf, setFrameLoads, setNodeLoads, setRestraints, setSprings, springsOf, type LoadMode, type FrameLoadSpec } from "../../model/ops";
-import { FORCES, type LoadDir } from "../../model/types";
+import { runCommand } from "../../commands/registry";
+import { ONE_SIDED_DOFS, assignFrame, restraintsOf, setFrameLoads, setNodeLoads, setRestraints, springsOf, type LoadMode, type FrameLoadSpec, type OneSidedDof } from "../../model/ops";
+import { FORCES, type LoadDir, type OneSided } from "../../model/types";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
+import { runInForm } from "./runInForm";
+import { SideSelect } from "./SpringDialogs";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -68,6 +71,9 @@ export function SpringsDialog() {
   const U = useUnits();
   const springQ = (i: number): Quantity => (i < 3 ? "transStiffness" : "rotStiffness");
   const [values, setValues] = useState<string[]>(() => (nodes.length ? springsOf(model, nodes[0]) : [0, 0, 0, 0, 0, 0]).map((k, i) => U.show(k, springQ(i))));
+  // One-sided translations in nonlinear static cases, from the first joint ("" = both ways).
+  const firstSides = model.springs.find((s) => s.node === nodes[0])?.one_sided;
+  const [sides, setSides] = useState<Record<OneSidedDof, OneSided | "">>(() => Object.fromEntries(ONE_SIDED_DOFS.map((d) => [d, firstSides?.[d] ?? ""])) as Record<OneSidedDof, OneSided | "">);
   const [mode, setMode] = useState<LoadMode>("replace");
   const [error, setError] = useState("");
   const apply = (ok: boolean) => {
@@ -77,7 +83,8 @@ export function SpringsDialog() {
       if (n === null || n < 0) return setError(t("as.springsError"));
       v.push(n);
     }
-    if (useStore.getState().edit((m) => setSprings(m, nodes, v, mode)) && ok) close();
+    const oneSided = Object.fromEntries(Object.entries(sides).filter(([, s]) => s)) as Partial<Record<OneSidedDof, OneSided>>;
+    if (runInForm(() => runCommand("jointSprings.set", { nodes, values: v, mode, sides: oneSided }), setError) && ok) close();
   };
   return (
     <Dialog
@@ -105,6 +112,14 @@ export function SpringsDialog() {
           />
         ))}
       </div>
+      {mode !== "delete" && (
+        <div className="row">
+          {ONE_SIDED_DOFS.map((d, i) => (
+            <SideSelect key={d} dir={SPRING_LABELS[i]} value={sides[d]} onChange={(v) => setSides({ ...sides, [d]: v })} />
+          ))}
+        </div>
+      )}
+      {mode !== "delete" && <p className="hint">{t("as.springsSideHint")}</p>}
       {model.dimension === "2D" && <p className="hint note">{t("as.planeSprings")}</p>}
       {model.dimension === "grid" && <p className="hint note">{t("as.gridSprings")}</p>}
       <ModeRadio value={mode} onChange={setMode} noun={t("dlg.nounSprings")} />

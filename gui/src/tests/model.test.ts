@@ -11,6 +11,7 @@ import { lineType } from "../model/objectTypes";
 import { gridPoints, letters, makeGrid, parseSpacings } from "../model/grid";
 import {
   EditError,
+  FIRST_FORMAT,
   MODEL_FORMAT,
   addFrame,
   addLink,
@@ -182,7 +183,7 @@ describe("edit operations", () => {
   });
 
   it("special joints stay when their objects are deleted; others left alone go, whatever is assigned", () => {
-    // As measured: plain, supported, sprung, loaded and diaphragm joints go; special ones stay.
+    // Plain, supported, sprung, loaded and diaphragm joints go; special ones stay.
     let m = setRestraints(portal(), ["1"], [true, true, true, true, true, true]);
     m = setNodeLoads(m, "Dead", ["4"], { fz: -10 }, "add");
     m = setSpecial(m, ["2"], true);
@@ -198,7 +199,7 @@ describe("edit operations", () => {
     expect(lone.model.nodes[0].special).toBe(true);
     expect(normalizeModel(savedFile(m)).nodes.find((n) => n.id === "2")!.special).toBe(true);
     expect(setSpecial(m, ["2"], false).nodes.find((n) => n.id === "2")!.special).toBeUndefined();
-    // As measured: turned off, a joint with nothing attached is deleted at once, with its assignments.
+    // Turned off, a joint with nothing attached is deleted at once, with its assignments.
     let free = setRestraints(d, ["2"], [true, true, true, false, false, false]);
     free = setSpecial(free, ["2"], false);
     expect(free.nodes).toEqual([]);
@@ -331,16 +332,17 @@ describe("grid", () => {
 });
 
 describe("file format version", () => {
-  it("an older file (no version) opens; the model carries the current version, so a save writes it", () => {
+  it("an older file (no version) opens; the model carries the format it is written with, so a save writes it", () => {
+    // Format 1 unless the model uses a nonlinear field (format 2; see nonlinearFields.test.ts).
     const m = normalizeModel({ nodes: [{ id: 1 }] });
-    expect(m.version).toBe(MODEL_FORMAT);
-    expect(savedFile(m).version).toBe(MODEL_FORMAT);
-    expect(normalizeModel({ version: MODEL_FORMAT }).version).toBe(MODEL_FORMAT);
+    expect(m.version).toBe(FIRST_FORMAT);
+    expect(savedFile(m).version).toBe(FIRST_FORMAT);
+    expect(normalizeModel({ version: MODEL_FORMAT }).version).toBe(FIRST_FORMAT);
   });
 
   it("a file from a newer OSAB is refused with a message that says so", () => {
     expect(() => normalizeModel({ version: MODEL_FORMAT + 1 })).toThrow(EditError);
-    expect(withEnglishEditError(() => normalizeModel({ version: MODEL_FORMAT + 1 }))).toThrow(/newer OSAB \(file format 2\)/);
+    expect(withEnglishEditError(() => normalizeModel({ version: MODEL_FORMAT + 1 }))).toThrow(`newer OSAB (file format ${MODEL_FORMAT + 1})`);
   });
 });
 
@@ -403,9 +405,15 @@ describe("springs and rigid links", () => {
     expect(withEnglishEditError(() => addLink(r.model, "5", "2"))).toThrow(/already joined rigidly/);
     expect(() => addLink(r.model, "2", "2")).toThrow(EditError);
     const fixed = [true, true, true, true, true, true];
-    expect(withEnglishEditError(() => addLink(setRestraints(r.model, ["1", "2"], fixed), "1", "5"))).toThrow(/restraints at one joint only/);
+    const onlyUx = [true, false, false, false, false, false];
+    const onlyUz = [false, false, true, false, false, false];
+    expect(withEnglishEditError(() => addLink(setRestraints(setRestraints(r.model, ["1"], onlyUx), ["2"], onlyUz), "1", "5"))).toThrow(/restraints at one joint only/);
+    // Restraints at more joints are allowed when one joint's hold all the others' (both fixed).
+    expect(addLink(setRestraints(r.model, ["1", "2"], fixed), "1", "5").model.links).toHaveLength(3);
     m = addLink(setRestraints(r.model, ["1"], fixed), "1", "4").model;
-    expect(withEnglishEditError(() => setRestraints(m, ["4"], [false, false, true, false, false, false]))).toThrow(/restraints at one joint only/);
+    expect(setRestraints(m, ["4"], onlyUz).supports.map((s) => s.node).sort()).toEqual(["1", "4"]);
+    m = addLink(setRestraints(r.model, ["1"], onlyUx), "1", "4").model;
+    expect(withEnglishEditError(() => setRestraints(m, ["4"], onlyUz))).toThrow(/restraints at one joint only/);
     // Deleting a joint deletes its links.
     expect(deleteObjects(m, ["3"], []).links.map((l) => l.id)).toEqual(["K3"]);
   });
@@ -417,8 +425,10 @@ describe("springs and rigid links", () => {
     const issues = checkModel(m);
     expect(issues.filter((i) => i.level === "error")).toEqual([]);
     expect(issues.some((i) => i.message.includes("not connected"))).toBe(false);
-    const bad = normalizeModel({ ...m, supports: [{ node: "3", fix: "fixed" }, { node: "5", fix: ["uz"] }] });
+    const bad = normalizeModel({ ...m, supports: [{ node: "3", fix: ["ux"] }, { node: "5", fix: ["uz"] }] });
     expect(checkModel(bad).find((i) => i.level === "error")?.message).toMatch(/restraints at one joint only/);
+    const held = normalizeModel({ ...m, supports: [{ node: "3", fix: "fixed" }, { node: "5", fix: ["uz"] }] });
+    expect(checkModel(held).some((i) => i.message.includes("restraints at one joint only"))).toBe(false);
   });
 });
 

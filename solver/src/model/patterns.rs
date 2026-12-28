@@ -175,3 +175,22 @@ pub struct Notional {
     /// X or Y.
     pub dir: LoadDir,
 }
+
+impl LoadPattern {
+    /// Whether this pattern's automatic loads take their periods from the modes.
+    pub fn needs_modes(&self) -> bool {
+        use crate::model::lateral::seismic::PeriodKind;
+        self.seismic
+            .as_ref()
+            .is_some_and(|s| s.period == PeriodKind::Program)
+            || self
+                .seismic_spectrum
+                .as_ref()
+                .is_some_and(|s| s.period == PeriodKind::Program)
+            || self.wind.as_ref().is_some_and(|w| {
+                (w.flexible && w.gd.is_none())
+                    || (w.high_rise && (w.across || w.torsion))
+                    || w.response
+            })
+    }
+}

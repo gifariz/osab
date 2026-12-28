@@ -1,5 +1,5 @@
-//! Code seismic loads given as user story rows (docs/phases/AUTO_LATERAL_STUDY.md, *Story rows for codes OSAB does
-//! not have*): a code pattern's joint loads summed per story and diaphragm (Fx, Fy and Mz about a stated point, as
+//! Code seismic loads given as user story rows:
+//! a code pattern's joint loads summed per story and diaphragm (Fx, Fy and Mz about a stated point, as
 //! the converter reads a text model's generated loads), plus the loads on joints in no diaphragm as joint
 //! loads, give the code pattern's results again: on rigid diaphragms with any rule (statics through the
 //! constraint), on semi-rigid ones with `"wind_semi_rigid": "mass-moments"` (by mass, the moment at the joints).

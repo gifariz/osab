@@ -2093,7 +2093,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "osab-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-convert",
  "osab-engine",
@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "osab-convert"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-engine",
  "osab-mesh",
@@ -2116,15 +2116,16 @@ dependencies = [
 
 [[package]]
 name = "osab-design"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-solver",
  "proc-macro2",
+ "serde",
 ]
 
 [[package]]
 name = "osab-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "osab-design",
@@ -2136,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "osab-gui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-convert",
  "osab-engine",
@@ -2150,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "osab-mesh"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-solver",
  "serde",
@@ -2159,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "osab-solver"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "glob",
  "regex",
@@ -2170,11 +2171,12 @@ dependencies = [
 
 [[package]]
 name = "osab-web"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "osab-convert",
  "osab-engine",
  "osab-solver",
+ "serde",
  "serde_json",
 ]
 

@@ -1,0 +1,61 @@
+{
+ "version": 5,
+ "title": "One-story wall, three ground motions and their checks",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [
+  {"id": "C", "E": 30000000.0, "nu": 0.2, "weight": 0.0}
+ ],
+ "sections": [
+  {"id": "W", "A": 0.5, "I22": 0.0026, "I33": 0.16666666666666666, "J": 0.0096}
+ ],
+ "stories": [
+  {"id": "Base", "z": 0.0},
+  {"id": "Roof", "z": 4.0}
+ ],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 0.0},
+  {"id": "2", "x": 0.0, "y": 0.0, "z": 4.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"},
+  {"node": "2", "fix": ["uy", "rx", "rz"]}
+ ],
+ "frames": [
+  {"id": "W", "type": "frame", "nodes": ["1", "2"], "material": "C", "section": "W"}
+ ],
+ "masses": [
+  {"node": "2", "ux": 59.3678810404323}
+ ],
+ "mass_source": {"elements": false, "joint_masses": true, "lateral_only": true, "lump_at_stories": false},
+ "load_patterns": [
+  {"id": "G", "node_loads": [{"node": "2", "fx": 40.0, "fz": -400.0}]}
+ ],
+ "load_cases": [
+  {"id": "GRAVITY", "loads": [{"pattern": "G"}], "nonlinear": {}}
+ ],
+ "time_functions": [
+  {"id": "R1", "points": [[0.0, 0.0], [0.1, -3.874148714240942], [0.2, 5.053237453357751], [0.30000000000000004, 0.0]]},
+  {"id": "R2", "points": [[0.0, 0.0], [0.1, -6.906091186255592], [0.2, 4.884796204912492], [0.30000000000000004, 0.0]]},
+  {"id": "R3", "points": [[0.0, 0.0], [0.1, -6.400767440919817], [0.2, 8.758944919153434], [0.30000000000000004, 0.0]]}
+ ],
+ "ground_motions": [
+  {"id": "R1", "h1": "R1"},
+  {"id": "R2", "h1": "R2"},
+  {"id": "R3", "h1": "R3"}
+ ],
+ "history_cases": [
+  {"id": "R1", "type": "direct", "nonlinear": true, "continue_from": "GRAVITY", "loads": [{"motion": "R1", "angle": 0}], "steps": {"count": 600, "dt": 0.0005}},
+  {"id": "R2", "type": "direct", "nonlinear": true, "continue_from": "GRAVITY", "loads": [{"motion": "R2", "angle": 0}], "steps": {"count": 600, "dt": 0.0005}},
+  {"id": "R3", "type": "direct", "nonlinear": true, "continue_from": "GRAVITY", "loads": [{"motion": "R3", "angle": 0}], "steps": {"count": 600, "dt": 0.0005}}
+ ],
+ "load_combinations": [
+  {"id": "MEAN", "type": "mean", "of": "extremes", "items": [{"case": "R1", "scale": 1}, {"case": "R2", "scale": 1}, {"case": "R3", "scale": 1}]}
+ ],
+ "record_sets": [
+  {"id": "SET", "motions": ["R1", "R2", "R3"], "mean": "MEAN", "target": {"function": "TARGET", "scale": 9.80665}, "spectrum": "maximum-direction", "damping": 0.05, "periods": [0.05, 0.2], "ratio": 0.9}
+ ],
+ "spectrum_functions": [
+  {"id": "TARGET", "damping": 0.05, "points": [[0.0, 0.5], [1.0, 0.5]]}
+ ],
+ "acceptance": {"checks": [{"id": "drift-mean", "quantity": "story_drift", "limit": 0.0005, "over": "MEAN", "statistic": "mean"}, {"id": "shear-mean", "quantity": "force", "gamma": 1.5, "phi": 0.75, "factor_on": "earthquake", "over": "MEAN", "statistic": "mean", "targets": [{"frame": "W", "station": 0, "force": "V2", "capacity": 1000.0}]}, {"id": "drift-max", "quantity": "story_drift", "limit": 0.0005, "over": "MEAN", "statistic": "max"}, {"id": "shear-max", "quantity": "force", "gamma": 1.5, "phi": 0.75, "factor_on": "earthquake", "over": "MEAN", "statistic": "max", "targets": [{"frame": "W", "station": 0, "force": "V2", "capacity": 1000.0}]}]}
+}

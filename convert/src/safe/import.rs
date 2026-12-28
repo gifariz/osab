@@ -4,14 +4,13 @@
 //! whatever the file's order: the program writes them alphabetically, so assignments and loads would
 //! otherwise come before the objects they name. Every table and field is looked up in the rules: unknown
 //! ones are left out and reported; `Map` rows go to their handler through [`RowReader`], which reports every
-//! field the handler does not take. Objects get OSAB's own new-object names (CONVERTER_PLAN.md, section 5):
+//! field the handler does not take. Objects get OSAB's own new-object names:
 //! joints `1, 2, ...` in the order of the point table, frames `M1, ...` (beams, then braces, then columns,
 //! each in its table's order), areas `A1, ...` (floors, then walls); the report's name table gives each
 //! object's unique name in the file.
 
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::model::MODEL_FORMAT;
 use osab_solver::Model;
 
 use super::{assigns, cases, cracking, loads, objects, options, rules, sections};
@@ -36,7 +35,7 @@ pub(super) struct Ctx {
     pub patterns: HashMap<String, usize>,
     pub load_sets: HashMap<String, usize>,
     /// Point spring properties: stiffness UX ... RZ, in kN and m.
-    pub point_springs: HashMap<String, [f64; 6]>,
+    pub point_springs: HashMap<String, ([f64; 6], Option<osab_solver::model::OneSided>)>,
     pub geo: objects::Geometry,
     pub cases: cases::Cases,
     pub options: options::Options,
@@ -120,7 +119,7 @@ pub fn import(file: &TableFile) -> Result<(Model, Report), ImportError> {
         load_sets: HashMap::new(),
         point_springs: HashMap::new(),
         geo: objects::Geometry::default(),
-        cases: cases::Cases::default(),
+        cases: cases::Cases::new(file),
         options: options::Options::default(),
         cracking: cracking::Raw::default(),
     };
@@ -167,7 +166,8 @@ pub fn import(file: &TableFile) -> Result<(Model, Report), ImportError> {
         ));
     }
     let mut model = ctx.model;
-    model.version = Some(MODEL_FORMAT);
+    model.version = Some(model.format_needed());
+    ctx.report.populate_warnings(&model, rules::warns);
     Ok((model, ctx.report))
 }
 
@@ -331,6 +331,8 @@ fn finish(ctx: &mut Ctx) {
             1,
         );
     }
+    crate::core::cases::finish_large_cases(&mut ctx.model, &mut ctx.report);
+    crate::core::populate_limit_states(&mut ctx.model, &mut ctx.report);
     let m = &ctx.model;
     let counts = [
         ("stories", m.stories.len()),

@@ -1,5 +1,6 @@
-use crate::model::{is_false, is_zero, one, yes, Id, LoadCase};
+use crate::model::{is_default, is_false, is_zero, one, yes, Id, LoadCase};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
@@ -81,6 +82,9 @@ impl JointMass {
 /// no load patterns, lateral mass only, lumped at story levels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MassSource {
+    /// Its name, which modal cases use to name it (`mass_sources`); missing in the single `mass_source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
     /// The elements' own mass (material weight / g, times the mass modifiers).
     #[serde(default = "yes")]
     pub elements: bool,
@@ -96,16 +100,35 @@ pub struct MassSource {
     /// Lateral mass at a joint between two story levels goes to the levels (the default).
     #[serde(default = "yes")]
     pub lump_at_stories: bool,
+    /// Where a frame's element mass (and its weight and loads in mass from load patterns) goes: the frame
+    /// object's two ends (the default) or each analysis piece's own ends.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub frame_mass: FrameMass,
+}
+
+/// Where the mass of a frame the mesh step split goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrameMass {
+    /// To the frame object's two ends: half of its element mass to each, its loads by simple-beam statics
+    /// over the object.
+    #[default]
+    Object,
+    /// To each analysis piece's own two ends: half of a piece's element mass to each, its loads by
+    /// simple-beam statics over the piece.
+    Pieces,
 }
 
 impl Default for MassSource {
     fn default() -> Self {
         MassSource {
+            id: None,
             elements: true,
             joint_masses: true,
             loads: Vec::new(),
             lateral_only: true,
             lump_at_stories: true,
+            frame_mass: FrameMass::Object,
         }
     }
 }
@@ -150,6 +173,9 @@ pub struct LineSpringProp {
     pub u3: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub r1: f64,
+    /// Directions (u2, u3) that act in one sense only in nonlinear static cases; missing = none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub one_sided: BTreeMap<String, OneSided>,
 }
 
 /// An area spring property: stiffness per unit area along an area's local 1, 2, 3 (force/length³;
@@ -165,6 +191,9 @@ pub struct AreaSpringProp {
     pub u2: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub u3: f64,
+    /// Directions (u3) that act in one sense only in nonlinear static cases; missing = none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub one_sided: BTreeMap<String, OneSided>,
 }
 
 /// Spring stiffness of one joint in global axes: `ux uy uz` force/length, `rx ry rz`
@@ -184,7 +213,27 @@ pub struct Spring {
     pub ry: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rz: f64,
+    /// Directions (ux, uy, uz) that act in one sense only in nonlinear static cases; missing = none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub one_sided: BTreeMap<String, OneSided>,
 }
+
+/// The sense a one-sided spring direction resists in a nonlinear static case; the linear cases use its
+/// stiffness both ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OneSided {
+    /// Resists only movement against the direction (a joint spring: negative displacement; an area or line
+    /// spring: towards the side its local axis points from).
+    Compression,
+    /// Resists only movement along the direction.
+    Tension,
+}
+
+/// The directions that may be one-sided in this version: joint springs, line springs, area springs.
+pub const ONE_SIDED_JOINT: [&str; 3] = ["ux", "uy", "uz"];
+pub const ONE_SIDED_LINE: [&str; 2] = ["u2", "u3"];
+pub const ONE_SIDED_AREA: [&str; 1] = ["u3"];
 
 impl Spring {
     pub fn as_array(&self) -> [f64; 6] {

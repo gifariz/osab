@@ -45,16 +45,31 @@ impl Model {
     }
     /// The structure's own weight (or, with `mass`, its mass times g: the mass modifiers instead of the
     /// weight modifiers) as loads along -Z, scaled by `s`, added to `c`. The rules of
-    /// [`Model::with_self_weight`]; element mass is lumped from these loads (probe findings 3a, 4a).
+    /// [`Model::with_self_weight`]; element mass is lumped from these loads.
     pub fn add_gravity(&self, c: &mut LoadCase, s: f64, mass: bool) {
+        self.add_gravity_filtered(c, s, mass, |_| true, |_| true);
+    }
+
+    /// [`Model::add_gravity`] restricted to frames matching `frame_ok` and areas matching `area_ok`
+    /// (by index in `self.frames` / `self.areas`).
+    pub(crate) fn add_gravity_filtered(
+        &self,
+        c: &mut LoadCase,
+        s: f64,
+        mass: bool,
+        frame_ok: impl Fn(usize) -> bool,
+        area_ok: impl Fn(usize) -> bool,
+    ) {
         let nodes: HashMap<&Id, &Node> = self.nodes.iter().map(|n| (&n.id, n)).collect();
         let offsets = self.end_offsets();
-        for (f, off) in self.frames.iter().zip(&offsets) {
+        for (fi, (f, off)) in self.frames.iter().zip(&offsets).enumerate() {
+            if !frame_ok(fi) {
+                continue;
+            }
             let (a, b) = (nodes[&f.nodes[0]], nodes[&f.nodes[1]]);
             if let Some(parts) = self.nonprismatic_weights(f, length(a, b), *off, mass) {
                 // Beams weigh over their clear length, columns and braces over the whole (as prismatic);
-                // their mass is over the clear length for every nonprismatic frame (measured: a column
-                // with an automatic top offset).
+                // their mass is over the clear length for every nonprismatic frame.
                 let clear = (mass || self.is_beam_between(a, b)) && (off[0] > 0.0 || off[1] > 0.0);
                 let (lo, hi) = (off[0], length(a, b) - off[1]);
                 for (x0, x1, w0, w1) in parts {
@@ -97,7 +112,7 @@ impl Model {
                 }
             } else {
                 // Auto offsets: beams weigh over their clear length, columns and braces over
-                // the whole length (probe findings 3a).
+                // the whole length.
                 let (a, b) = (nodes[&f.nodes[0]], nodes[&f.nodes[1]]);
                 let clear = self.is_beam_between(a, b) && (off[0] > 0.0 || off[1] > 0.0);
                 let l = length(a, b);
@@ -110,7 +125,10 @@ impl Model {
                 });
             }
         }
-        for a in &self.areas {
+        for (ai, a) in self.areas.iter().enumerate() {
+            if !area_ok(ai) {
+                continue;
+            }
             let q = s * if mass {
                 self.area_mass_weight(a)
             } else {

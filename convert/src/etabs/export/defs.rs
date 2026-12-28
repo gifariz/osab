@@ -4,13 +4,15 @@
 use std::collections::HashMap;
 
 use osab_solver::model::{
-    AreaPropertyType, MaterialType, ShellType, SlabType, Variation, LINK_DIRECTIONS,
+    AreaPropertyType, BeyondLast, HingeKind, Hysteresis, LawKind, MaterialType, OneSided,
+    ShellType, SlabType, Variation, LINK_DIRECTIONS,
 };
 use osab_solver::Id;
 use serde_json::Value;
 
 use super::super::rules::SHELL_MODIFIER_KEYS;
 use super::{number, text, word, Out, VERSION};
+use crate::core::spring_sides::{point_side, spaced_option};
 use crate::text::keyword::Token;
 
 /// Frame section modifier keys, in the order of `FrameModifiers::as_array`.
@@ -61,36 +63,137 @@ pub(super) fn grids(out: &mut Out) {
     let Some(g) = out.m.gui.as_ref().and_then(|g| g.get("grid")).cloned() else {
         return;
     };
-    let name = g
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("G1")
-        .to_string();
-    let name_t = out.quoted(&name);
+    let bubble = g.get("bubble").and_then(Value::as_f64);
+    let systems = g
+        .get("systems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let main_x = g
+        .get("x")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let main_y = g
+        .get("y")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let main_has_name = g.get("name").and_then(Value::as_str).is_some();
+    let write_main =
+        systems.is_empty() || main_has_name || !main_x.is_empty() || !main_y.is_empty();
+
+    let mut general_count = g
+        .get("general")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let mut story_range_count = 0usize;
+
+    if let Some(planes) = g.get("planes").and_then(Value::as_array) {
+        if !planes.is_empty() {
+            out.report.not_written(
+                "grid.planes",
+                "reference planes: no ETABS text spelling checked",
+                planes.len(),
+            );
+        }
+    }
+
+    if write_main {
+        let name = g
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("G1")
+            .to_string();
+        write_grid_system(out, &name, 0.0, 0.0, 0.0, bubble, &main_x, &main_y);
+    }
+
+    for sys in &systems {
+        let name = sys
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("G2")
+            .to_string();
+        let x0 = sys.get("x0").and_then(Value::as_f64).unwrap_or(0.0);
+        let y0 = sys.get("y0").and_then(Value::as_f64).unwrap_or(0.0);
+        let rot = sys.get("rotation").and_then(Value::as_f64).unwrap_or(0.0);
+        let xs = sys
+            .get("x")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let ys = sys
+            .get("y")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        write_grid_system(out, &name, x0, y0, rot, bubble, &xs, &ys);
+        if sys.get("bottom").and_then(Value::as_str).is_some()
+            || sys.get("top").and_then(Value::as_str).is_some()
+        {
+            story_range_count += 1;
+        }
+        if let Some(gen_lines) = sys.get("general").and_then(Value::as_array) {
+            general_count += gen_lines.len();
+        }
+    }
+
+    if story_range_count > 0 {
+        out.report.not_written(
+            "grid.story-range",
+            "a grid system's story range: no ETABS text spelling checked",
+            story_range_count,
+        );
+    }
+    if general_count > 0 {
+        out.report.not_written(
+            "grid.general",
+            "general grid lines: no ETABS text spelling checked",
+            general_count,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_grid_system(
+    out: &mut Out,
+    name: &str,
+    x0: f64,
+    y0: f64,
+    rot: f64,
+    bubble: Option<f64>,
+    xs: &[Value],
+    ys: &[Value],
+) {
+    let name_t = out.quoted(name);
     let mut r = vec![name_t, word("TYPE"), text("CARTESIAN")];
-    if let Some(b) = g.get("bubble").and_then(Value::as_f64) {
+    if x0 != 0.0 {
+        r.extend([word("UX"), number(x0)]);
+    }
+    if y0 != 0.0 {
+        r.extend([word("UY"), number(y0)]);
+    }
+    if rot != 0.0 {
+        r.extend([word("RZ"), number(rot)]);
+    }
+    if let Some(b) = bubble {
         r.extend([word("BUBBLESIZE"), number(b)]);
     }
     out.record("GRIDSYSTEM", r);
-    for dir in ["x", "y"] {
-        for l in g
-            .get(dir)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
+    for (dir, lines) in [("X", xs), ("Y", ys)] {
+        for l in lines {
             let label = l
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let (n, label) = (out.quoted(&name), out.quoted(&label));
+            let (n, label) = (out.quoted(name), out.quoted(&label));
             let mut r = vec![
                 n,
                 word("LABEL"),
                 label,
                 word("DIR"),
-                text(&dir.to_ascii_uppercase()),
+                text(dir),
                 word("COORD"),
                 number(l.get("coord").and_then(Value::as_f64).unwrap_or(0.0)),
                 word("VISIBLE"),
@@ -166,7 +269,7 @@ pub(super) fn materials(out: &mut Out) {
             }
             out.record("MATERIAL", r);
         }
-        let mut r = vec![n];
+        let mut r = vec![n.clone()];
         for (key, v) in [("FY", mat.fy), ("FU", mat.fu), ("FC", mat.fc)] {
             if let Some(v) = v {
                 r.extend([word(key), number(v)]);
@@ -174,6 +277,128 @@ pub(super) fn materials(out: &mut Out) {
         }
         if r.len() > 1 {
             out.record("MATERIAL", r);
+        }
+        if let Some(t) = &mat.time {
+            let active =
+                t.aging == Some(true) || t.creep == Some(true) || t.shrinkage == Some(true);
+            if active {
+                let code = match t.code.as_deref() {
+                    Some("ceb-fip-2010") => "CEBFIP2010",
+                    _ => "CEBFIP90",
+                };
+                let mut r = vec![n.clone()];
+                if let Some(v) = t.aging {
+                    r.extend([
+                        word("TIMEDEPENDENTE"),
+                        text(if v { "Yes" } else { "No" }),
+                        word("MODULUSFACTOR"),
+                        number(1.0),
+                    ]);
+                }
+                if let Some(v) = t.creep {
+                    r.extend([
+                        word("TIMEDEPENDENTCREEP"),
+                        text(if v { "Yes" } else { "No" }),
+                        word("CREEPFACTOR"),
+                        number(1.0),
+                    ]);
+                }
+                if let Some(v) = t.shrinkage {
+                    r.extend([
+                        word("TIMEDEPENDENTSHRINKAGE"),
+                        text(if v { "Yes" } else { "No" }),
+                        word("SHRINKAGEFACTOR"),
+                        number(1.0),
+                    ]);
+                }
+                r.extend([word("TIMEDEPCONCCODE"), text(code)]);
+                let mut unseen = false;
+                if let Some(h) = t.humidity {
+                    if (h - 0.5).abs() > 1e-9 {
+                        r.extend([word("RELHUMIDITY"), number(h * 100.0)]);
+                        unseen = true;
+                    }
+                }
+                if let Some(ts) = t.shrinkage_start {
+                    if ts.abs() > 1e-9 {
+                        r.extend([word("SHRINKSTARTAGE"), number(ts)]);
+                        unseen = true;
+                    }
+                }
+                if unseen {
+                    out.report.note(format!(
+                        "material {} time-dependent parameters: not seen in a text of this code",
+                        mat.id
+                    ));
+                }
+                out.record("MATERIAL", r);
+            }
+        }
+        if let Some(nl) = &mat.nonlinear {
+            let hyst = match nl.hysteresis {
+                osab_solver::model::MaterialRule::Concrete => "Concrete",
+                osab_solver::model::MaterialRule::Kinematic => "Kinematic",
+                osab_solver::model::MaterialRule::Takeda => "Takeda",
+                osab_solver::model::MaterialRule::Pivot => "Pivot",
+                osab_solver::model::MaterialRule::Isotropic => "Isotropic",
+            };
+            let mut r = vec![n.clone(), word("HYSTYPE"), text(hyst)];
+            if let Some(ef) = nl.energy_factor {
+                r.extend([word("ENERGYDEGFACT"), number(ef)]);
+            }
+            if let Some(pv) = nl.pivot {
+                r.extend([
+                    word("ALPHA1"),
+                    number(pv.alpha1),
+                    word("ALPHA2"),
+                    number(pv.alpha2),
+                    word("BETA1"),
+                    number(pv.beta1),
+                    word("BETA2"),
+                    number(pv.beta2),
+                ]);
+                if let Some(eta) = pv.eta {
+                    r.extend([word("ETA"), number(eta)]);
+                }
+            }
+            r.extend([word("SSTYPE"), text("User")]);
+            if let Some(lims) = &nl.limits {
+                for (name, t_key, c_key) in [
+                    ("IO", "IOTENSION", "IOCOMPRESSION"),
+                    ("LS", "LSTENSION", "LSCOMPRESSION"),
+                    ("CP", "CPTENSION", "CPCOMPRESSION"),
+                ] {
+                    if let Some(sl) = lims.get(&Id(name.to_string())) {
+                        if let Some(t) = sl.tension {
+                            r.extend([word(t_key), number(t)]);
+                        }
+                        if let Some(c) = sl.compression {
+                            r.extend([word(c_key), number(-c)]);
+                        }
+                    }
+                }
+            }
+            out.record("MATERIAL", r);
+            let f_ref = super::super::wall_fibers::material_f_ref(mat);
+            for &[eps, sig] in &nl.points {
+                let se = if mat.e > 0.0 && f_ref > 0.0 {
+                    eps * mat.e / f_ref
+                } else {
+                    eps
+                };
+                let sf = if f_ref > 0.0 { sig / f_ref } else { sig };
+                let mut pr = vec![
+                    n.clone(),
+                    word("STRAIN"),
+                    number(se),
+                    word("STRESS"),
+                    number(sf),
+                ];
+                if eps == 0.0 && sig == 0.0 {
+                    pr.extend([word("POINTID"), text("A")]);
+                }
+                out.record("MATERIAL", pr);
+            }
         }
     }
     out.report.count("materials", out.m.materials.len());
@@ -201,8 +426,8 @@ pub(super) fn rebar(out: &mut Out) {
 /// The bar size written for cracked floors.
 pub(super) const CRACK_BAR: &str = "OSAB1";
 
-/// The material of each frame section: the one its frames use (the prepared model has one per section), else
-/// the model's first.
+/// The material of each frame section: the one its frames use (the prepared model has one per section), or the
+/// frames that a stage changes to it, else the model's first.
 fn section_materials(out: &Out) -> HashMap<Id, Id> {
     let mut map: HashMap<Id, Id> = HashMap::new();
     for f in &out.m.frames {
@@ -241,6 +466,21 @@ fn section_materials(out: &Out) -> HashMap<Id, Id> {
         map.insert(s.id.clone(), Id(steel.to_string()));
         if s.shape.as_ref().is_some_and(|v| v.get("core").is_some()) {
             map.insert(Id(super::prepare::core_id(&s.id)), Id(steel.to_string()));
+        }
+    }
+    let frames: HashMap<&Id, &Id> = out.m.frames.iter().map(|f| (&f.id, &f.material)).collect();
+    for ch in out
+        .m
+        .load_cases
+        .iter()
+        .flat_map(|c| c.stages())
+        .flat_map(|s| &s.change)
+    {
+        if let Some(g) = crate::core::stages::group_by_name(out.m, &ch.group) {
+            if let Some(mat) = g.frames.iter().filter_map(|f| frames.get(f)).next() {
+                map.entry(ch.section.clone())
+                    .or_insert_with(|| (*mat).clone());
+            }
         }
     }
     for s in &out.m.sections {
@@ -327,6 +567,9 @@ pub(super) fn frame_sections(out: &mut Out) {
         if s.stiff_zone {
             r.extend([word("AUTORIGIDZONEAREA"), text("Yes")]);
         }
+        if let Some(ns) = s.notional_size {
+            r.extend([word("NOTIONALUSERVALUE"), number(ns)]);
+        }
         out.record("FRAMESECTION", r);
         if shape.get("core").is_some() {
             embedded.push((n.clone(), super::prepare::core_id(&s.id)));
@@ -348,8 +591,8 @@ pub(super) fn frame_sections(out: &mut Out) {
     out.report.count("frame sections", out.m.sections.len());
 }
 
-/// The program's records of the shapes other than rectangle, circle and I (measured in its texts of the shapes
-/// fixtures): `SHAPE "Steel Channel" D B TF TW` and the others, `DIS` the gap of double shapes, `TWB` the web at
+/// The program's records of the shapes other than rectangle, circle and I:
+/// `SHAPE "Steel Channel" D B TF TW` and the others, `DIS` the gap of double shapes, `TWB` the web at
 /// the tip of a concrete tee or L (`IGNOREFLANGEAREA "No"`: the whole shape), `T` a pipe's wall, `BB` a
 /// trapezoid's bottom, the second material of filled (`FILLMATERIAL`) and encased (`ENCASEMENTMATERIAL`)
 /// sections, and an AISC section by its name with `FILE "AISC16"`. False for a shape it does not write.
@@ -495,7 +738,23 @@ pub(super) fn link_props(out: &mut Out) {
     out.section("LINK PROPERTIES");
     for p in &out.m.link_properties.clone() {
         let n = out.quoted(&p.id.0);
-        out.record("LINKPROP", vec![n.clone(), word("TYPE"), text("LINEAR")]);
+        let has_plastic = p.nonlinear.values().any(|law| law.law == LawKind::Plastic);
+        let has_multilinear = p
+            .nonlinear
+            .values()
+            .any(|law| law.law == LawKind::Multilinear);
+        let axial = p.nonlinear.get("U1");
+        let uses_ke = has_plastic || has_multilinear || axial.is_some();
+        let kind = match axial.map(|law| law.law) {
+            Some(LawKind::Gap) => "GAP",
+            Some(LawKind::Hook) => "HOOK",
+            Some(LawKind::Plastic) => "MULTILINEAR PLASTIC",
+            Some(LawKind::Multilinear) => "MULTILINEAR ELASTIC",
+            None if has_plastic => "MULTILINEAR PLASTIC",
+            None if has_multilinear => "MULTILINEAR ELASTIC",
+            None => "LINEAR",
+        };
+        out.record("LINKPROP", vec![n.clone(), word("TYPE"), text(kind)]);
         let mut springs = vec![n.clone()];
         for dof in LINK_DIRECTIONS {
             let fixed = p.fixed.iter().any(|d| d == dof);
@@ -505,7 +764,8 @@ pub(super) fn link_props(out: &mut Out) {
                 "U3" => p.dj3,
                 _ => 0.0,
             };
-            if !fixed && k.is_none() && dj == 0.0 {
+            let law = p.nonlinear.get(dof);
+            if !fixed && k.is_none() && dj == 0.0 && law.is_none() {
                 continue;
             }
             let mut r = vec![n.clone(), word("DOF"), text(dof)];
@@ -515,9 +775,80 @@ pub(super) fn link_props(out: &mut Out) {
             if dj != 0.0 {
                 r.extend([word("DJ"), number(dj)]);
             }
-            out.record("LINKPROP", r);
             if let (false, Some(k)) = (fixed, k) {
-                springs.extend([word(&format!("{dof}STIFF")), number(k)]);
+                if uses_ke {
+                    r.extend([word("KE"), number(k)]);
+                } else {
+                    springs.extend([word(&format!("{dof}STIFF")), number(k)]);
+                }
+            }
+            if let Some(law) = law {
+                match law.law {
+                    LawKind::Gap | LawKind::Hook => {
+                        r.extend([
+                            word("NONLIN"),
+                            text("Yes"),
+                            word("K"),
+                            number(law.stiffness),
+                            word("OPEN"),
+                            number(law.opening),
+                        ]);
+                    }
+                    LawKind::Multilinear => {
+                        if dof == "U1" {
+                            r.extend([word("NONLIN"), text("Yes")]);
+                        } else {
+                            out.report.not_written(
+                                &format!("link_properties[].nonlinear.{dof}"),
+                                "only U1 can have a multilinear elastic law",
+                                1,
+                            );
+                        }
+                    }
+                    LawKind::Plastic => {
+                        r.extend([word("NONLIN"), text("Yes")]);
+                        let hyst = match law.hysteresis {
+                            Some(Hysteresis::Kinematic) | None => "Kinematic",
+                            Some(Hysteresis::Isotropic) => "Isotropic",
+                            Some(Hysteresis::Takeda) => "Takeda",
+                            Some(Hysteresis::Pivot) => "Pivot",
+                        };
+                        r.extend([word("HYSTYPE"), text(hyst)]);
+                        if law.hysteresis == Some(Hysteresis::Pivot) {
+                            if let Some(pv) = &law.pivot {
+                                r.extend([
+                                    word("ALPHA1"),
+                                    number(pv.alpha1),
+                                    word("ALPHA2"),
+                                    number(pv.alpha2),
+                                    word("BETA1"),
+                                    number(pv.beta1),
+                                    word("BETA2"),
+                                    number(pv.beta2),
+                                    word("ETA"),
+                                    number(pv.eta),
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
+            out.record("LINKPROP", r);
+            if let Some(law) = law.filter(|law| {
+                law.law == LawKind::Plastic || (law.law == LawKind::Multilinear && dof == "U1")
+            }) {
+                for &[displacement, force] in &law.points {
+                    out.record(
+                        "LINKPROPFORCEDISPL",
+                        vec![
+                            n.clone(),
+                            word("DISPL"),
+                            number(displacement),
+                            word("FORCE"),
+                            number(force),
+                        ],
+                    );
+                }
             }
         }
         if springs.len() > 1 {
@@ -528,22 +859,329 @@ pub(super) fn link_props(out: &mut Out) {
         .count("link properties", out.m.link_properties.len());
 }
 
+pub(super) fn concrete_sections(out: &mut Out) {
+    use osab_solver::model::hinges::RuleValue;
+    let mut rows: Vec<(String, String, [usize; 2], f64, f64)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for f in &out.m.frames {
+        if seen.contains(&f.section.0) {
+            continue;
+        }
+        let rule = f.hinges.iter().find_map(|h| {
+            out.m
+                .hinge_rules
+                .iter()
+                .find(|r| r.id == h.property && r.kind == HingeKind::FiberFrame)
+        });
+        let Some(r) = rule else {
+            continue;
+        };
+        let Some(rect) = r.section.as_ref().and_then(|s| s.rectangle.as_ref()) else {
+            continue;
+        };
+        let Some(RuleValue::Typed(steel)) = &rect.steel else {
+            continue;
+        };
+        let (Some(cover), Some(bars)) = (rect.cover, rect.bars) else {
+            continue;
+        };
+        let d_bar = (4.0 * bars.area / std::f64::consts::PI).sqrt();
+        let clear_cover = cover - 0.5 * d_bar;
+        if clear_cover <= 0.0 {
+            continue;
+        }
+        seen.insert(f.section.0.clone());
+        rows.push((
+            f.section.0.clone(),
+            steel.0.clone(),
+            bars.count,
+            clear_cover,
+            bars.area,
+        ));
+    }
+    if rows.is_empty() {
+        return;
+    }
+    out.section("CONCRETE SECTIONS");
+    for (sec, steel, [n2, n3], clear_cover, area) in rows {
+        let sec_tok = out.quoted(&sec);
+        let steel_tok = out.quoted(&steel);
+        out.record(
+            "CONCRETESECTION",
+            vec![
+                sec_tok,
+                word("LONGBARMATERIAL"),
+                steel_tok.clone(),
+                word("CONFINEBARMATERIAL"),
+                steel_tok,
+                word("TYPE"),
+                text("Column"),
+                word("PATTERN"),
+                text(&format!("R-{n2}-{n3}")),
+                word("TRANSREINF"),
+                text("TIES"),
+                word("DESIGNCHECK"),
+                text("CHECK"),
+                word("COVER"),
+                number(clear_cover),
+                word("LONGBARAREA"),
+                number(area),
+            ],
+        );
+    }
+}
+
+pub(super) fn hinge_props(out: &mut Out) {
+    let has_ff_rules = out
+        .m
+        .hinge_rules
+        .iter()
+        .any(|r| r.kind == HingeKind::FiberFrame);
+    let has_written_props = out
+        .m
+        .hinge_properties
+        .iter()
+        .any(|p| p.behaviour != osab_solver::model::HingeBehaviour::Capacity);
+    if !has_written_props && !has_ff_rules {
+        return;
+    }
+    out.section("FRAME HINGE PROPERTIES");
+    let pos_labels_4 = ["B", "C", "D", "E"];
+    let neg_labels_4 = ["-B", "-C", "-D", "-E"];
+    let pos_labels_5 = ["B", "C", "CD", "D", "E"];
+    let neg_labels_5 = ["-B", "-C", "-CD", "-D", "-E"];
+    for p in &out.m.hinge_properties {
+        if p.behaviour == osab_solver::model::HingeBehaviour::Capacity {
+            continue;
+        }
+        if p.effective_kind() == HingeKind::FiberFrame {
+            let n = out.quoted(&p.id.0);
+            let mut hdr = vec![
+                n.clone(),
+                word("DOF"),
+                text("FiberPM2M3"),
+                word("FROMSECTION"),
+                text("No"),
+            ];
+            if let Some(lp) = p.length {
+                hdr.extend([word("HINGELENGTH"), number(lp)]);
+            }
+            out.record("HINGE", hdr);
+            if let Some(sec) = &p.section {
+                for f in &sec.fibers {
+                    let mat_tok = out.quoted(&f.material.0);
+                    out.record(
+                        "HINGE",
+                        vec![
+                            n.clone(),
+                            word("FIBERDATA"),
+                            word("AREA"),
+                            number(f.area),
+                            word("COORD2"),
+                            number(f.y),
+                            word("COORD3"),
+                            number(f.z),
+                            word("MATERIAL"),
+                            mat_tok,
+                            word("SSCURVE"),
+                            text("SSC1"),
+                        ],
+                    );
+                }
+            }
+            continue;
+        }
+        if p.effective_kind() == HingeKind::FiberWall {
+            let n = out.quoted(&p.id.0);
+            out.record(
+                "HINGE",
+                vec![
+                    n.clone(),
+                    word("DOF"),
+                    text("FiberPM3"),
+                    word("FROMSECTION"),
+                    text("No"),
+                    word("HINGERELLENGTH"),
+                    number(1.0),
+                ],
+            );
+            for f in &p.fibers {
+                // ETABS FiberPM3 COORD2 runs along -local 1 of the wall panel.
+                let coord2 = if f.x == 0.0 { 0.0 } else { -f.x };
+                let mat_tok = out.quoted(&f.material.0);
+                out.record(
+                    "HINGE",
+                    vec![
+                        n.clone(),
+                        word("FIBERDATA"),
+                        word("AREA"),
+                        number(f.area),
+                        word("COORD2"),
+                        number(coord2),
+                        word("MATERIAL"),
+                        mat_tok,
+                        word("SSCURVE"),
+                        text("SSC1"),
+                    ],
+                );
+            }
+            continue;
+        }
+        let neg_src = p.negative.as_deref().unwrap_or(&p.points);
+        let pos_has_cd = p.points.len() == 5;
+        let neg_has_cd = neg_src.len() == 5;
+        let has_cd = pos_has_cd || neg_has_cd;
+        let n = out.quoted(&p.id.0);
+        let kind = match p.kind {
+            Some(HingeKind::ForceDeformation) => "Force-Deformation",
+            _ => "Moment-Rotation",
+        };
+        let hyst = match p.hysteresis {
+            Hysteresis::Kinematic => "Kinematic",
+            Hysteresis::Isotropic => "Isotropic",
+            Hysteresis::Takeda => "Takeda",
+            Hysteresis::Pivot => "Pivot",
+        };
+        let mut r = vec![
+            n.clone(),
+            word("BEHAVIOR"),
+            text("Deformation Controlled"),
+            word("DOF"),
+            text(p.direction.name()),
+            word("TYPE"),
+            text(kind),
+        ];
+        if p.beyond_last == BeyondLast::Extrapolate {
+            r.extend([word("BEYONDPOINTE"), text("Extrapolate")]);
+        }
+        if has_cd {
+            r.extend([word("CDPOINTSEXPOSED"), text("Yes")]);
+        }
+        r.extend([word("HYSTYPE"), text(hyst)]);
+        if p.hysteresis == Hysteresis::Pivot {
+            if let Some(pv) = &p.pivot {
+                r.extend([
+                    word("ALPHA1"),
+                    number(pv.alpha1),
+                    word("ALPHA2"),
+                    number(pv.alpha2),
+                    word("BETA1"),
+                    number(pv.beta1),
+                    word("BETA2"),
+                    number(pv.beta2),
+                    word("ETA"),
+                    number(pv.eta),
+                ]);
+            }
+        }
+        out.record("HINGE", r);
+
+        let neg_labels: &[&str] = if neg_has_cd {
+            &neg_labels_5
+        } else {
+            &neg_labels_4
+        };
+        let pos_labels: &[&str] = if pos_has_cd {
+            &pos_labels_5
+        } else {
+            &pos_labels_4
+        };
+        let negate = neg_src.first().is_some_and(|pt| pt[1] >= 0.0);
+        for (idx, &[d, f]) in neg_src.iter().enumerate().rev() {
+            let label = neg_labels.get(idx).copied().unwrap_or("-E");
+            let (nd, nf) = if negate { (-d, -f) } else { (d, f) };
+            out.record(
+                "HINGE",
+                vec![n.clone(), text(label), number(nd), number(nf)],
+            );
+        }
+        for (idx, &[d, f]) in p.points.iter().enumerate() {
+            let label = pos_labels.get(idx).copied().unwrap_or("E");
+            out.record("HINGE", vec![n.clone(), text(label), number(d), number(f)]);
+        }
+        let scales = match p.kind {
+            Some(HingeKind::ForceDeformation) => ["FORCESFP", "DISPLSFP", "FORCESFN", "DISPLSFN"],
+            _ => ["MOMENTSFP", "ROTATIONSFP", "MOMENTSFN", "ROTATIONSFN"],
+        };
+        out.record(
+            "HINGE",
+            vec![
+                n.clone(),
+                word(scales[0]),
+                number(1.0),
+                word(scales[1]),
+                number(1.0),
+                word(scales[2]),
+                number(1.0),
+                word(scales[3]),
+                number(1.0),
+            ],
+        );
+        if !p.limits.is_empty() {
+            let mut lim = vec![n.clone()];
+            for k in ["IO", "LS", "CP"] {
+                if let Some(&v) = p.limits.get(k) {
+                    lim.extend([word(k), number(v)]);
+                }
+            }
+            for k in ["IO", "LS", "CP"] {
+                if let Some(&v) = p.limits.get(k) {
+                    lim.extend([word(&format!("-{k}")), number(-v)]);
+                }
+            }
+            if lim.len() > 1 {
+                out.record("HINGE", lim);
+            }
+        }
+    }
+    let mut ff_rule_count = 0usize;
+    for r in &out.m.hinge_rules {
+        if r.kind != HingeKind::FiberFrame {
+            continue;
+        }
+        let n = out.quoted(&r.id.0);
+        let mut hdr = vec![
+            n,
+            word("DOF"),
+            text("FiberPM2M3"),
+            word("FROMSECTION"),
+            text("Yes"),
+        ];
+        if let Some(lp) = r.length {
+            hdr.extend([word("HINGELENGTH"), number(lp)]);
+        }
+        out.record("HINGE", hdr);
+        ff_rule_count += 1;
+    }
+    if !out.m.hinge_properties.is_empty() {
+        out.report
+            .count("hinge properties", out.m.hinge_properties.len());
+    }
+    if ff_rule_count > 0 {
+        out.report.count("hinge rules", ff_rule_count);
+    }
+}
+
 /// Point spring properties (name, stiffness UX ... RZ) and the property each joint uses.
-pub(super) type PointSprings = (Vec<(String, [f64; 6])>, HashMap<Id, String>);
+pub(super) type PointSprings = (
+    Vec<(String, [f64; 6], Option<OneSided>)>,
+    HashMap<Id, String>,
+);
 
 /// The joint springs as named point spring properties, one per distinct stiffness (`SP1`, `SP2`, ... in joint
 /// order), and the name each joint uses. Named, not the text's unnamed `" "` properties: those pair with the joints
 /// only by their order in the file.
 pub(super) fn point_springs(m: &osab_solver::Model) -> PointSprings {
-    let mut props: Vec<(String, [f64; 6])> = Vec::new();
+    let mut props: Vec<(String, [f64; 6], Option<OneSided>)> = Vec::new();
     let mut by_joint = HashMap::new();
     for s in &m.springs {
         let k = s.as_array();
-        let name = match props.iter().find(|p| p.1 == k) {
+        let side = point_side(s).unwrap_or_default();
+        let name = match props.iter().find(|p| p.1 == k && p.2 == side) {
             Some(p) => p.0.clone(),
             None => {
                 let name = format!("SP{}", props.len() + 1);
-                props.push((name.clone(), k));
+                props.push((name.clone(), k, side));
                 name
             }
         };
@@ -561,7 +1199,7 @@ pub(super) fn springs(out: &mut Out) {
     let (points, _) = point_springs(out.m);
     if !points.is_empty() {
         out.section("POINT SPRING PROPERTIES");
-        for (name, k) in &points {
+        for (name, k, side) in &points {
             let mut r = vec![text(name), word("NONLINEARSPECOPTION"), text("QUICK")];
             for (key, v) in ["UX", "UY", "UZ", "RX", "RY", "RZ"].iter().zip(k) {
                 if *v != 0.0 || *key == "UZ" {
@@ -569,9 +1207,14 @@ pub(super) fn springs(out: &mut Out) {
                 }
             }
             out.record("POINTSPRING", r);
+            let option = match side {
+                Some(OneSided::Compression) => "COMPRESSIONONLY",
+                Some(OneSided::Tension) => "TENSIONONLY",
+                None => "NONE",
+            };
             out.record(
                 "POINTSPRING",
-                vec![text(name), word("NONLINEAROPTION"), text("NONE")],
+                vec![text(name), word("NONLINEAROPTION"), text(option)],
             );
         }
         out.report.count("point spring properties", points.len());
@@ -583,6 +1226,19 @@ pub(super) fn springs(out: &mut Out) {
             for (key, v) in [("U1", p.u1), ("U2", p.u2), ("U3", p.u3), ("R1", p.r1)] {
                 if v != 0.0 || key == "U2" {
                     r.extend([word(key), number(v)]);
+                }
+            }
+            for (key, direction) in [("NONLINEAROPT2", "u2"), ("NONLINEAROPT3", "u3")] {
+                if let Some(&side) = p.one_sided.get(direction) {
+                    if side == OneSided::Compression {
+                        r.extend([word(key), text(spaced_option(side))]);
+                    } else {
+                        out.report.not_written(
+                            "line_spring_props[].one_sided (tension)",
+                            "the text spelling for a tension-only option is unconfirmed; the spring acts both ways",
+                            1,
+                        );
+                    }
                 }
             }
             out.record("LINESPRING", r);
@@ -598,6 +1254,17 @@ pub(super) fn springs(out: &mut Out) {
                 if v != 0.0 || key == "U3" {
                     r.extend([word(key), number(v)]);
                 }
+            }
+            match p.one_sided.get("u3") {
+                Some(OneSided::Compression) => {
+                    r.extend([word("NONLINEAROPT3"), text("Compression Only")]);
+                }
+                Some(OneSided::Tension) => out.report.not_written(
+                    "area_spring_props[].one_sided (tension)",
+                    "the text spelling for a tension-only option is unconfirmed; the spring acts both ways",
+                    1,
+                ),
+                None => {}
             }
             out.record("AREASPRING", r);
         }
@@ -754,5 +1421,82 @@ pub(super) fn pier_spandrel(out: &mut Out) {
             r.extend([word("MULTISTORY"), text("Yes")]);
         }
         out.record("SPANDRELNAME", r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{export, import, ExportOptions, Format, ImportOptions};
+
+    #[test]
+    fn etabs_grid_systems_round_trip_and_unwritten_features() {
+        let e2k = r#"
+$ PROGRAM INFORMATION
+  PROGRAM "ETABS" VERSION "23.3.2"
+$ CONTROLS
+  UNITS "KN" "M" "C"
+$ STORIES - IN SEQUENCE FROM TOP
+  STORY "L1" HEIGHT 3
+  STORY "Base" ELEV 0
+$ END OF MODEL FILE
+"#;
+        let mut m = import(e2k, &ImportOptions::default()).unwrap().model;
+        m.gui = Some(json!({
+            "grid": {
+                "name": "G1",
+                "bubble": 1.5,
+                "x": [
+                    { "label": "A", "coord": 0.0, "bubble": "end" },
+                    { "label": "B", "coord": 6.0, "bubble": "end" }
+                ],
+                "y": [
+                    { "label": "1", "coord": 0.0, "bubble": "start" }
+                ],
+                "general": [
+                    { "label": "GL1", "x1": 0.0, "y1": 0.0, "x2": 6.0, "y2": 4.0 }
+                ],
+                "planes": [
+                    { "label": "MEZZ", "z": 1.5 }
+                ],
+                "stories": [
+                    { "label": "Base", "z": 0.0 },
+                    { "label": "L1", "z": 3.0 }
+                ],
+                "systems": [
+                    {
+                        "name": "G2",
+                        "x0": 20.0,
+                        "y0": 5.0,
+                        "rotation": 30.0,
+                        "bottom": "Base",
+                        "top": "L1",
+                        "x": [ { "label": "A2", "coord": 0.0, "bubble": "end" } ],
+                        "y": [ { "label": "1", "coord": 0.0, "bubble": "start" } ]
+                    }
+                ]
+            }
+        }));
+        let exp = export(&m, Format::Etabs, &ExportOptions::default()).unwrap();
+        let nw: Vec<&str> = exp
+            .report
+            .not_written
+            .iter()
+            .map(|r| r.what.as_str())
+            .collect();
+        assert!(nw.contains(&"grid.planes"));
+        assert!(nw.contains(&"grid.story-range"));
+        assert!(nw.contains(&"grid.general"));
+
+        let imp = import(&exp.text, &ImportOptions::default()).unwrap();
+        let grid = &imp.model.gui.as_ref().unwrap()["grid"];
+        assert_eq!(grid["name"], "G1");
+        let systems = grid["systems"].as_array().unwrap();
+        assert_eq!(systems.len(), 1);
+        assert_eq!(systems[0]["name"], "G2");
+        assert_eq!(systems[0]["x0"], 20.0);
+        assert_eq!(systems[0]["y0"], 5.0);
+        assert_eq!(systems[0]["rotation"], 30.0);
     }
 }

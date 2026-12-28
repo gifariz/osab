@@ -1,4 +1,4 @@
-//! Load patterns through the mesh step (docs/phases/LOAD_PATTERNS_PLAN.md): a model whose cases apply
+//! Load patterns through the mesh step: a model whose cases apply
 //! patterns gives the same results as the same model with the loads on the cases (files written before
 //! patterns), for meshed floors, Membrane floors (load transfer and their mass from loads), null objects,
 //! self-weight, combinations and mass from patterns.

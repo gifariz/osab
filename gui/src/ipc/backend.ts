@@ -4,6 +4,7 @@
 // background thread (solver.worker.ts).
 
 import { fileUnits } from "../model/fileUnits";
+import type { AppliedFiberWall, GeneratedHingesReply } from "../model/hingeLibrary";
 import { t } from "../i18n";
 import { errorText } from "../i18n/editError";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -11,11 +12,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 
 import { normalizeModel } from "../model/ops";
-import type { CaseResult, Material, MeshInfo, Model, ModeShape, ResultKind, Results, SolverError, SpectrumFunction, StiffZone } from "../model/types";
+import { withFileFormat } from "../model/io/normalize";
+import type { AcceptanceResults, CaseResult, Histories, Id, StepTable, TimeFunction, Material, MeshInfo, Model, ModeShape, ResultKind, Results, SolverError, SpectrumFunction, StiffZone } from "../model/types";
 import type { ShapeSpec } from "../model/sectionShapes";
 import { BrowserSolver } from "./browserSolver";
+import type { WorkerCommand } from "./solver.worker";
 import { decodeKind, decodeShape, fromSummary, type ResultsSummary } from "./resultCases";
-import type { SolverCommand } from "./wasm";
 
 /**
  * The browser's size limit: analysis joints (object joints + mesh joints) per run; about 12 s for a meshed
@@ -63,6 +65,7 @@ export interface OpenedFile {
 /** The converter's report (`convert/src/report.rs`): what was read or written, and what was not. */
 export interface ConvertReport {
   source: { format: string; program: string; version: string; units: string[] };
+  warnings?: { rule: string; what: string; effect: string; count: number }[];
   unknown?: { line: number; what: string; section: string; keyword: string; key: string; value: string; effect: string; count: number }[];
   not_converted?: { rule: string; what: string; effect: string; count: number; objects?: string[]; cases?: string[]; combos?: string[] }[];
   ignored?: { rule: string; reason: string; count: number }[];
@@ -109,17 +112,49 @@ export interface ShapeProps {
 }
 
 /** A spectrum function's points (period, value) and, for ASCE 7-16 and KDS 41 17 00, Fa, Fv, SDS and SD1. */
+/** The record spectrum's input: one function or a pair (with their values), the pair's rule, the damping, the periods. */
+export interface RecordSpectrumInput {
+  functions: TimeFunction[];
+  rule?: "maximum-direction" | "srss";
+  damping?: number;
+  periods: number[];
+}
+
+export interface RecordSpectrum {
+  periods: number[];
+  displacement: number[];
+  pseudo_acceleration: number[];
+}
+
 export interface SpectrumPoints {
   points: [number, number][];
   asce7_16?: { fa: number; fv: number; sds: number; sd1: number };
   kds41_17_00?: { fa: number; fv: number; sds: number; sd1: number };
 }
 
+export interface AnalyzeOptions {
+  /** Resume a matching stopped case from its restart point in the results folder (default true on desktop). */
+  resume?: boolean;
+  /** Write a restart point at most every N minutes of run time (null/undefined: off). */
+  restartEveryMinutes?: number | null;
+}
+
 export interface Backend {
   readonly kind: "desktop" | "browser";
   /** Runs the analysis: the results come with every case pending (`ipc/resultCases.ts`). */
   /** `force`: run even when the analysis is estimated not to fit in memory (desktop only). */
-  analyze(model: Model, force?: boolean): Promise<Results>;
+  /** Runs the model; `path`, the model file (the desktop app reads its record files from beside it). */
+  /** `onLog`: each line of the run log: the desktop app hands them on while
+   * the run goes (and writes them beside a saved model, as `<model>.log`), the browser at its end. */
+  analyze(model: Model, force?: boolean, path?: string | null, onLog?: (lines: string[]) => void, options?: AnalyzeOptions): Promise<Results>;
+  /**
+   * A record file picked by the user, as a time function names it: the desktop app gives its path relative to the
+   * folder of the model saved at `modelPath` (an error when the model is not saved yet); the browser its name and
+   * its text (it has no files beside the model: the values are kept inside).
+   */
+  pickRecordFile(modelPath: string | null): Promise<{ file: string; text?: string } | null>;
+  /** A time function as the run reads it: its record file from beside the model saved at `modelPath`, else its copy; with the reading's notes. */
+  readRecord(modelPath: string | null, f: TimeFunction): Promise<{ function: TimeFunction; notes: string[] }>;
   /** A kind of the values of a case of the last run (or of the results opened with the model), by its index. */
   resultKind(index: number, kind: ResultKind): Promise<Partial<CaseResult>>;
   /**
@@ -132,8 +167,22 @@ export interface Backend {
   resultsSettings(storeDerived: boolean): Promise<void>;
   /** Deletes the kinds worked out after the run (primary results kept). */
   deleteDerived(): Promise<void>;
+  /** Evaluates acceptance ratios on the run's results using the engine (never computed in TypeScript). */
+  acceptance(model: Model): Promise<AcceptanceResults>;
   /** The shape of a mode of the last run's modal case, by its index in the modes. */
-  modeShape(index: number): Promise<ModeShape>;
+  /** A mode's shape (its index in that case's modes) of the first modal case, or of the `other`-th one after it. */
+  modeShape(index: number, other?: number): Promise<ModeShape>;
+  /** The step table of the case with steps whose result is at `index` (either of its results); an error for a case without steps. */
+  stepTable(index: number): Promise<StepTable>;
+  /**
+   * The displacements of saved step `number` of the case with steps whose result is at `index` (the time slider; a
+   * history case's step without kept values is made from its modes). The desktop app only: null in the browser.
+   */
+  stepDisplacements(index: number, number: number): Promise<ModeShape | null>;
+  /** A buckling mode's shape (`mode` from 0) of the `case`-th buckling case (the desktop app sends shapes when shown; the browser has them all). */
+  bucklingShape(caseIndex: number, mode: number): Promise<ModeShape>;
+  /** The histories of the case with steps whose result is at `index`: the columns of `monitors` (all when absent), in that order. */
+  histories(index: number, monitors?: string[]): Promise<Histories>;
   /** Deletes the results of the cases at `indices` (and with `modal` the modal results); the rest close up. */
   deleteResults(indices: number[], modal: boolean): Promise<void>;
   mesh(model: Model): Promise<MeshView>;
@@ -146,14 +195,27 @@ export interface Backend {
   spectrum(f: SpectrumFunction): Promise<SpectrumPoints>;
   /** A section shape's properties and outline as the analysis uses them (lengths in `length`, the model's unit); an error says what is wrong. */
   section(shape: ShapeSpec, materials: Material[], length?: string): Promise<ShapeProps>;
+  /** A record's response spectrum (one time function or a pair, with values): per period the displacement and the pseudo-acceleration, in the functions' units. */
+  recordSpectrum(input: RecordSpectrumInput): Promise<RecordSpectrum>;
   /** The steel section list: [name, type] of every shape. */
   sectionList(): Promise<[string, string][]>;
+  /** Generated hinge entries from `hinge_rules` and any per-hinge solver refusals. */
+  generatedHinges(model: Model): Promise<GeneratedHingesReply>;
+  /** Per-object applied fiber-wall layout for one area and hinge property/rule. */
+  appliedWallHinge(model: Model, area: Id, property: Id): Promise<AppliedFiberWall>;
   /** Whether a running analysis can be stopped (the browser's solver runs in a worker). */
   readonly canStop: boolean;
   /** Stops the running analysis; it ends with an error of kind "stopped". */
   stop(): void;
-  /** Opens a model: the file at `path`, or one picked in a dialog. */
-  openModel(path?: string): Promise<OpenedFile | null>;
+  /** Opens a help document bundled with the app (`page`: its start page from the app's root): a window of its own in the desktop app, a new tab in the browser. */
+  openDocument(page: string, title: string): Promise<void>;
+  /**
+   * Opens a model: the file at `path`, or one picked in a dialog. With its results the desktop app keeps those from here
+   * on; without (`withResults` false: another file is only read) the results kept stay those of the model on screen.
+   */
+  openModel(path?: string, withResults?: boolean): Promise<OpenedFile | null>;
+  /** A model without saved results is on screen now: the results kept go, and a run still going brings none. */
+  leaveResults(): Promise<void>;
   /** Reads a text model picked in a dialog (File > Import); null when cancelled. */
   importModel(): Promise<ImportedFile | null>;
   /** Writes the model as a text model (File > Export); `stories` for the slab format (none: all). */
@@ -162,9 +224,10 @@ export interface Backend {
   startupFile(): Promise<string | null>;
   /**
    * Saves to `path`, or asks for a file name when it is null. Returns null when cancelled. With
-   * `withResults` (the results shown belong to this model) the desktop app saves them next to it.
+   * `withResults` (the results shown belong to this model) the desktop app saves them next to it; `resultsNotSaved`:
+   * why it could not, the model itself being saved.
    */
-  saveModel(model: Model, path: string | null, suggestedName: string, withResults?: boolean): Promise<{ path: string | null; name: string } | null>;
+  saveModel(model: Model, path: string | null, suggestedName: string, withResults?: boolean): Promise<{ path: string | null; name: string; resultsNotSaved?: SolverError } | null>;
   /**
    * Saves bytes the window made (a table export) as a file: the desktop app asks where (`filter`: the file
    * type), the browser downloads it. Returns where it was saved (the desktop app: the whole path, folder and name;
@@ -188,7 +251,11 @@ export class BackendError extends Error {
 
 const toError = (e: unknown): BackendError => {
   if (e instanceof BackendError) return e;
-  if (e && typeof e === "object" && "message" in e && "kind" in e) return new BackendError(e as SolverError);
+  if (e && typeof e === "object" && "message" in e && "kind" in e) {
+    const report = e as SolverError;
+    // Said in the window's language wherever it is shown.
+    return new BackendError(report.kind === "results_replaced" ? { ...report, message: t("msg.resultsReplaced") } : report);
+  }
   if (e instanceof Error) return new BackendError({ kind: "unknown", message: errorText(e) });
   return new BackendError({ kind: "unknown", message: String(e) });
 };
@@ -205,9 +272,21 @@ export const osabName = (name: string) => (/\.(json|osab)$/i.test(name) ? name.r
 
 class DesktopBackend implements Backend {
   readonly kind = "desktop" as const;
-  readonly canStop = false;
+  readonly canStop = true;
   /** The summary of the results kept in the Rust process (for reading their cases' numbers). */
   private summary: ResultsSummary | null = null;
+  /** Goes up when a run begins and when another model comes on screen: a run that ends later than that keeps nothing. */
+  private turn = 0;
+  /** The last `leaveResults`, on its way: what fills the kept results again waits for it. */
+  private leaving: Promise<unknown> = Promise.resolve();
+
+  /** Asks for values of the results kept; an error when they are others by the time the answer comes. */
+  private async ask<T>(command: string, args: Record<string, unknown>): Promise<{ values: T; summary: ResultsSummary }> {
+    const summary = this.summary;
+    const values = await invoke<T>(command, args);
+    if (!summary || summary !== this.summary) throw new BackendError({ kind: "no_results", message: "these results are not kept any more" });
+    return { values, summary };
+  }
 
   private keep(s: ResultsSummary): Results {
     this.summary = s;
@@ -215,12 +294,70 @@ class DesktopBackend implements Backend {
   }
 
   stop() {
-    // The run is in the Rust process and cannot be stopped from here.
+    void invoke("stop_analysis").catch(() => {});
   }
 
-  async analyze(model: Model, force = false): Promise<Results> {
+  /** Where the run log's lines go: the last run's `onLog`. Incoming events are coalesced per frame so
+   * 100,000+ progress lines do not trigger 100,000 store updates. */
+  private onLog: ((lines: string[]) => void) | null = null;
+  private pendingLog: string[] = [];
+  private logFlushTimer: number | null = null;
+  private logListener: Promise<unknown> | null = null;
+
+  private flushLog() {
+    if (this.logFlushTimer !== null) {
+      clearTimeout(this.logFlushTimer);
+      this.logFlushTimer = null;
+    }
+    if (this.pendingLog.length && this.onLog) {
+      const batch = this.pendingLog;
+      this.pendingLog = [];
+      this.onLog(batch);
+    }
+  }
+
+  async analyze(model: Model, force = false, path: string | null = null, onLog?: (lines: string[]) => void, options?: AnalyzeOptions): Promise<Results> {
+    this.flushLog();
+    this.pendingLog = [];
+    this.onLog = onLog ?? null;
+    this.logListener ??= import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("run-log", (e) => {
+        if (!this.onLog) return;
+        this.pendingLog.push(e.payload);
+        if (this.logFlushTimer === null) {
+          this.logFlushTimer = setTimeout(() => this.flushLog(), 32) as unknown as number;
+        }
+      }),
+    );
+    await this.logListener;
+    await this.leaving;
+    const turn = ++this.turn;
     try {
-      return this.keep(await invoke<ResultsSummary>("analyze", { model, force }));
+      const s = await invoke<ResultsSummary>("analyze", {
+        model: withFileFormat(model),
+        force,
+        path,
+        resume: options?.resume ?? true,
+        restartEveryMinutes: options?.restartEveryMinutes ?? null,
+      });
+      return turn === this.turn ? this.keep(s) : fromSummary(s);
+    } catch (e) {
+      throw toError(e);
+    } finally {
+      this.flushLog();
+    }
+  }
+
+  async pickRecordFile(modelPath: string | null): Promise<{ file: string } | null> {
+    if (!modelPath) throw new BackendError({ kind: "io", message: t("rec.saveFirst") });
+    const path = await open({ multiple: false, directory: false });
+    if (typeof path !== "string") return null;
+    return { file: await invoke<string>("record_path", { modelPath, file: path }) };
+  }
+
+  async readRecord(modelPath: string | null, f: TimeFunction) {
+    try {
+      return await invoke<{ function: TimeFunction; notes: string[] }>("record_function", { modelPath, function: f });
     } catch (e) {
       throw toError(e);
     }
@@ -228,10 +365,9 @@ class DesktopBackend implements Backend {
 
   async resultKind(index: number, kind: ResultKind): Promise<Partial<CaseResult>> {
     try {
-      const bytes = await invoke<ArrayBuffer>("result_kind", { index, kind });
-      const s = this.summary;
-      if (!s?.cases[index]) throw new BackendError({ kind: "no_results", message: "no results for this case" });
-      return decodeKind(bytes, kind, s.geometry);
+      const { values, summary } = await this.ask<ArrayBuffer>("result_kind", { index, kind });
+      if (!summary.cases[index]) throw new BackendError({ kind: "no_results", message: "no results for this case" });
+      return decodeKind(values, kind, summary.geometry);
     } catch (e) {
       throw toError(e);
     }
@@ -265,10 +401,52 @@ class DesktopBackend implements Backend {
     }
   }
 
-  async modeShape(index: number): Promise<ModeShape> {
+  async acceptance(model: Model): Promise<AcceptanceResults> {
     try {
-      const bytes = await invoke<ArrayBuffer>("result_mode", { index });
-      return decodeShape(bytes, this.summary?.modal?.joints);
+      return (await this.ask<AcceptanceResults>("result_acceptance", { model })).values;
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async modeShape(index: number, other?: number): Promise<ModeShape> {
+    try {
+      const { values, summary } = await (other === undefined ? this.ask<ArrayBuffer>("result_mode", { index }) : this.ask<ArrayBuffer>("result_other_mode", { case: other, index }));
+      return decodeShape(values, (other === undefined ? summary.modal : summary.other_modal?.[other])?.joints);
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async stepTable(index: number): Promise<StepTable> {
+    try {
+      return (await this.ask<StepTable>("result_steps", { index })).values;
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async bucklingShape(caseIndex: number, mode: number): Promise<ModeShape> {
+    try {
+      const { values, summary } = await this.ask<ArrayBuffer>("result_buckling_shape", { case: caseIndex, mode });
+      return decodeShape(values, summary.buckling?.[caseIndex]?.joints);
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async stepDisplacements(index: number, number: number): Promise<ModeShape | null> {
+    try {
+      const { values, summary } = await this.ask<ArrayBuffer>("result_step_displacements", { index, number });
+      return decodeShape(values, summary.geometry?.displacements);
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async histories(index: number, monitors?: string[]): Promise<Histories> {
+    try {
+      return (await this.ask<Histories>("result_histories", { index, monitors: monitors ?? null })).values;
     } catch (e) {
       throw toError(e);
     }
@@ -286,7 +464,7 @@ class DesktopBackend implements Backend {
 
   async mesh(model: Model): Promise<MeshView> {
     try {
-      return await invoke<MeshView>("mesh_model", { model });
+      return await invoke<MeshView>("mesh_model", { model: withFileFormat(model) });
     } catch (e) {
       throw toError(e);
     }
@@ -294,7 +472,7 @@ class DesktopBackend implements Backend {
 
   async estimate(model: Model): Promise<MemoryEstimate> {
     try {
-      return await invoke<MemoryEstimate>("estimate_memory", { model });
+      return await invoke<MemoryEstimate>("estimate_memory", { model: withFileFormat(model) });
     } catch (e) {
       throw toError(e);
     }
@@ -329,6 +507,38 @@ class DesktopBackend implements Backend {
     return await invoke<[string, string][]>("section_list");
   }
 
+  async generatedHinges(model: Model): Promise<GeneratedHingesReply> {
+    try {
+      return await invoke<GeneratedHingesReply>("generated_hinges", { model });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async appliedWallHinge(model: Model, area: Id, property: Id): Promise<AppliedFiberWall> {
+    try {
+      return await invoke<AppliedFiberWall>("applied_wall_hinge", { model, area, property });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async openDocument(page: string, title: string) {
+    try {
+      await invoke("open_document", { page, title });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
+  async recordSpectrum(input: RecordSpectrumInput): Promise<RecordSpectrum> {
+    try {
+      return await invoke<RecordSpectrum>("record_spectrum", { input });
+    } catch (e) {
+      throw toError(e);
+    }
+  }
+
   async spectrum(f: SpectrumFunction): Promise<SpectrumPoints> {
     try {
       return await invoke<SpectrumPoints>("spectrum_function", { function: f });
@@ -341,18 +551,34 @@ class DesktopBackend implements Backend {
     return await invoke<string | null>("startup_file");
   }
 
-  async openModel(given?: string): Promise<OpenedFile | null> {
+  async openModel(given?: string, withResults = true): Promise<OpenedFile | null> {
     const path = given ?? (await open({ multiple: false, directory: false, filters: openFilters() }));
     if (typeof path !== "string") return null;
+    const before = this.summary;
     try {
       const raw = await invoke<unknown>("open_model", { path });
-      const saved = await invoke<ResultsSummary | null>("open_results", { path });
+      const file = { path, name: baseName(path), model: normalizeModel(raw) };
+      if (!withResults) return file;
       // Results saved with a file in other units are in those units: not shown (run again).
       const converted = fileUnits(raw).force !== "kN" || fileUnits(raw).length !== "m";
-      return { path, name: baseName(path), model: normalizeModel(raw), ...(saved && !converted ? { results: this.keep(saved) } : {}) };
+      // Last, when the file is sure to come on screen: from here on the results kept are its own.
+      await this.leaving;
+      this.summary = null;
+      const saved = await invoke<ResultsSummary | null>("open_results", { path });
+      this.turn++;
+      return { ...file, ...(saved && !converted ? { results: this.keep(saved) } : {}) };
     } catch (e) {
+      // Not opened: the model on screen stays, with its results.
+      this.summary ??= before;
       throw toError(e);
     }
+  }
+
+  async leaveResults() {
+    this.turn++;
+    this.summary = null;
+    this.leaving = invoke("leave_results").catch(() => undefined);
+    await this.leaving;
   }
 
   async importModel(): Promise<ImportedFile | null> {
@@ -368,7 +594,7 @@ class DesktopBackend implements Backend {
 
   async exportModel(model: Model, format: TextFormat, stories: string[]): Promise<ExportedText> {
     try {
-      return await invoke<ExportedText>("export_text_model", { request: { model, format, stories } });
+      return await invoke<ExportedText>("export_text_model", { request: { model: withFileFormat(model), format, stories } });
     } catch (e) {
       throw toError(e);
     }
@@ -378,9 +604,11 @@ class DesktopBackend implements Backend {
     const target = path ?? (await save({ filters: saveFilters(), defaultPath: osabName(suggestedName) }));
     if (!target) return null;
     try {
-      await invoke("save_model", { path: target, model, withResults });
+      await invoke("save_model", { path: target, model: withFileFormat(model), withResults });
     } catch (e) {
-      throw toError(e);
+      const error = toError(e);
+      if (!["results_held", "results_not_saved", "results_replaced"].includes(error.report.kind)) throw error;
+      return { path: target, name: baseName(target), resultsNotSaved: error.report };
     }
     return { path: target, name: baseName(target) };
   }
@@ -438,7 +666,7 @@ class BrowserBackend implements Backend {
   readonly canStop = true;
   private solver = new BrowserSolver(() => new Worker(new URL("./solver.worker.ts", import.meta.url), { type: "module" }));
 
-  private async call<T>(command: SolverCommand | "kind" | "mode" | "delete", model: unknown): Promise<T> {
+  private async call<T>(command: WorkerCommand, model: unknown): Promise<T> {
     const reply = await this.solver.call<T>(command, model, BROWSER_MAX_JOINTS);
     if (reply.error) throw new BackendError(browserError(reply.error));
     return reply.ok as T;
@@ -448,8 +676,38 @@ class BrowserBackend implements Backend {
     this.solver.stop();
   }
 
-  async analyze(model: Model) {
-    return fromSummary(await this.call<ResultsSummary>("analyze", model));
+  async analyze(model: Model, _force?: boolean, _path?: string | null, onLog?: (lines: string[]) => void, _options?: AnalyzeOptions) {
+    try {
+      return fromSummary(await this.call<ResultsSummary>("analyze", withFileFormat(model)));
+    } finally {
+      // The module runs in one call: its log comes at the end (a stopped or crashed run leaves none).
+      if (onLog) {
+        const text = await this.call<string>("run_log", null).catch(() => "");
+        if (text) onLog(text.replace(/\n$/, "").split("\n"));
+      }
+    }
+  }
+
+  pickRecordFile(): Promise<{ file: string; text: string } | null> {
+    return new Promise((resolve, reject) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return resolve(null);
+        if (file.size > BROWSER_MAX_FILE_MB * 1e6) {
+          const mb = (file.size / 1e6).toFixed(1);
+          return reject(new BackendError({ kind: "io", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
+        }
+        resolve({ file: file.name, text: await file.text() });
+      };
+      input.click();
+    });
+  }
+
+  // The browser has no files beside the model: a function runs on its copy inside.
+  async readRecord(_modelPath: string | null, f: TimeFunction) {
+    return { function: f, notes: [] };
   }
 
   resultKind(index: number, kind: ResultKind) {
@@ -468,8 +726,30 @@ class BrowserBackend implements Backend {
 
   async deleteDerived() {}
 
-  modeShape(index: number) {
-    return this.call<ModeShape>("mode", index);
+  acceptance(model: Model): Promise<AcceptanceResults> {
+    return this.call<AcceptanceResults>("acceptance", model);
+  }
+
+  modeShape(index: number, other?: number) {
+    return this.call<ModeShape>("mode", other === undefined ? index : { index, other });
+  }
+
+  stepTable(index: number) {
+    return this.call<StepTable>("steps", { index });
+  }
+
+  histories(index: number, monitors?: string[]) {
+    return this.call<Histories>("histories", { index, monitors });
+  }
+
+  // The browser's summary has every buckling shape.
+  async bucklingShape(): Promise<ModeShape> {
+    throw new BackendError({ kind: "no_results", message: "no shape for this buckling mode" });
+  }
+
+  // The browser keeps no modal coordinates per step: its slider goes over the kept steps only.
+  async stepDisplacements() {
+    return null;
   }
 
   async deleteResults(indices: number[], modal: boolean) {
@@ -477,11 +757,11 @@ class BrowserBackend implements Backend {
   }
 
   mesh(model: Model) {
-    return this.call<MeshView>("mesh", model);
+    return this.call<MeshView>("mesh", withFileFormat(model));
   }
 
   estimate(model: Model) {
-    return this.call<MemoryEstimate>("estimate", model);
+    return this.call<MemoryEstimate>("estimate", withFileFormat(model));
   }
 
   stiffZones(model: Model) {
@@ -501,8 +781,29 @@ class BrowserBackend implements Backend {
     return this.call<[string, string][]>("section_list", {});
   }
 
+  generatedHinges(model: Model) {
+    return this.call<GeneratedHingesReply>("generated_hinges", model);
+  }
+
+  appliedWallHinge(model: Model, area: Id, property: Id) {
+    return this.call<AppliedFiberWall>("applied_wall_hinge", { model, area, property });
+  }
+
+  recordSpectrum(input: RecordSpectrumInput) {
+    return this.call<RecordSpectrum>("record_spectrum", input);
+  }
+
+  // The documents are files of the site, beside the app (its base path).
+  async openDocument(page: string) {
+    window.open(new URL(page, document.baseURI).href, "_blank", "noopener");
+  }
+
   spectrum(f: SpectrumFunction) {
     return this.call<SpectrumPoints>("spectrum", f);
+  }
+
+  async leaveResults() {
+    // Results come only from the run just made here: the app drops those of a run that ends too late.
   }
 
   openModel(): Promise<OpenedFile | null> {
@@ -515,7 +816,7 @@ class BrowserBackend implements Backend {
         if (!file) return resolve(null);
         if (file.size > BROWSER_MAX_FILE_MB * 1e6) {
           const mb = (file.size / 1e6).toFixed(1);
-          return reject(new BackendError({ kind: "io", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
+          return reject(new BackendError({ kind: "file_too_big", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
         }
         try {
           resolve({ path: null, name: file.name, model: normalizeModel(JSON.parse(await file.text())) });
@@ -537,7 +838,7 @@ class BrowserBackend implements Backend {
         if (!file) return resolve(null);
         if (file.size > BROWSER_MAX_FILE_MB * 1e6) {
           const mb = (file.size / 1e6).toFixed(1);
-          return reject(new BackendError({ kind: "io", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
+          return reject(new BackendError({ kind: "file_too_big", message: t("msg.fileTooBig", { name: file.name, mb, max: BROWSER_MAX_FILE_MB }) }));
         }
         try {
           // The bytes as they are: the converter works out the file's encoding.
@@ -552,11 +853,11 @@ class BrowserBackend implements Backend {
   }
 
   exportModel(model: Model, format: TextFormat, stories: string[]) {
-    return this.call<ExportedText>("export", { model, format, stories });
+    return this.call<ExportedText>("export", { model: withFileFormat(model), format, stories });
   }
 
   async saveModel(model: Model, _path: string | null, suggestedName: string) {
-    const blob = new Blob([JSON.stringify(model, null, 2) + "\n"], { type: "application/json" });
+    const blob = new Blob([JSON.stringify(withFileFormat(model), null, 2) + "\n"], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = osabName(suggestedName);

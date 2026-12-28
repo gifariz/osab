@@ -1,9 +1,9 @@
 //! Rigid bodies: joints joined by rigid links move as one rigid body (master/slave constraint).
 //!
 //! One joint of each body is its master; every other joint (a slave) follows it exactly:
-//! u_slave = u_master + θ_master × r and θ_slave = θ_master, with r = x_slave − x_master.
+//! u_slave = u_master + 罐_master 횞 r and 罐_slave = 罐_master, with r = x_slave ??x_master.
 //! The analysis keeps equations for masters only and carries members, springs and loads at slaves over
-//! to the master with the 6 × 6 matrix of [`transform`]. No stiff numbers are involved, so the
+//! to the master with the 6 횞 6 matrix of [`transform`]. No stiff numbers are involved, so the
 //! constraint is exact (like a link with all DOFs fixed).
 
 use std::collections::{HashMap, VecDeque};
@@ -64,28 +64,55 @@ impl Bodies {
             adj[b].push((a, k));
         }
 
-        let mut restrained = vec![false; n];
+        let mut restrained = vec![[false; 6]; n];
         for s in &model.supports {
             if let (Some(&i), Ok(r)) = (index.get(&s.node), s.restraints()) {
-                restrained[i] |= r.iter().any(|x| *x);
+                for (h, x) in restrained[i].iter_mut().zip(r) {
+                    *h |= x;
+                }
             }
         }
         let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
         for i in (0..n).filter(|&i| !adj[i].is_empty()) {
             groups.entry(find(&mut root, i)).or_default().push(i);
         }
+        let tol = crate::constraints::diaphragm::tolerance(model);
         let mut masters: Vec<usize> = Vec::new();
         for members in groups.values() {
-            let held: Vec<usize> = members.iter().copied().filter(|&i| restrained[i]).collect();
-            if held.len() > 1 {
-                return Err(Error::Invalid(format!(
-                    "joints {} and {} are joined by rigid links and both have restraints; \
-                     a rigid body can have restraints at one joint only",
-                    model.nodes[held[0]].id, model.nodes[held[1]].id
-                )));
+            let held: Vec<usize> = members
+                .iter()
+                .copied()
+                .filter(|&i| restrained[i].iter().any(|x| *x))
+                .collect();
+            // The master: the restrained joint, so its restraints act directly on the body. Other joints of
+            // the body may have restraints too when the master's restraints already hold them there (both
+            // fixed, say): the first restrained joint whose restraints hold every other's is the master.
+            let holds_at = |m: usize, s: usize| {
+                let r = axes::sub(coords(&model.nodes[s]), coords(&model.nodes[m]));
+                holds(restrained[m], r, restrained[s], tol)
+            };
+            let master = held
+                .iter()
+                .copied()
+                .find(|&m| held.iter().all(|&s| s == m || holds_at(m, s)));
+            match master {
+                Some(m) => masters.push(m),
+                None if held.is_empty() => masters.push(members[0]),
+                None => {
+                    let other = held[1..]
+                        .iter()
+                        .copied()
+                        .find(|&s| !holds_at(held[0], s))
+                        .unwrap_or(held[1]);
+                    return Err(Error::Invalid(format!(
+                        "joints {} and {} are joined by rigid links and both have restraints, and no joint's \
+                         restraints hold all the others'; a rigid body can have restraints at one joint only, or \
+                         at more joints when one joint's restraints already hold them all (for example every one \
+                         fixed)",
+                        model.nodes[held[0]].id, model.nodes[other].id
+                    )));
+                }
             }
-            // The restrained joint is the master, so its restraints act directly on the body.
-            masters.push(held.first().copied().unwrap_or(members[0]));
         }
         masters.sort_unstable();
 
@@ -121,9 +148,28 @@ impl Bodies {
     }
 }
 
+/// Whether a rigid body whose master is restrained in `rm` (UX UY UZ RX RY RZ) already holds a joint at
+/// `r` from the master (global) where `rs` restrains it: the joint follows the master as u = u_m + 罐_m 횞 r,
+/// 罐 = 罐_m, so u_x = u_xm + 罐y r_z - 罐z r_y is held when the master's UX is and, for each of the two terms,
+/// the rotation is restrained or its arm is zero (within `tol`); u_y and u_z likewise; a rotation when the
+/// master's is.
+pub(crate) fn holds(rm: [bool; 6], r: Vec3, rs: [bool; 6], tol: f64) -> bool {
+    let zero = |a: f64| a.abs() <= tol;
+    let [rx, ry, rz] = r;
+    let held = [
+        rm[0] && (zero(rz) || rm[4]) && (zero(ry) || rm[5]),
+        rm[1] && (zero(rx) || rm[5]) && (zero(rz) || rm[3]),
+        rm[2] && (zero(ry) || rm[3]) && (zero(rx) || rm[4]),
+        rm[3],
+        rm[4],
+        rm[5],
+    ];
+    rs.iter().zip(held).all(|(s, h)| !s || h)
+}
+
 pub type Mat6 = [[f64; 6]; 6];
 
-/// How every joint's displacements follow the independent ones: u_node = Σ T u_carrier over its parts.
+/// How every joint's displacements follow the independent ones: u_node = 誇 T u_carrier over its parts.
 /// A free joint is its own carrier; a rigid-body slave has one part (its master, [`transform`]); a
 /// diaphragm slave two: itself for UZ, RX, RY and its master for UX, UY, RZ ([`in_plane`]).
 pub struct Ties {
@@ -144,7 +190,7 @@ pub struct Ties {
 /// An equation of [`Ties::constrain`] as it was taken: its dependent DOF's coefficient in the equation
 /// written in the DOFs independent at that point, and every joint DOF that followed the dependent DOF then
 /// (joint DOF, coefficient). Forces f at the joint DOFs (what the equations and the restraints supply, the
-/// equations taken later removed) give the equation's force as Σ coefficient f / `pivot`: carried to the
+/// equations taken later removed) give the equation's force as 誇 coefficient f / `pivot`: carried to the
 /// DOFs independent before it, only this equation acts on its dependent DOF.
 pub struct Taken {
     pub pivot: f64,
@@ -188,10 +234,10 @@ impl Ties {
         }
     }
 
-    /// Adds the constraint Σ c u = 0 over joint DOFs (`eq`: DOF index node * 6 + d and its coefficient;
+    /// Adds the constraint 誇 c u = 0 over joint DOFs (`eq`: DOF index node * 6 + d and its coefficient;
     /// joint DOFs may already be tied). The equation is first written in the independent DOFs; DOFs
     /// that `held` (restrained, zero) drop out. One of the rest becomes dependent: of the DOFs in
-    /// `first` that are left, else of all, the one with the largest coefficient; u_s = -Σ (c_k / c_s)
+    /// `first` that are left, else of all, the one with the largest coefficient; u_s = -誇 (c_k / c_s)
     /// u_k is substituted in every joint that used it. With `lump`, the dependent DOF is `lumped` for
     /// the masses. Returns it, or `None` when nothing independent is left (the equation already holds: a direction
     /// the other ties or the restraints fix).
@@ -229,11 +275,11 @@ impl Ties {
                 }
             }
         }
-        terms.retain(|&(k, c)| c.abs() > 1e-10 * size && !held(k));
+        terms.retain(|&(_, c)| c.abs() > 1e-10 * size);
         let largest = |only: &dyn Fn(usize) -> bool| {
             terms
                 .iter()
-                .filter(|(k, _)| only(*k))
+                .filter(|(k, _)| !held(*k) && only(*k))
                 .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
                 .copied()
         };
@@ -311,7 +357,7 @@ impl Ties {
     }
 
     /// The masses of a rigid level's `mass_only` joints: UX, UY and RZ follow the master as if the joint
-    /// were tied (u = u_m - θz (y - y_m), v = v_m + θz (x - x_m)), UZ, RX and RY the joint itself.
+    /// were tied (u = u_m - 罐z (y - y_m), v = v_m + 罐z (x - x_m)), UZ, RX and RY the joint itself.
     pub fn tie_masses(&mut self, groups: &[crate::diaphragm::Level], x: impl Fn(usize) -> Vec3) {
         let mut vertical = [[0.0; 6]; 6];
         for d in [2, 3, 4] {
@@ -330,7 +376,7 @@ impl Ties {
         }
     }
 
-    /// A joint's diagonal masses carried to its carriers: Bᵀ M B (through its `mass_parts` when it has
+    /// A joint's diagonal masses carried to its carriers: B巢 M B (through its `mass_parts` when it has
     /// them), except that the mass at a `lumped` DOF goes to each DOF it follows times the square of its
     /// coefficient (no coupling terms).
     pub fn carry_mass(&self, n: usize, m: &[f64; 6]) -> (Vec<usize>, Vec<f64>) {
@@ -358,7 +404,7 @@ impl Ties {
         (carriers, mm)
     }
 
-    /// A stiffness matrix over `nodes` (6 DOFs each, row-major) carried over to their carriers: Bᵀ K B.
+    /// A stiffness matrix over `nodes` (6 DOFs each, row-major) carried over to their carriers: B巢 K B.
     /// Returns the carriers (each once) and the matrix over them.
     pub fn carry(&self, nodes: &[usize], k: Vec<f64>) -> (Vec<usize>, Vec<f64>) {
         self.carry_by(nodes, k, &|n| self.parts[n].as_deref())
@@ -403,7 +449,7 @@ impl Ties {
                 }
             }
         }
-        // Bᵀ (K B)
+        // B巢 (K B)
         let mut out = vec![0.0; m * m];
         for (bn, map) in maps.iter().enumerate() {
             for (ci, t) in map {
@@ -419,7 +465,7 @@ impl Ties {
         (carriers, out)
     }
 
-    /// Forces at a node, as they act on its carriers (Tᵀ f for each part).
+    /// Forces at a node, as they act on its carriers (T巢 f for each part).
     pub fn carried(&self, n: usize, f: &[f64]) -> Vec<(usize, [f64; 6])> {
         match &self.parts[n] {
             None => vec![(n, f.try_into().expect("6 values"))],
@@ -430,7 +476,7 @@ impl Ties {
         }
     }
 
-    /// Sizes of forces at a node (`f`: absolute values) as they reach its carriers: |T|ᵀ |f| for each part,
+    /// Sizes of forces at a node (`f`: absolute values) as they reach its carriers: |T|巢 |f| for each part,
     /// a bound on the size of every term the carried force is summed from (no cancellation).
     pub fn carried_sizes(&self, n: usize, f: &[f64]) -> Vec<(usize, [f64; 6])> {
         match &self.parts[n] {
@@ -465,7 +511,7 @@ impl Ties {
 }
 
 /// The in-plane part of a rigid diaphragm, for a joint at offset `r` from its master: UX, UY and RZ follow
-/// the master's (u = u_m - θz r_y, v = v_m + θz r_x); UZ, RX, RY rows are zero.
+/// the master's (u = u_m - 罐z r_y, v = v_m + 罐z r_x); UZ, RX, RY rows are zero.
 pub fn in_plane(r: Vec3) -> Mat6 {
     let mut t = [[0.0; 6]; 6];
     t[0][0] = 1.0;
@@ -476,14 +522,14 @@ pub fn in_plane(r: Vec3) -> Mat6 {
     t
 }
 
-/// 6 × 6 matrix T with u_node = T u_carrier, for a node at offset `r` from its carrier:
-/// translations get θ × r added, rotations are equal.
+/// 6 횞 6 matrix T with u_node = T u_carrier, for a node at offset `r` from its carrier:
+/// translations get 罐 횞 r added, rotations are equal.
 pub fn transform(r: Vec3) -> [[f64; 6]; 6] {
     let mut t = [[0.0; 6]; 6];
     for (d, row) in t.iter_mut().enumerate() {
         row[d] = 1.0;
     }
-    // θ × r = (θy rz − θz ry, θz rx − θx rz, θx ry − θy rx)
+    // 罐 횞 r = (罐y rz ??罐z ry, 罐z rx ??罐x rz, 罐x ry ??罐y rx)
     t[0][4] = r[2];
     t[0][5] = -r[1];
     t[1][3] = -r[2];
@@ -502,7 +548,7 @@ pub fn apply(t: &[[f64; 6]; 6], u: &[f64]) -> [f64; 6] {
     out
 }
 
-/// Tᵀ f: forces at the node -> the same forces acting on the carrier (moved to its position).
+/// T巢 f: forces at the node -> the same forces acting on the carrier (moved to its position).
 pub fn apply_transposed(t: &[[f64; 6]; 6], f: &[f64]) -> [f64; 6] {
     let mut out = [0.0; 6];
     for (c, o) in out.iter_mut().enumerate() {
@@ -514,6 +560,33 @@ pub fn apply_transposed(t: &[[f64; 6]; 6], f: &[f64]) -> [f64; 6] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_master_holds_what_its_restraints_and_the_arm_fix() {
+        let t = true;
+        let f = false;
+        let fixed = [t; 6];
+        let pinned = [t, t, t, f, f, f];
+        let tol = 1e-9;
+        // A fixed master holds everything anywhere.
+        assert!(holds(fixed, [1.0, 2.0, 3.0], fixed, tol));
+        // A pinned master holds translations only along a zero arm (the same point within tol).
+        assert!(holds(pinned, [0.0, 0.0, 1e-12], pinned, tol));
+        assert!(!holds(pinned, [1.0, 0.0, 0.0], [f, f, t, f, f, f], tol));
+        // Arm along X: u_x = u_xm + 罐y r_z - 罐z r_y needs no rotation; u_z = u_zm - 罐y r_x needs RY;
+        // u_y = u_ym + 罐z r_x needs RZ.
+        let no_ry = [t, t, t, t, f, t];
+        let along_x = [1.0, 0.0, 0.0];
+        assert!(holds([t, f, f, f, f, f], along_x, [t, f, f, f, f, f], tol));
+        assert!(!holds(no_ry, along_x, [f, f, t, f, f, f], tol));
+        assert!(holds(no_ry, along_x, [t, t, f, f, f, f], tol));
+        assert!(!holds(no_ry, along_x, [f, f, f, f, t, f], tol));
+        // Arm along Z: u_x needs RY, u_y needs RX, u_z needs none.
+        let along_z = [0.0, 0.0, 2.0];
+        assert!(holds([f, f, t, f, f, f], along_z, [f, f, t, f, f, f], tol));
+        assert!(!holds(no_ry, along_z, [t, f, f, f, f, f], tol));
+        assert!(holds(no_ry, along_z, [f, t, t, t, f, t], tol));
+    }
 
     #[test]
     fn transform_moves_with_the_rotation() {
@@ -559,14 +632,20 @@ mod tests {
         u[if s == 1 { 7 } else { 1 }] = 0.25;
         ties.place(&mut u);
         assert_eq!((u[1], u[7], u[13]), (0.25, 0.25, 0.25));
-        // A restrained DOF drops out: x0 = x1 with x0 held makes x1 dependent on nothing (zero).
+        // A restrained DOF stays as the dependent DOF's carrier: x0 = x1 with x0 held makes x1 follow x0
+        // (zero displacement when placed, and forces at x1 carry into x0's support reaction).
         assert_eq!(
             ties.constrain(&[(0, 1.0), (6, -1.0)], &[], false, |k| k == 0),
             Some(6)
         );
-        assert!(ties.parts[1].as_ref().unwrap()[0].1[0]
+        let carried = ties.carried(1, &[10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(carried
             .iter()
-            .all(|v| *v == 0.0));
+            .any(|&(c, f)| c == 0 && (f[0] - 10.0).abs() < 1e-12));
+        let mut u_held = vec![0.0; 18];
+        u_held[6] = 1.0;
+        ties.place(&mut u_held);
+        assert_eq!(u_held[6], 0.0);
     }
 
     #[test]

@@ -25,7 +25,7 @@ fn result_contract_fixtures() {
 
     let store = ResultsStore::default();
     let summary = crate::run_analysis(model, &store).unwrap();
-    let mut store = store.0.lock().unwrap();
+    let mut store = store.kept();
     let results = store.as_mut().unwrap();
     let u = results.folder.displacements(0).unwrap();
     let id = results.folder.cases()[0].run_id();
@@ -89,7 +89,7 @@ fn linked_frames_are_read_from_a_results_folder() {
 
     let store = ResultsStore::default();
     let summary = crate::run_analysis(model, &store).unwrap();
-    let mut store = store.0.lock().unwrap();
+    let mut store = store.kept();
     let results = store.as_mut().unwrap();
     for (kind, field) in [(Kind::Frames, "frames"), (Kind::Primary, "links")] {
         let fields = results.folder.block(0, kind).unwrap().unwrap();

@@ -15,6 +15,20 @@ use serde_json::{json, Value};
 /// analysis again).
 pub const VERSION: u32 = 8;
 
+/// The folder format of a folder with a case with steps (`cases/<n>/`)
+/// or with modal cases after the first (`modes/<k>.bin`). A folder without them is written as [`VERSION`], as
+/// before; a reader takes both.
+pub const VERSION_STEPS: u32 = 9;
+
+/// The folder format of a folder with a history case's modal coordinates (`cases/<n>/modal.bin`).
+/// Written only then; a reader takes 8, 9 and 10.
+pub const VERSION_HISTORY: u32 = 10;
+
+/// The folder format of a folder with the components of laws with memory (the primary kind's `components`; 11 is kept for merged folders).
+/// Written only then; a reader takes 8 to 10
+/// and 12.
+pub const VERSION_COMPONENTS: u32 = 12;
+
 /// The program version the results were made with: results of another version are not used.
 pub fn engine() -> String {
     format!("osab {}", env!("CARGO_PKG_VERSION"))
@@ -94,6 +108,9 @@ pub(super) fn unseal(bytes: &[u8], case: usize, kind: Kind) -> Unsealed<'_> {
 /// A case as the index lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaseEntry {
+    /// Read from steps.json, never duplicated in the index.
+    #[serde(skip)]
+    pub stage_names: Vec<String>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combination: Option<Value>,
@@ -105,6 +122,27 @@ pub struct CaseEntry {
     /// cannot be worked out again from its displacements with the model's stiffness).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cracked: bool,
+    /// A nonlinear static case: the load level its results are at (1: the whole load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    /// A one-valued combination added from its parts' results: made again from its parts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_parts: bool,
+    /// Made by the run and kept, never made again: the maximum and minimum of a case with steps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
+    /// A case on a cracked case's stiffness (or a combination taking one): made by its run and kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_cracked: bool,
+    /// Direct-history bounds only. An absent kind was deliberately left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelopes: Option<Vec<String>>,
+    /// A case with steps: where they are, how many, what their numbers stand for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<super::steps::StepInfo>,
+    /// A case with steps that stopped before its end: why (on its maximum and minimum).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 impl CaseEntry {
@@ -117,10 +155,33 @@ impl CaseEntry {
         }
     }
 
+    pub(super) fn keeps(&self, name: &str) -> bool {
+        self.envelopes
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|k| k == name))
+    }
+
+    /// Whether its kinds were all made by its run and kept (a cracked case, a case on a cracked case's
+    /// stiffness, or the maximum and minimum of a case with steps): one missing was lost, never worked out again.
+    pub fn made_by_run(&self) -> bool {
+        self.cracked || self.stored || self.on_cracked
+    }
+
+    /// Why its kinds are made by its run only, for messages.
+    pub(super) fn made_by_run_only(&self) -> &'static str {
+        if self.cracked {
+            "a cracked case's results are made by its run only"
+        } else if self.on_cracked {
+            "a case on a cracked case's stiffness: its results are made by its run only"
+        } else {
+            "the results of a case with steps, and of the combinations that take one, are made by its run only"
+        }
+    }
+
     /// Whether its kinds can be worked out later from its displacements (a load case or a combination
-    /// with one value; the others are worked out from their parts).
+    /// with one value solved as a case; the others are worked out from their parts).
     pub fn from_displacements(&self) -> bool {
-        self.step.as_ref().is_none_or(Value::is_number) && !self.spectrum
+        self.step.as_ref().is_none_or(Value::is_number) && !self.spectrum && !self.from_parts
     }
 
     /// The id it runs under in the solver (a step of a multi-step case or combination has its own).
@@ -141,6 +202,24 @@ pub(super) struct Index {
     pub(super) joints: usize,
     pub(super) cases: Vec<CaseEntry>,
     pub(super) modes: usize,
+    /// The modal cases after the first, in the order of the results' `other_modal`: each one's shapes in
+    /// `modes/<k>.bin`, k its place here from 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) other_modes: Vec<OtherModes>,
+    /// The buckling cases, in the order of the results' `buckling`: each one's shapes in `buckling/<k>.bin`, k its
+    /// place here from 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) buckling: Vec<OtherModes>,
+    /// Written while the run goes on: the cases handed on so far (the run did not finish, or not yet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) partial: bool,
+}
+
+/// A modal case after the first, as the index lists it: its id and its count of modes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct OtherModes {
+    pub(super) id: String,
+    pub(super) modes: usize,
 }
 
 /// Fingerprint of a model's analysis data (the app's `gui` part and `not_run` left out): FNV-1a of its JSON.
@@ -149,6 +228,24 @@ pub fn model_hash(model: &Model) -> String {
     m.gui = None;
     // Which cases are set to run changes no result.
     m.not_run.clear();
+    // Acceptance settings and component limits: they change no analysis result.
+    m.limit_states.clear();
+    m.acceptance = None;
+    for mat in &mut m.materials {
+        if let Some(nl) = &mut mat.nonlinear {
+            nl.from = None;
+            nl.limits = None;
+        }
+    }
+    for p in &mut m.link_properties {
+        for l in p.nonlinear.values_mut() {
+            l.limits.clear();
+        }
+    }
+    for p in &mut m.hinge_properties {
+        p.limits.clear();
+    }
+    m.strip_capacity_hinges();
     let text = osab_solver::api::model_to_json(&m);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
@@ -158,7 +255,15 @@ pub fn model_hash(model: &Model) -> String {
     format!("{h:016x}")
 }
 
+/// What went wrong with a file, for the user: a full disk by its name, anything else in the system's words.
 pub(super) fn io(what: &str, path: &Path, e: std::io::Error) -> String {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    if matches!(e.kind(), StorageFull | QuotaExceeded) {
+        return format!(
+            "the disk is full: {} could not be written. Free some space on this disk and run again",
+            path.display()
+        );
+    }
     format!("{what} {}: {e}", path.display())
 }
 
@@ -178,6 +283,18 @@ pub fn fields(c: &CaseResults, kind: Kind) -> Value {
             }
             if !c.wind_response.is_empty() {
                 v["wind_response"] = json!(c.wind_response);
+            }
+            if !c.link_deformations.is_empty() {
+                v["link_deformations"] = json!(c.link_deformations);
+            }
+            if !c.soil_pressures.is_empty() {
+                v["soil_pressures"] = json!(c.soil_pressures);
+            }
+            if !c.fiber_walls.is_empty() {
+                v["fiber_walls"] = json!(c.fiber_walls);
+            }
+            if !c.components.is_empty() {
+                v["components"] = json!(c.components);
             }
             v
         }

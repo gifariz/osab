@@ -1,4 +1,4 @@
-//! OSAB model -> SAFE text (CONVERTER_PLAN.md, sections 5 and 7).
+//! OSAB model -> SAFE text.
 //!
 //! First [`prepared`] makes the model this exporter writes: frames in the end order, loads held by cases moved
 //! into patterns, and everything the tables cannot take yet taken out and reported as **not written** (with
@@ -46,12 +46,14 @@ pub const WRITTEN: &[&str] = &[
     "load_patterns",
     "load_cases",
     "load_combinations",
+    "mass_sources",
     "mesh",
     "springs",
     "line_spring_props",
     "area_spring_props",
     "cracking",
     "beam_torsion_factor",
+    "gui",
 ];
 
 /// The joint directions in the restraint table's order.

@@ -6,7 +6,7 @@ use crate::geom::{self, P2};
 
 /// Indices (into `loop_`) of the corners of a closed counterclockwise boundary: the points where it
 /// turns by more than `min_turn` radians.
-pub fn corners(loop_: &[P2], min_turn: f64) -> Vec<usize> {
+fn corners(loop_: &[P2], min_turn: f64) -> Vec<usize> {
     let n = loop_.len();
     (0..n)
         .filter(|&k| {
@@ -18,13 +18,39 @@ pub fn corners(loop_: &[P2], min_turn: f64) -> Vec<usize> {
         .collect()
 }
 
+/// [`corners`] without the points that lie on a side of the others by their distance (`tol`): with rounded coordinates
+/// a joint on an edge turns it a little. The point nearest to its side goes first, and never one that leaves another
+/// point off the sides.
+pub fn corners_off_sides(loop_: &[P2], min_turn: f64, tol: f64) -> Vec<usize> {
+    let n = loop_.len();
+    let mut c = corners(loop_, min_turn);
+    while c.len() > 3 {
+        let m = c.len();
+        // How far the points between the corners beside corner `k` lie from the side without it.
+        let off = |k: usize| {
+            let (a, b) = (c[(k + m - 1) % m], c[(k + 1) % m]);
+            (1..(b + n - a) % n)
+                .map(|i| geom::seg_dist(loop_[(a + i) % n], loop_[a], loop_[b]))
+                .fold(0.0, f64::max)
+        };
+        let nearest = (0..m)
+            .map(|k| (off(k), k))
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        match nearest {
+            Some((d, k)) if d <= tol => c.remove(k),
+            _ => break,
+        };
+    }
+    c
+}
+
 /// Interior grid of a four-sided face. `loop_` is the face's boundary (counterclockwise, every point on
 /// it); returns the grid's points (boundary points first, in `loop_` order, then new interior points)
 /// and its quads (counterclockwise, indices into the points), or None when the face is not four-sided
-/// with matching opposite sides.
-pub fn mapped(loop_: &[P2]) -> Option<(Vec<P2>, Vec<[usize; 4]>)> {
+/// with matching opposite sides. `on_side`: points this near to a side are no corners (`corners_off_sides`).
+pub fn mapped(loop_: &[P2], on_side: f64) -> Option<(Vec<P2>, Vec<[usize; 4]>)> {
     let n = loop_.len();
-    let c = corners(loop_, 1e-6);
+    let c = corners_off_sides(loop_, 1e-6, on_side);
     if c.len() != 4 {
         return None;
     }
@@ -110,7 +136,7 @@ pub fn mapped(loop_: &[P2]) -> Option<(Vec<P2>, Vec<[usize; 4]>)> {
 mod tests {
     use super::*;
 
-    /// A 5 x 4 rectangle with 4 x 4 equal pieces: the grid of probe case f_rect.
+    /// A 5 x 4 rectangle with 4 x 4 equal pieces: the equal grid.
     #[test]
     fn rectangle_gives_the_equal_grid() {
         let mut loop_ = Vec::new();
@@ -126,7 +152,7 @@ mod tests {
         for k in 0..4 {
             loop_.push([0.0, 4.0 - k as f64]);
         }
-        let (pts, quads) = mapped(&loop_).unwrap();
+        let (pts, quads) = mapped(&loop_, 1e-6).unwrap();
         assert_eq!(quads.len(), 16);
         assert_eq!(pts.len(), 25);
         for q in &quads {
@@ -138,6 +164,22 @@ mod tests {
     #[test]
     fn unequal_sides_are_not_mapped() {
         let loop_ = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
-        assert!(mapped(&loop_).is_none());
+        assert!(mapped(&loop_, 1e-6).is_none());
+    }
+
+    /// A joint 0.01 mm off the side it lies on is no corner within 0.02 mm, and is one within 0.005 mm. A side that
+    /// bends little by little keeps corners.
+    #[test]
+    fn a_point_on_a_side_by_its_distance_is_no_corner() {
+        let loop_ = [[0.0, 0.0], [1.0, -1e-5], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
+        assert_eq!(corners(&loop_, 1e-6), [0, 1, 2, 3, 4]);
+        assert_eq!(corners_off_sides(&loop_, 1e-6, 2e-5), [0, 2, 3, 4]);
+        assert_eq!(corners_off_sides(&loop_, 1e-6, 5e-6), [0, 1, 2, 3, 4]);
+        // Each point 0.01 mm from the line of its neighbours, the middle one 0.25 mm from the whole side.
+        let mut bent: Vec<P2> = (0..=10)
+            .map(|k| [k as f64, 1e-5 * (k * (k - 10)) as f64])
+            .collect();
+        bent.extend([[10.0, 5.0], [0.0, 5.0]]);
+        assert!(corners_off_sides(&bent, 1e-6, 2e-5).len() > 4);
     }
 }

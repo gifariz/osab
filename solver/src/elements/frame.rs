@@ -2,13 +2,15 @@
 //! Euler-Bernoulli bending, plus shear deformation in a plane when that shear area is given
 //! (Timoshenko-corrected stiffness, see e.g. McGuire, Gallagher & Ziemian, "Matrix Structural Analysis").
 
-use super::{distributed_part, LocalLoad, Props, GAUSS3};
+use super::{distributed_part, FrameGeometric as GeometricStiffness, LocalLoad, Props, GAUSS3};
 
 /// Local stiffness; with rigid zones (`p.ri`, `p.rj`) the flexible part bends and shears over
 /// l - ri - rj and is joined to the joints by rigid arms, while axial and torsion use the whole length
-/// (docs/phases/PHASE4_PLAN.md, probe findings 2c). With a P-Delta axial force (`p.pd`) the geometric
-/// stiffness is added: the flexible part's consistent one (see [`plain_geometric`]) through the arms,
-/// and each rigid arm as a bar carrying the axial force (docs/phases/P_DELTA_PLAN.md).
+///. With a P-Delta axial force (`p.pd`) the geometric
+/// stiffness is added: for `Consistent` and `ChordOnly`, the flexible part's geometric stiffness (see
+/// [`plain_geometric`]) through the arms plus each rigid arm as a bar carrying the axial force
+///; for `ChordJointToJoint`, `pd / l [1, -1; -1, 1]` directly on the
+/// end joints' transverse translations with no rotation or rigid-arm terms.
 pub fn local_stiffness(p: &Props) -> [[f64; 12]; 12] {
     if let Some((p12, p13)) = planes(p) {
         return merge_matrix(local_stiffness(&p12), local_stiffness(&p13));
@@ -22,7 +24,9 @@ pub fn local_stiffness(p: &Props) -> [[f64; 12]; 12] {
     flex.l = p.l - p.ri - p.rj;
     flex.x0 = p.x0 + p.ri;
     let mut k = plain_stiffness(&flex);
-    add_geometric(&mut k, &flex);
+    if p.geometric_stiffness != GeometricStiffness::ChordJointToJoint {
+        add_geometric(&mut k, &flex);
+    }
     for (a, v) in axial_torsion(p) {
         k[a][a] = v;
         k[a + 6][a + 6] = v;
@@ -39,7 +43,11 @@ pub fn local_stiffness(p: &Props) -> [[f64; 12]; 12] {
                 .sum();
         }
     }
-    arm_strings(&mut out, p);
+    if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+        add_geometric(&mut out, p);
+    } else {
+        arm_strings(&mut out, p);
+    }
     out
 }
 
@@ -78,6 +86,8 @@ fn bending_planes(p: &Props) -> [([usize; 4], f64, f64, f64); 2] {
 /// pd ∫ N'ᵀ N' dx over the length, N the member's own bending shape functions (see [`bending_shapes`]),
 /// in both bending planes (e.g. Przemieniecki, "Theory of Matrix Structural Analysis", ch. 15; for the
 /// Timoshenko shapes, McGuire, Gallagher & Ziemian, "Matrix Structural Analysis"). Zero when pd = 0.
+/// With `ChordOnly` or `ChordJointToJoint`, the chord's only: pd / l [1, -1; -1, 1] on the transverse
+/// translations u2 and u3 of the two ends (the string of the straight member), no rotation terms.
 pub fn plain_geometric(p: &Props) -> [[f64; 12]; 12] {
     let mut k = [[0.0; 12]; 12];
     add_geometric(&mut k, p);
@@ -89,6 +99,17 @@ fn add_geometric(k: &mut [[f64; 12]; 12], p: &Props) {
         return;
     }
     let l = p.l;
+    if p.geometric_stiffness != GeometricStiffness::Consistent {
+        // The chord only: pd / l on the transverse translations of the ends, both planes.
+        for (a, b) in [(1, 7), (2, 8)] {
+            let s = p.pd / l;
+            k[a][a] += s;
+            k[b][b] += s;
+            k[a][b] -= s;
+            k[b][a] -= s;
+        }
+        return;
+    }
     for (dofs, sign, ei, gas) in bending_planes(p) {
         let phi = shear_factor(ei, gas, l);
         for (g, w) in GAUSS3 {
@@ -163,6 +184,36 @@ pub fn pdelta_moments(p: &Props, ul: &[f64; 12], hinges: &Hinges, x: f64) -> [f6
             ul[dofs[2]],
             sign * ul[dofs[3]],
         );
+        if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+            let v = if hinges.inside {
+                let at = |h: &[f64; 6]| h[dofs[0]];
+                let [a, b] = hinges.pieces[k];
+                let x_hi = ri + a;
+                let x_hj = l - rj - b;
+                if a > 0.0 && x < x_hi {
+                    vi + (at(&hinges.near[0]) - vi) * (x / x_hi)
+                } else if b > 0.0 && x > x_hj {
+                    let vhj = at(&hinges.near[1]);
+                    vhj + (vj - vhj) * ((x - x_hj) / (l - x_hj))
+                } else {
+                    let (xa, va) = if a > 0.0 {
+                        (x_hi, at(&hinges.near[0]) + at(&hinges.shape_jumps[0]))
+                    } else {
+                        (0.0, vi)
+                    };
+                    let (xb, vb) = if b > 0.0 {
+                        (x_hj, at(&hinges.near[1]) + at(&hinges.shape_jumps[1]))
+                    } else {
+                        (l, vj)
+                    };
+                    va + (vb - va) * ((x - xa) / (xb - xa))
+                }
+            } else {
+                vi + (vj - vi) * (x / l)
+            };
+            out[1 - k] = p.pd * (v - vi);
+            continue;
+        }
         let lf = l - ri - rj;
         let v = if x <= ri {
             vi + ti * x
@@ -188,13 +239,19 @@ pub fn pdelta_moments(p: &Props, ul: &[f64; 12], hinges: &Hinges, x: f64) -> [f6
             } else {
                 (0.0, lf, ends.0, ends.1)
             };
-            let phi = if hinges.inside || hinges.shape_ends.is_some() {
-                0.0
+            let xi = (x - ri - x0) / len;
+            if p.geometric_stiffness == GeometricStiffness::ChordOnly {
+                // The chord of the piece: the moments vary linearly between its ends.
+                v0 + (v1 - v0) * xi
             } else {
-                shear_factor(ei, gas, len)
-            };
-            let (n, _) = bending_shapes(len, phi, (x - ri - x0) / len);
-            n[0] * v0 + n[1] * t0 + n[2] * v1 + n[3] * t1
+                let phi = if hinges.inside || hinges.shape_ends.is_some() {
+                    0.0
+                } else {
+                    shear_factor(ei, gas, len)
+                };
+                let (n, _) = bending_shapes(len, phi, xi);
+                n[0] * v0 + n[1] * t0 + n[2] * v1 + n[3] * t1
+            }
         };
         out[1 - k] = p.pd * (v - vi);
     }
@@ -524,7 +581,9 @@ fn hinged(p: &Props, rel: &[bool; 12], loads: &[LocalLoad]) -> Hinged {
                 ..bp.clone()
             });
         }
-        add_geometric(&mut kp, &bp);
+        if p.geometric_stiffness != GeometricStiffness::ChordJointToJoint {
+            add_geometric(&mut kp, &bp);
+        }
         let mut fp = plain_fixed_end_forces(&bp, &on);
         if n == 1 {
             mid = (nodes, kp, fp, bend_rel);
@@ -547,6 +606,49 @@ fn hinged(p: &Props, rel: &[bool; 12], loads: &[LocalLoad]) -> Hinged {
             k[d * N + d + 6] -= v;
             k[(d + 6) * N + d] -= v;
         }
+    }
+    if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+        // Transform flexible-end DOFs 0..12 to joint DOFs, leaving inner hinge DOFs 12..24 intact,
+        // then add each piece's chord geometric stiffness (with the first/last piece including its
+        // rigid zone) before the inner hinge DOFs are condensed out.
+        let h = arms(p);
+        let mut kt = k.clone();
+        let mut ft = f.clone();
+        for a in 0..12 {
+            ft[a] = (0..12).map(|c| h[c][a] * f[c]).sum();
+            for b in 0..12 {
+                kt[a * N + b] = (0..12)
+                    .flat_map(|c| (0..12).map(move |d| (c, d)))
+                    .map(|(c, d)| h[c][a] * k[c * N + d] * h[d][b])
+                    .sum();
+            }
+            for b in 12..N {
+                let v: f64 = (0..12).map(|c| h[c][a] * k[c * N + b]).sum();
+                kt[a * N + b] = v;
+                kt[b * N + a] = v;
+            }
+        }
+        if p.pd != 0.0 && p.kind == crate::model::FrameKind::Frame {
+            for &(x0, x1, nodes) in &pieces {
+                if x1 - x0 <= tiny {
+                    continue;
+                }
+                let lp = (x1 - x0)
+                    + if nodes[0] == 0 { p.ri } else { 0.0 }
+                    + if nodes[1] == 1 { p.rj } else { 0.0 };
+                let s = p.pd / lp;
+                for d in [1, 2] {
+                    let ga = nodes[0] * 6 + d;
+                    let gb = nodes[1] * 6 + d;
+                    kt[ga * N + ga] += s;
+                    kt[gb * N + gb] += s;
+                    kt[ga * N + gb] -= s;
+                    kt[gb * N + ga] -= s;
+                }
+            }
+        }
+        k = kt;
+        f = ft;
     }
     let inner = [(a > 0.0, 12), (b > 0.0, 18)]
         .iter()
@@ -632,6 +734,13 @@ impl Hinged {
                     .map(|q| g[q][e] * self.f[self.inner[q]])
                     .sum::<f64>();
         }
+        if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+            let mut f = self.direct;
+            for a in 0..12 {
+                f[a] += fc[a];
+            }
+            return (kc, f);
+        }
         let h = arms(p);
         let mut k = [[0.0; 12]; 12];
         let mut f = self.direct;
@@ -696,11 +805,16 @@ pub fn hinged_end_forces(
     for a in 0..12 {
         end[a] += (0..12).map(|b| k[a][b] * u[b]).sum::<f64>();
     }
-    // Displacements of the flexible ends (through the arms) and of the hinges.
+    // Displacements of the flexible ends (through the arms; or joint ends directly for
+    // ChordJointToJoint, where s.k is already in joint + hinge coordinates) and of the hinges.
     let h = arms(p);
     let mut all = [0.0; N];
-    for a in 0..12 {
-        all[a] = (0..12).map(|b| h[a][b] * u[b]).sum();
+    if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+        all[..12].copy_from_slice(u);
+    } else {
+        for a in 0..12 {
+            all[a] = (0..12).map(|b| h[a][b] * u[b]).sum();
+        }
     }
     let n = s.inner.len();
     let kii: Vec<f64> = (0..n * n)
@@ -714,6 +828,13 @@ pub fn hinged_end_forces(
         .collect();
     for (q, &i) in s.inner.iter().enumerate() {
         all[i] = -(0..n).map(|r| inv[q * n + r] * rhs[r]).sum::<f64>();
+    }
+    if p.geometric_stiffness == GeometricStiffness::ChordJointToJoint {
+        let mut flex_ends = [0.0; 12];
+        for a in 0..12 {
+            flex_ends[a] = (0..12).map(|b| h[a][b] * u[b]).sum();
+        }
+        all[..12].copy_from_slice(&flex_ends);
     }
     let (nodes, km, fm, mrel) = s.mid;
     let at: [f64; 12] = std::array::from_fn(|a| all[nodes[a / 6] * 6 + a % 6]);
@@ -1132,6 +1253,7 @@ mod tests {
             oi: 0.0,
             oj: 0.0,
             pd: 0.0,
+            geometric_stiffness: GeometricStiffness::Consistent,
             profile: None,
             x0: 0.0,
         }
@@ -1364,7 +1486,7 @@ mod tests {
         h * c / (a * c - b * b)
     }
 
-    /// The probe's 3 m column 0.3 x 0.6 (E 25e6, I33 0.0054) with 3000 kN compression.
+    /// A 3 m column 0.3 x 0.6 (E 25e6, I33 0.0054) with 3000 kN compression.
     fn column() -> Props {
         Props {
             e: 25e6,
@@ -1401,8 +1523,8 @@ mod tests {
     }
 
     #[test]
-    fn p_delta_cantilevers_match_the_probe() {
-        // docs/phases/P_DELTA_PLAN.md, probe 1 (the reference tip deflections, 10 kN on I33).
+    fn p_delta_cantilevers_by_hand() {
+        // The tip deflections by the closed form (10 kN on I33).
         let p = column();
         assert!((tip(&p, 10.0) / 7.2466411332e-4 - 1.0).abs() < 1e-10);
         // With shear deformation (As 5/6 A): the Timoshenko element's shapes.
@@ -1422,6 +1544,125 @@ mod tests {
             ..p
         };
         assert!((tip(&p3, 10.0) / 4.0496241011e-4 - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn chord_only_geometric_stiffness_is_the_strings() {
+        // pd / l on u2 and u3 of both ends, nothing on the rotations or the axial and torsion DOFs.
+        let p = Props {
+            geometric_stiffness: GeometricStiffness::ChordOnly,
+            ..column()
+        };
+        let k = plain_geometric(&p);
+        let s = -3000.0 / 3.0;
+        for (a, b) in [(1, 7), (2, 8)] {
+            approx(k[a][a], s);
+            approx(k[b][b], s);
+            approx(k[a][b], -s);
+        }
+        for r in 0..12 {
+            for c in [0, 3, 4, 5, 6, 9, 10, 11] {
+                approx(k[r][c], 0.0);
+            }
+        }
+        // The cantilever's lateral stiffness is 3 EI / l³ + pd / l (the hand value of B81).
+        let ei = 25e6 * 0.0054;
+        let h = 10.0;
+        approx(tip(&p, h), h / (3.0 * ei / 27.0 - 1000.0));
+    }
+
+    #[test]
+    fn chord_only_p_delta_moments_follow_the_chord() {
+        let p = Props {
+            geometric_stiffness: GeometricStiffness::ChordOnly,
+            ..column()
+        };
+        let mut ul = [0.0; 12];
+        ul[7] = 0.01;
+        ul[11] = 0.004;
+        let [_, mid] = pdelta_moments(&p, &ul, &Hinges::default(), 1.5);
+        approx(mid, -3000.0 * 0.005);
+    }
+
+    #[test]
+    fn chord_joint_to_joint_geometric_stiffness_uses_whole_length() {
+        // 3 m element with 0.5 m rigid end zones at both ends: K(pd) - K(0) is pd / 3 [1, -1; -1, 1]
+        // on the end joints' transverse translations (1, 7) and (2, 8), and zero on rotations and
+        // all other DOFs (no separate rigid-arm terms).
+        let p = Props {
+            ri: 0.5,
+            rj: 0.5,
+            ri3: 0.5,
+            rj3: 0.5,
+            oi: 0.5,
+            oj: 0.5,
+            geometric_stiffness: GeometricStiffness::ChordJointToJoint,
+            ..column()
+        };
+        let with = local_stiffness(&p);
+        let without = local_stiffness(&Props {
+            pd: 0.0,
+            ..p.clone()
+        });
+        let s = -3000.0 / 3.0;
+        for r in 0..12 {
+            for c in 0..12 {
+                let expected = match (r, c) {
+                    (1, 1) | (7, 7) | (2, 2) | (8, 8) => s,
+                    (1, 7) | (7, 1) | (2, 8) | (8, 2) => -s,
+                    _ => 0.0,
+                };
+                assert!(
+                    (with[r][c] - without[r][c] - expected).abs() <= 1e-9,
+                    "({r}, {c}): got {}, expected {expected}",
+                    with[r][c] - without[r][c]
+                );
+            }
+        }
+        // Without end zones, ChordJointToJoint is bit-identical to ChordOnly.
+        let plain_j2j = local_stiffness(&Props {
+            geometric_stiffness: GeometricStiffness::ChordJointToJoint,
+            ..column()
+        });
+        let plain_co = local_stiffness(&Props {
+            geometric_stiffness: GeometricStiffness::ChordOnly,
+            ..column()
+        });
+        assert_eq!(plain_j2j, plain_co);
+        // P-Delta moments follow the joint-to-joint chord linearly across the entire length,
+        // including inside the rigid zones.
+        let mut ul = [0.0; 12];
+        ul[7] = 0.01;
+        ul[11] = 0.004;
+        for x in [0.25, 0.5, 1.5, 2.75, 3.0] {
+            let [_, m3] = pdelta_moments(&p, &ul, &Hinges::default(), x);
+            approx(m3, -3000.0 * 0.01 * (x / 3.0));
+        }
+    }
+
+    #[test]
+    fn chord_joint_to_joint_cantilever_matches_hand_formula() {
+        // 3 m cantilever with 0.5 m rigid zone at base and top (lf = 2 m), compression P = 3000 kN
+        // and lateral load H = 10 kN at the top joint.
+        // Elastic tip flexibility by Castigliano's theorem (moment M(u) = u over u in [a_j, a_j + lf]):
+        //   delta_e / H = ((a_j + lf)^3 - a_j^3) / (3 EI) = (2.5^3 - 0.5^3) / (3 EI) = 31 / (6 EI),
+        // so k_e = 6 EI / 31. Because the joint-to-joint geometric stiffness acts only on the tip
+        // translation with -P / L and has no rotation terms, the top sway is exactly H / (k_e - P / L).
+        let p = Props {
+            ri: 0.5,
+            rj: 0.5,
+            ri3: 0.5,
+            rj3: 0.5,
+            oi: 0.5,
+            oj: 0.5,
+            geometric_stiffness: GeometricStiffness::ChordJointToJoint,
+            ..column()
+        };
+        let ei = 25e6 * 0.0054;
+        let k_e = 3.0 * ei / (2.5_f64.powi(3) - 0.5_f64.powi(3));
+        let h = 10.0;
+        let expected = h / (k_e - 3000.0 / 3.0);
+        approx(tip(&p, h), expected);
     }
 
     #[test]

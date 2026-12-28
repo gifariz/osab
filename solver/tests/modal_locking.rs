@@ -1,4 +1,4 @@
-//! Locking of settled modes in the subspace iteration (docs/phases/MODAL_SPEED_DESIGN.md, Part 2) on a
+//! Locking of settled modes in the subspace iteration on a
 //! frame building large enough to iterate (600 mass DOFs, 12 modes): modes are locked, fewer vectors are
 //! solved for, and the modes are those found without locking, within what the tolerance leaves open.
 

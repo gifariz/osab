@@ -1,11 +1,12 @@
 // Define > Load Patterns (name, type, self-weight multiplier, a Wind pattern's user wind loads) and
 // Define > Load Cases (rows of load pattern and scale factor).
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { t, type Key } from "../../i18n";
-import { copyDefinition, deleteLoadCase, deleteLoadPattern, setLoadCase, setWindLoads, upsertLoadPattern, withStories, type WindSettings } from "../../model/ops";
-import { CRACKED_DEFAULTS, PATTERN_TYPES, type LoadCase, type LoadPattern, type PatternType, type WindLoad } from "../../model/types";
+import { runCommand, runCommandOut } from "../../commands/registry";
+import { continuableCases, stiffnessCases, withStories, type LoadCaseSpec, type WindSettings } from "../../model/ops";
+import { CRACKED_DEFAULTS, PATTERN_TYPES, type Id, type LoadCase, type LoadPattern, type Model, type PatternType, type WindLoad } from "../../model/types";
 import { inputNumber } from "../../units/numbers";
 import { useStore, type LoadTypes } from "../../state/store";
 
@@ -14,8 +15,23 @@ import { useUnits } from "../../units/useUnits";
 import type { Quantity } from "../../units/units";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";
+import { isStagedCase } from "../../model/stages";
+import { StageCaseForm } from "./StageCaseForm";
+import {
+  NonlinearSolutionControls,
+  hasFiberWalls,
+  initialNonlinearControlState,
+  initialNonlinearEvents,
+  parseNonlinearControlState,
+} from "./NonlinearSolutionControls";
+import { PushoverFields, readPushover, usePushoverState } from "./PushoverFields";
+import { runInForm } from "./runInForm";
 import { SpectrumCaseForm } from "./SpectrumDialogs";
+import { ModalCaseForm, UNSTRESSED } from "./CaseSetForms";
+import { isModal, modalCases } from "../../model/caseSet";
 import { AutoLateralForm } from "./AutoLateralForms";
+import { backend } from "../../ipc/backend";
+import { BucklingCaseForm, DirectHistoryCaseForm, HistoryCaseForm } from "./HistoryCaseForms";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -37,23 +53,15 @@ function PatternForm({ pattern, onSaved }: { pattern?: LoadPattern; onSaved(id: 
   const [name, setName] = useState(pattern?.id ?? "");
   const [type, setType] = useState<PatternType>(pattern?.type ?? "dead");
   const [multiplier, setMultiplier] = useState(inputNumber(pattern?.self_weight ?? 0));
-  const edit = useStore((s) => s.edit);
   const save = () => {
     const sw = parseNumber(multiplier, true);
     if (sw === null) return useStore.getState().notify(t("err.selfWeightNumber"), "error");
-    if (edit((m) => upsertLoadPattern(m, pattern?.id ?? null, { id: name, type, self_weight: sw }))) onSaved(name.trim());
+    if (runCommand("loadPattern.set", { oldId: pattern?.id ?? null, pattern: { id: name, type, self_weight: sw } })) onSaved(name.trim());
   };
   const copy = () => {
     if (!pattern) return;
-    let copied = "";
-    if (
-      edit((m) => {
-        const r = copyDefinition(m, "pattern", pattern.id);
-        copied = r.id;
-        return r.model;
-      })
-    )
-      onSaved(copied);
+    const done = runCommandOut("definition.copy", { kind: "pattern", id: pattern.id });
+    if (done) onSaved(done.out);
   };
   return (
     <div className="define-form">
@@ -80,7 +88,7 @@ function PatternForm({ pattern, onSaved }: { pattern?: LoadPattern; onSaved(id: 
         {pattern && (
           <button
             onClick={() => {
-              if (edit((m) => deleteLoadPattern(m, pattern.id))) onSaved(null);
+              if (runCommand("loadPattern.delete", { id: pattern.id })) onSaved(null);
             }}
           >
             {t("dlg.delete")}
@@ -159,7 +167,7 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
       ...(point === "coordinates" ? { wind_point: "coordinates" as const } : {}),
       ...(semi !== "floor" ? { wind_semi_rigid: semi } : {}),
     };
-    if (useStore.getState().edit((m) => setWindLoads(m, pattern.id, out, settings))) setError("");
+    if (runCommand("loadPattern.windLoads", { pattern: pattern.id, rows: out, settings })) setError("");
   };
   // Rows pasted from a spreadsheet: story, diaphragm, Fx, Fy, Mz, X, Y per line (tabs, commas or spaces).
   const readPaste = () => {
@@ -281,56 +289,248 @@ function WindLoadsForm({ pattern }: { pattern: LoadPattern }) {
   );
 }
 
-/** Define > Load Cases: linear static and response spectrum cases in one list; a new case's type is chosen in the form. */
+/** Define > Load Cases: every case type's cases in one list; a new case's type is chosen in the form. */
 export function LoadCasesDialog() {
   const model = useStore((s) => s.model);
-  const spectrum = model.spectrum_cases ?? [];
-  const all = [...model.load_cases, ...spectrum];
+  const all = [...model.load_cases, ...modalCases(model), ...(model.spectrum_cases ?? []), ...(model.history_cases ?? []), ...(model.buckling_cases ?? [])];
   const [selected, setSelected] = useState<string | null>(() => initialItem(all));
-  const [newType, setNewType] = useState<"static" | "spectrum">("static");
-  const current = model.load_cases.find((c) => c.id === selected);
-  const currentSpectrum = spectrum.find((c) => c.id === selected);
+  const [newType, setNewType] = useState<CaseTypeKey>("static");
+  const [switchedHistory, setSwitchedHistory] = useState<{ id: string; to: "history" | "direct" } | null>(null);
+  const selectCase = (id: string | null) => {
+    setSelected(id);
+    setSwitchedHistory(null);
+  };
   const typeSelect = (
     <label className="row">
       <span>{t("lc.caseType")}</span>
-      <select aria-label={t("lc.caseType")} value={newType} onChange={(e) => setNewType(e.target.value as "static" | "spectrum")}>
-        <option value="static">{t("lc.type.static")}</option>
-        <option value="spectrum">{t("lc.type.spectrum")}</option>
+      <select aria-label={t("lc.caseType")} value={newType} onChange={(e) => setNewType(e.target.value as CaseTypeKey)}>
+        {CASE_TYPES.map((k) => (
+          <option key={k.key} value={k.key}>
+            {t(k.label)}
+          </option>
+        ))}
       </select>
     </label>
   );
-  const isSpectrum = currentSpectrum !== undefined || (selected === null && newType === "spectrum");
-  const key = `${selected ?? "(new)"}|${selected === null ? newType : ""}`;
+  const owned = caseTypeOf(model, selected, newType);
+  const isSavedHistory = selected !== null && (owned.key === "history" || owned.key === "direct");
+  const activeKey: CaseTypeKey = isSavedHistory && switchedHistory?.id === selected ? switchedHistory.to : owned.key;
+  const activeType = CASE_TYPES.find((k) => k.key === activeKey) ?? owned;
+  const savedHistoryTypeSelect = isSavedHistory ? (
+    <label className="row">
+      <span>{t("lc.caseType")}</span>
+      <select
+        aria-label={t("lc.caseType")}
+        value={activeKey}
+        onChange={async (e) => {
+          const next = e.target.value as "history" | "direct";
+          if (next === activeKey) return;
+          if (await backend.confirm(t("hc.switchTypeAsk"), t("hc.switchTypeTitle"))) {
+            setSwitchedHistory(next === owned.key ? null : { id: selected, to: next });
+          }
+        }}
+      >
+        <option value="history">{t("lc.type.history")}</option>
+        <option value="direct">{t("lc.typeDirect")}</option>
+      </select>
+    </label>
+  ) : null;
+  const key = `${selected ?? "(new)"}|${selected === null ? newType : activeKey}`;
   return (
     <Dialog title={t("df.loadCases")} wide buttons={<button onClick={close}>{t("dlg.close")}</button>}>
       <div className="define-layout">
-        <ListPicker label={t("df.loadCasesList")} items={all.map((c) => c.id)} selected={selected} onSelect={setSelected} />
-        {isSpectrum ? (
-          <SpectrumCaseForm key={key} spectrumCase={currentSpectrum} onSaved={setSelected} typeSelect={selected === null ? typeSelect : <CaseType spectrum />} />
-        ) : (
-          <CaseForm key={key} loadCase={current} onSaved={setSelected} typeSelect={selected === null ? typeSelect : <CaseType />} />
-        )}
+        <ListPicker label={t("df.loadCasesList")} items={all.map((c) => c.id)} selected={selected} onSelect={selectCase} />
+        {activeType.form({
+          model,
+          id: selected,
+          formKey: key,
+          onSaved: selectCase,
+          typeSelect: selected === null ? typeSelect : (savedHistoryTypeSelect ?? <CaseType type={owned} />),
+        })}
       </div>
     </Dialog>
   );
 }
 
+/** The case types, in the order a new case offers them. */
+export type CaseTypeKey = "static" | "nonlinear" | "stages" | "modal" | "spectrum" | "history" | "direct" | "buckling";
+
+/** What the Load Cases dialog knows of a case type: which cases are its own and the form that edits one. */
+export interface CaseType {
+  key: CaseTypeKey;
+  label: Key;
+  /** Whether the model's case `id` is of this type. */
+  owns(m: Model, id: Id): boolean;
+  /** The form for the case `id` (null: a new case); `typeSelect` is its type row. */
+  form(p: { model: Model; id: Id | null; formKey: string; onSaved(id: Id | null): void; typeSelect: ReactNode }): ReactNode;
+}
+
+const staticCase = (m: Model, id: Id | null) => m.load_cases.find((c) => c.id === id);
+
+/** The table of case types: a new type adds a row (its label key, what it owns, its form). */
+export const CASE_TYPES: readonly CaseType[] = [
+  {
+    key: "static",
+    label: "lc.type.static",
+    owns: (m, id) => {
+      const c = staticCase(m, id);
+      return c !== undefined && c.nonlinear === undefined;
+    },
+    form: ({ model, id, formKey, onSaved, typeSelect }) => <CaseForm key={formKey} loadCase={staticCase(model, id)} nonlinear={false} onSaved={onSaved} typeSelect={typeSelect} />,
+  },
+  {
+    key: "nonlinear",
+    label: "lc.type.nonlinear",
+    owns: (m, id) => {
+      const c = staticCase(m, id);
+      return c?.nonlinear !== undefined && !isStagedCase(c);
+    },
+    form: ({ model, id, formKey, onSaved, typeSelect }) => <CaseForm key={formKey} loadCase={staticCase(model, id)} nonlinear onSaved={onSaved} typeSelect={typeSelect} />,
+  },
+  {
+    key: "stages",
+    label: "lc.type.stages",
+    owns: (m, id) => isStagedCase(staticCase(m, id)),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => <StageCaseForm key={formKey} loadCase={staticCase(model, id)} onSaved={onSaved} typeSelect={typeSelect} />,
+  },
+  {
+    key: "modal",
+    label: "lc.type.modal",
+    owns: (m, id) => id !== null && isModal(m, id),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => (
+      <ModalCaseForm key={formKey} modalCase={modalCases(model).find((c) => c.id === id)} onSaved={onSaved} typeSelect={typeSelect} />
+    ),
+  },
+  {
+    key: "spectrum",
+    label: "lc.type.spectrum",
+    owns: (m, id) => (m.spectrum_cases ?? []).some((c) => c.id === id),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => (
+      <SpectrumCaseForm key={formKey} spectrumCase={(model.spectrum_cases ?? []).find((c) => c.id === id)} onSaved={onSaved} typeSelect={typeSelect} />
+    ),
+  },
+  {
+    key: "history",
+    label: "lc.type.history",
+    owns: (m, id) => (m.history_cases ?? []).some((c) => c.id === id && c.type !== "direct"),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => (
+      <HistoryCaseForm key={formKey} historyCase={(model.history_cases ?? []).find((c) => c.id === id)} onSaved={onSaved} typeSelect={typeSelect} />
+    ),
+  },
+  {
+    key: "direct",
+    label: "lc.typeDirect",
+    owns: (m, id) => (m.history_cases ?? []).some((c) => c.id === id && c.type === "direct"),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => (
+      <DirectHistoryCaseForm key={formKey} historyCase={(model.history_cases ?? []).find((c) => c.id === id)} onSaved={onSaved} typeSelect={typeSelect} />
+    ),
+  },
+  {
+    key: "buckling",
+    label: "lc.type.buckling",
+    owns: (m, id) => (m.buckling_cases ?? []).some((c) => c.id === id),
+    form: ({ model, id, formKey, onSaved, typeSelect }) => (
+      <BucklingCaseForm key={formKey} bucklingCase={(model.buckling_cases ?? []).find((c) => c.id === id)} onSaved={onSaved} typeSelect={typeSelect} />
+    ),
+  },
+];
+
+/** The type of the selected case, or the chosen type of a new one (`selected` null); a name not found shows a new static form. */
+export function caseTypeOf(m: Model, selected: Id | null, newType: CaseTypeKey): CaseType {
+  if (selected === null) return CASE_TYPES.find((k) => k.key === newType) ?? CASE_TYPES[0];
+  return CASE_TYPES.find((k) => k.owns(m, selected)) ?? CASE_TYPES[0];
+}
+
 /** The type of an existing case (it cannot change). */
-function CaseType({ spectrum }: { spectrum?: boolean }) {
+function CaseType({ type }: { type: CaseType }) {
   return (
     <p className="row">
       <span>{t("lc.caseType")}</span>
-      <span>{t(spectrum ? "lc.type.spectrum" : "lc.type.static")}</span>
+      <span>{t(type.label)}</span>
     </p>
   );
 }
+
 
 interface CaseRow {
   pattern: string;
   scale: string;
 }
 
-function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSaved(id: string | null): void; typeSelect?: React.ReactNode }) {
+export { hasFiberWalls, initialNonlinearEvents };
+
+export function stiffnessOptionLabel(model: Model, id: Id): string {
+  const c = model.load_cases.find((x) => x.id === id);
+  return c?.cracked ? t("lc.stiffnessCracked", { id }) : t("lc.stiffnessEnd", { id });
+}
+
+export interface LoadCaseFormState {
+  id: string;
+  rows: CaseRow[];
+  cracked: boolean;
+  tolerance: string;
+  iterations: string;
+  start: string;
+  geometry: string;
+  nlCtrl: ReturnType<typeof initialNonlinearControlState>;
+  stiffnessFrom: string;
+  push: ReturnType<typeof usePushoverState>[0];
+}
+
+export function initialCaseGeometry(loadCase?: LoadCase): "none" | "p-delta" | "large" {
+  const g = loadCase?.nonlinear?.geometry;
+  return g === "p-delta" || g === "large" ? g : "none";
+}
+
+export function buildLoadCaseSpec(
+  model: Model,
+  nonlinear: boolean,
+  state: LoadCaseFormState,
+  readUnit: (text: string, q: Parameters<ReturnType<typeof useUnits>["read"]>[1]) => number | null,
+  existing?: LoadCase,
+): { ok: true; spec: LoadCaseSpec } | { ok: false; error: string } {
+  const loads: LoadCase["loads"] = [];
+  for (const r of state.rows) {
+    const s = parseNumber(r.scale);
+    if (s === null) return { ok: false, error: t("err.caseScale") };
+    loads.push({ pattern: r.pattern, scale: s });
+  }
+  const steps = nonlinear ? readPushover(model, state.push, readUnit) : {};
+  if (typeof steps === "string") return { ok: false, error: steps };
+  let nlBlock: LoadCaseSpec["nonlinear"] = null;
+  if (nonlinear) {
+    const parsedCtrl = parseNonlinearControlState(state.nlCtrl);
+    if (!parsedCtrl.ok) return { ok: false, error: parsedCtrl.error };
+    nlBlock = {
+      ...(existing?.nonlinear ?? {}),
+      continue_from: state.start || undefined,
+      geometry: state.geometry === "p-delta" || state.geometry === "large" ? state.geometry : undefined,
+      control: undefined,
+      save: undefined,
+      ...steps,
+      events: parsedCtrl.events,
+      tolerance: parsedCtrl.tolerance,
+      iterations: parsedCtrl.iterations,
+    };
+  }
+  const c: LoadCaseSpec = nonlinear
+    ? { id: state.id, loads, nonlinear: nlBlock, stiffness_from: null, stiffness: null }
+    : {
+        id: state.id,
+        loads,
+        nonlinear: null,
+        stiffness_from: state.stiffnessFrom && state.stiffnessFrom !== UNSTRESSED ? state.stiffnessFrom : null,
+        stiffness: state.stiffnessFrom === UNSTRESSED ? "unstressed" : null,
+      };
+  if (state.cracked && !nonlinear) {
+    const [tol, n] = [parseNumber(state.tolerance), parseNumber(state.iterations)];
+    if (tol === null || n === null) return { ok: false, error: t("dlg.enterNumbers") };
+    c.cracked = { tolerance: tol, max_iterations: n };
+  }
+  return { ok: true, spec: c };
+}
+
+function CaseForm({ loadCase, nonlinear, onSaved, typeSelect }: { loadCase?: LoadCase; nonlinear: boolean; onSaved(id: string | null): void; typeSelect?: React.ReactNode }) {
   const model = useStore((s) => s.model);
   const first = model.load_patterns[0]?.id ?? "";
   const [id, setId] = useState(loadCase?.id ?? "");
@@ -341,24 +541,28 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
   const [cracked, setCracked] = useState(!!loadCase?.cracked);
   const [tolerance, setTolerance] = useState(inputNumber(loadCase?.cracked?.tolerance ?? CRACKED_DEFAULTS.tolerance));
   const [iterations, setIterations] = useState(String(loadCase?.cracked?.max_iterations ?? CRACKED_DEFAULTS.max_iterations));
+  // A nonlinear static case: where it starts (zero or the end of an earlier nonlinear case) and its P-Delta; a
+  // linear one: the stiffness it is solved on (the model's, a nonlinear case's end, or a cracked case's).
+  const [start, setStart] = useState(loadCase?.nonlinear?.continue_from ?? "");
+  const [geometry, setGeometry] = useState<string>(() => initialCaseGeometry(loadCase));
+  const [nlCtrl, setNlCtrl] = useState(() => initialNonlinearControlState(model, loadCase));
+  const [stiffnessFrom, setStiffnessFrom] = useState(loadCase?.stiffness === "unstressed" ? UNSTRESSED : (loadCase?.stiffness_from ?? ""));
+  // A nonlinear case's displacement control and saved steps (a pushover).
+  const [push, setPush] = usePushoverState(model, loadCase);
+  const U = useUnits();
+  const continuable = continuableCases(model, loadCase?.id ?? null);
+  const stiffChoices = stiffnessCases(model, loadCase?.id ?? null);
   const setRow = (i: number, patch: Partial<CaseRow>) => setRows(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const save = () => {
-    const loads: LoadCase["loads"] = [];
-    for (const r of rows) {
-      const s = parseNumber(r.scale);
-      if (s === null) return setError(t("err.caseScale"));
-      loads.push({ pattern: r.pattern, scale: s });
-    }
-    const c: LoadCase = { id, loads };
-    if (cracked) {
-      const [tol, n] = [parseNumber(tolerance), parseNumber(iterations)];
-      if (tol === null || n === null) return setError(t("dlg.enterNumbers"));
-      c.cracked = { tolerance: tol, max_iterations: n };
-    }
-    if (useStore.getState().edit((m) => setLoadCase(m, loadCase?.id ?? null, c))) {
-      setError("");
-      onSaved(id.trim());
-    }
+    const built = buildLoadCaseSpec(
+      model,
+      nonlinear,
+      { id, rows, cracked, tolerance, iterations, start, geometry, nlCtrl, stiffnessFrom, push },
+      (text, q) => U.read(text, q),
+      loadCase,
+    );
+    if (!built.ok) return setError(built.error);
+    if (runInForm(() => runCommand("loadCase.set", { oldId: loadCase?.id ?? null, loadCase: built.spec }), setError)) onSaved(id.trim());
   };
   return (
     <div className="define-form combo-form">
@@ -406,16 +610,100 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
         </button>
       </div>
       <p className="hint">{t("df.casesHint")}</p>
-      <label className="check">
-        <input type="checkbox" checked={cracked} onChange={(e) => setCracked(e.target.checked)} /> {t("lc.cracked")}
-      </label>
-      {cracked && (
-        <div className="row">
-          <NumberField label={t("lc.tolerance")} value={tolerance} onChange={setTolerance} width={80} />
-          <NumberField label={t("lc.maxIterations")} value={iterations} onChange={setIterations} width={60} />
-        </div>
+      {nonlinear ? (
+        <>
+          <label className="row">
+            <span>{t("lc.start")}</span>
+            <select
+              aria-label={t("lc.start")}
+              value={start}
+              disabled={geometry === "large"}
+              title={geometry === "large" ? t("lc.largeNoStart") : undefined}
+              onChange={(e) => setStart(e.target.value)}
+            >
+              <option value="">{t("lc.startZero")}</option>
+              {[...new Set([...continuable, ...(start ? [start] : [])])].map((x) => (
+                <option key={x} value={x}>
+                  {t("lc.startEnd", { id: x })}
+                </option>
+              ))}
+            </select>
+          </label>
+          {geometry === "large" && <p className="hint note">{t("lc.largeNoStart")}</p>}
+          {start && <p className="hint note">{t("lc.resultsWithPrior")}</p>}
+          <label className="row">
+            <span>{t("lc.pDelta")}</span>
+            <select
+              aria-label={t("lc.pDelta")}
+              value={geometry}
+              onChange={(e) => {
+                const g = e.target.value;
+                setGeometry(g);
+                if (g === "large") {
+                  setStart("");
+                  if (nlCtrl.events) setNlCtrl({ ...nlCtrl, events: "" });
+                }
+              }}
+            >
+              <option value="none">{t("lc.pDeltaNone")}</option>
+              <option value="p-delta">{t("lc.pDeltaOwn")}</option>
+              <option value="large">{t("lc.pDeltaLarge")}</option>
+            </select>
+          </label>
+          {geometry === "large" && <p className="hint note">{t("lc.pDeltaLargeHint")}</p>}
+          <p className="hint">{t("lc.nonlinearHint")}</p>
+          <PushoverFields model={model} state={push} setState={setPush} />
+          <NonlinearSolutionControls
+            model={model}
+            state={nlCtrl}
+            setState={setNlCtrl}
+            eventsDisabledReason={geometry === "large" ? t("lc.largeNoEvents") : undefined}
+          />
+        </>
+      ) : (
+        <>
+          <label className="row">
+            <span>{t("lc.stiffnessFrom")}</span>
+            <select aria-label={t("lc.stiffnessFrom")} value={stiffnessFrom} disabled={cracked} onChange={(e) => setStiffnessFrom(e.target.value)}>
+              <option value="">{t("lc.stiffnessModel")}</option>
+              <option value={UNSTRESSED}>{t("lc.stiffnessUnstressed")}</option>
+              {[...new Set([...stiffChoices, ...(stiffnessFrom && stiffnessFrom !== UNSTRESSED ? [stiffnessFrom] : [])])].map((x) => (
+                <option key={x} value={x}>
+                  {stiffnessOptionLabel(model, x)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {cracked && <p className="hint note">{t("lc.crackedNoStiffnessFrom")}</p>}
+          {stiffnessFrom && stiffnessFrom !== UNSTRESSED && isStagedCase(model.load_cases.find((lc) => lc.id === stiffnessFrom)) && (
+            <>
+              <p className="hint note">{t("lc.stiffnessStagedHint", { id: stiffnessFrom })}</p>
+              <p className="hint note">{t("lc.resultsOwnLoadsOnly")}</p>
+            </>
+          )}
+          <p className="hint">{stiffChoices.length || stiffnessFrom ? t("lc.stiffnessHint") : `${t("lc.stiffnessHint")} ${t("lc.noNamable")}`}</p>
+          <p className="hint">{t("lc.stiffnessCrackedHint")}</p>
+          {stiffnessFrom === UNSTRESSED && <p className="hint">{t("lc.unstressedHint")}</p>}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={cracked}
+              onChange={(e) => {
+                setCracked(e.target.checked);
+                if (e.target.checked) setStiffnessFrom("");
+              }}
+            />{" "}
+            {t("lc.cracked")}
+          </label>
+          {cracked && (
+            <div className="row">
+              <NumberField label={t("lc.tolerance")} value={tolerance} onChange={setTolerance} width={80} />
+              <NumberField label={t("lc.maxIterations")} value={iterations} onChange={setIterations} width={60} />
+            </div>
+          )}
+          <p className="hint">{t("lc.crackedHint")}</p>
+        </>
       )}
-      <p className="hint">{t("lc.crackedHint")}</p>
       {error && <p className="error">{error}</p>}
       <div className="buttons">
         <button className="primary" onClick={save}>
@@ -424,7 +712,7 @@ function CaseForm({ loadCase, onSaved, typeSelect }: { loadCase?: LoadCase; onSa
         {loadCase && (
           <button
             onClick={() => {
-              if (useStore.getState().edit((m) => deleteLoadCase(m, loadCase.id))) onSaved(null);
+              if (runInForm(() => runCommand("loadCase.delete", { id: loadCase.id }), setError)) onSaved(null);
             }}
           >
             {t("dlg.delete")}

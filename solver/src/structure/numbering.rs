@@ -196,6 +196,7 @@ pub(super) fn number(
     restrained: &[bool],
     ties: &Ties,
     blocks: &[Block],
+    extra: &[Block],
     options: &crate::RunOptions,
     clock: &mut Clock,
 ) -> DofMap {
@@ -207,6 +208,7 @@ pub(super) fn number(
         .collect();
     let mut connections: Vec<[usize; 2]> = blocks
         .iter()
+        .chain(extra)
         .flat_map(|b| {
             let n = &b.nodes;
             (0..n.len()).flat_map(move |i| (i + 1..n.len()).map(move |j| [n[i], n[j]]))

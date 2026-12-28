@@ -1,10 +1,10 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "OSAB model file, format 1",
+  "title": "OSAB model file, format 5",
   "description": "Object and analysis files. The solver and mesher also check object references, geometry and analysis settings.",
   "type": "object",
   "properties": {
-    "version": {"type": ["integer", "null"], "minimum": 0, "maximum": 1},
+    "version": {"type": ["integer", "null"], "minimum": 0, "maximum": 5},
     "title": {"type": "string"},
     "dimension": {"$ref": "#/definitions/Dimension"},
     "units": {"$ref": "#/definitions/Units"},
@@ -23,18 +23,36 @@
     "area_spring_props": {"type": "array", "items": {"$ref": "#/definitions/AreaSpringProp"}},
     "links": {"type": "array", "items": {"$ref": "#/definitions/Link"}},
     "link_properties": {"type": "array", "items": {"$ref": "#/definitions/LinkProperty"}},
+    "hinge_properties": {"type": "array", "items": {"$ref": "#/definitions/HingeProperty"}},
+    "hinge_rules": {"type": "array", "items": {"$ref": "#/definitions/HingeRule"}},
     "area_sections": {"type": "array", "items": {"$ref": "#/definitions/AreaSection"}},
     "areas": {"type": "array", "items": {"$ref": "#/definitions/Area"}},
     "edge_constraints": {"type": "array", "items": {"$ref": "#/definitions/EdgeConstraint"}},
     "mesh": {"anyOf": [{"$ref": "#/definitions/MeshSetting"}, {"type": "null"}]},
     "masses": {"type": "array", "items": {"$ref": "#/definitions/JointMass"}},
     "mass_source": {"anyOf": [{"$ref": "#/definitions/MassSource"}, {"type": "null"}]},
+    "mass_sources": {"type": "array", "items": {"$ref": "#/definitions/MassSource"}},
     "modal": {"anyOf": [{"$ref": "#/definitions/ModalCase"}, {"type": "null"}]},
+    "modal_cases": {"type": "array", "items": {"$ref": "#/definitions/ModalCase"}},
+    "monitors": {"type": "array", "items": {"$ref": "#/definitions/Monitor"}},
     "p_delta": {"anyOf": [{"$ref": "#/definitions/PDelta"}, {"type": "null"}]},
     "on_instability": {"$ref": "#/definitions/OnInstability"},
+    "insertion_offsets": {"enum": ["as-assigned", "drawing-only"]},
+    "drilling_stiffness": {"enum": ["on", "off"]},
+    "edge_ties": {"enum": ["on", "off"]},
+    "wall_poisson": {"enum": ["on", "off"]},
+    "wall_element": {"enum": ["shell", "simplified"]},
+    "slab_element": {"enum": ["shell", "simplified"]},
     "spectrum_functions": {"type": "array", "items": {"$ref": "#/definitions/SpectrumFunction"}},
     "spectrum_cases": {"type": "array", "items": {"$ref": "#/definitions/SpectrumCase"}},
+    "time_functions": {"type": "array", "items": {"$ref": "#/definitions/TimeFunction"}},
+    "ground_motions": {"type": "array", "items": {"$ref": "#/definitions/GroundMotion"}},
+    "record_sets": {"type": "array", "items": {"$ref": "#/definitions/RecordSet"}},
+    "history_cases": {"type": "array", "items": {"$ref": "#/definitions/HistoryCase"}},
+    "buckling_cases": {"type": "array", "items": {"$ref": "#/definitions/BucklingCase"}},
     "not_run": {"type": "array", "items": {"$ref": "#/definitions/Id"}},
+    "limit_states": {"type": "array", "items": {"$ref": "#/definitions/LimitState"}},
+    "acceptance": {"anyOf": [{"$ref": "#/definitions/Acceptance"}, {"type": "null"}]},
     "diaphragms": {"type": "array", "items": {"$ref": "#/definitions/Diaphragm"}},
     "stories": {"type": "array", "items": {"$ref": "#/definitions/Story"}},
     "angle_limits": {"anyOf": [{"$ref": "#/definitions/AngleLimits"}, {"type": "null"}]},
@@ -49,6 +67,9 @@
   "required": ["materials", "sections", "nodes"],
   "allOf": [{"not": {"required": ["frames", "elements"]}}],
   "definitions": {
+    "ConcreteTime": {"type": "object", "properties": {"code": {"enum": ["ceb-fip-90", "ceb-fip-2010"]}, "aging": {"type": ["boolean", "null"]}, "creep": {"type": ["boolean", "null"]}, "shrinkage": {"type": ["boolean", "null"]}, "humidity": {"type": ["number", "null"], "minimum": 0, "maximum": 1}, "shrinkage_start": {"type": ["number", "null"], "minimum": 0}, "cement_s": {"type": ["number", "null"], "exclusiveMinimum": 0}, "shrinkage_coefficient": {"type": ["number", "null"], "minimum": 0}}, "additionalProperties": false, "required": ["code"]},
+    "Reinforcement": {"type": "object", "properties": {"area": {"type": ["number", "null"], "minimum": 0}, "E": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
+    "CreepReinforcement": {"type": "object", "properties": {"vertical": {"type": ["number", "null"], "minimum": 0}, "horizontal": {"type": ["number", "null"], "minimum": 0}, "E": {"type": ["number", "null"], "exclusiveMinimum": 0}}, "additionalProperties": false},
     "AngleLimits": {
       "type": "object",
       "properties": {"column": {"type": "number"}, "beam_floor": {"type": "number"}}
@@ -71,7 +92,9 @@
         "pier": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
         "spandrel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
         "cracking": {"type": ["boolean", "null"]},
-        "load_set": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]}
+        "load_set": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "creep_reinforcement": {"anyOf": [{"$ref": "#/definitions/CreepReinforcement"}, {"type": "null"}]},
+        "wall_reinforcement": {"anyOf": [{"$ref": "#/definitions/WallReinforcement"}, {"type": "null"}]}
       },
       "required": ["id", "nodes"]
     },
@@ -129,9 +152,32 @@
         "modifiers": {"$ref": "#/definitions/AreaModifiers"},
         "one_way": {"type": "boolean"},
         "deck": {"anyOf": [{"$ref": "#/definitions/Deck"}, {"type": "null"}]},
-        "stiff_zone": {"type": "boolean"}
+        "stiff_zone": {"type": "boolean"},
+        "creep_reinforcement": {"anyOf": [{"$ref": "#/definitions/CreepReinforcement"}, {"type": "null"}]},
+        "wall_reinforcement": {"anyOf": [{"$ref": "#/definitions/WallReinforcement"}, {"type": "null"}]}
       },
       "required": ["id", "type", "material", "thickness"]
+    },
+    "WallReinforcement": {
+      "type": "object",
+      "properties": {
+        "vertical": {"type": ["number", "null"]},
+        "concrete": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "steel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "fibers": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "concrete": {"type": ["integer", "null"], "minimum": 0},
+                "steel": {"type": ["integer", "null"], "minimum": 0}
+              }
+            },
+            {"type": "null"}
+          ]
+        },
+        "bars_out_of_concrete": {"type": ["boolean", "null"]}
+      }
     },
     "AreaSpringProp": {
       "type": "object",
@@ -139,7 +185,8 @@
         "id": {"$ref": "#/definitions/Id"},
         "u1": {"type": "number"},
         "u2": {"type": "number"},
-        "u3": {"type": "number"}
+        "u3": {"type": "number"},
+        "one_sided": {"type": "object", "properties": {"u3": {"$ref": "#/definitions/OneSided"}}, "additionalProperties": false}
       },
       "required": ["id"]
     },
@@ -193,7 +240,7 @@
       },
       "required": ["scale"]
     },
-    "ComboType": {"enum": ["linear-add", "envelope", "srss"]},
+    "ComboType": {"enum": ["linear-add", "envelope", "srss", "mean"]},
     "CornerLoad": {
       "type": "object",
       "properties": {
@@ -326,9 +373,232 @@
         "pier": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
         "spandrel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
         "cracking": {"type": ["boolean", "null"]},
-        "nonprismatic_part": {"anyOf": [{"$ref": "#/definitions/NonprismaticPart"}, {"type": "null"}]}
+        "nonprismatic_part": {"anyOf": [{"$ref": "#/definitions/NonprismaticPart"}, {"type": "null"}]},
+        "hinges": {"type": "array", "items": {"$ref": "#/definitions/FrameHinge"}}
       },
       "required": ["id", "type", "nodes"]
+    },
+    "FrameHinge": {
+      "type": "object",
+      "properties": {
+        "property": {"$ref": "#/definitions/Id"},
+        "at": {"type": "number", "minimum": 0, "maximum": 1},
+        "yield": {"anyOf": [{"$ref": "#/definitions/HingeYield"}, {"type": "null"}]}
+      },
+      "required": ["property", "at"]
+    },
+    "HingeDirection": {"enum": ["P", "V2", "V3", "T", "M2", "M3"]},
+    "HingeRelative": {
+      "type": "object",
+      "properties": {
+        "moment": {"type": "boolean"},
+        "rotation": {"type": "boolean"},
+        "force": {"type": "boolean"},
+        "deformation": {"type": "boolean"}
+      }
+    },
+    "HingeYield": {
+      "type": "object",
+      "properties": {
+        "moment": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "rotation": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "force": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "deformation": {"type": ["number", "null"], "exclusiveMinimum": 0}
+      }
+    },
+    "RuleSource": {
+      "type": "object",
+      "properties": {"from": {"type": "string", "minLength": 1}},
+      "required": ["from"],
+      "additionalProperties": false
+    },
+    "ListedWallFiber": {
+      "type": "object",
+      "properties": {
+        "x": {"type": "number"},
+        "area": {"type": "number", "exclusiveMinimum": 0},
+        "material": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["x", "area", "material"]
+    },
+    "FiberFrameBars": {
+      "type": "object",
+      "properties": {
+        "area": {"type": "number", "exclusiveMinimum": 0},
+        "count": {"type": "array", "items": {"type": "integer", "minimum": 2}, "minItems": 2, "maxItems": 2}
+      },
+      "required": ["area", "count"]
+    },
+    "FiberFrameRect": {
+      "type": "object",
+      "properties": {
+        "b": {"type": "number", "exclusiveMinimum": 0},
+        "h": {"type": "number", "exclusiveMinimum": 0},
+        "concrete": {"$ref": "#/definitions/Id"},
+        "steel": {"$ref": "#/definitions/Id"},
+        "cover": {"type": "number", "minimum": 0},
+        "bars": {"$ref": "#/definitions/FiberFrameBars"},
+        "fibers": {"anyOf": [{"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}, {"type": "null"}]},
+        "bars_out_of_concrete": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+      },
+      "required": ["b", "h", "concrete", "steel", "cover", "bars"]
+    },
+    "FiberFrameRectRule": {
+      "type": "object",
+      "properties": {
+        "b": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "h": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "concrete": {"anyOf": [{"$ref": "#/definitions/Id"}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "steel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "cover": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "bars": {"anyOf": [{"$ref": "#/definitions/FiberFrameBars"}, {"type": "null"}]},
+        "fibers": {"anyOf": [{"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}, {"type": "null"}]},
+        "bars_out_of_concrete": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+      }
+    },
+    "ListedFrameFiber": {
+      "type": "object",
+      "properties": {
+        "y": {"type": "number"},
+        "z": {"type": "number"},
+        "area": {"type": "number", "exclusiveMinimum": 0},
+        "material": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["y", "z", "area", "material"]
+    },
+    "FiberFrameSection": {
+      "type": "object",
+      "properties": {
+        "rectangle": {"anyOf": [{"$ref": "#/definitions/FiberFrameRect"}, {"type": "null"}]},
+        "fibers": {"type": "array", "items": {"$ref": "#/definitions/ListedFrameFiber"}}
+      }
+    },
+    "FiberFrameSectionRule": {
+      "type": "object",
+      "properties": {
+        "rectangle": {"anyOf": [{"$ref": "#/definitions/FiberFrameRectRule"}, {"type": "null"}]},
+        "fibers": {"type": "array", "items": {"$ref": "#/definitions/ListedFrameFiber"}}
+      }
+    },
+    "HingeProperty": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "type": {"anyOf": [{"enum": ["single", "moment-rotation", "force-deformation", "fiber-frame", "fiber-wall", "p-m-m"]}, {"type": "null"}]},
+        "behaviour": {"anyOf": [{"enum": ["backbone", "capacity"]}, {"type": "null"}]},
+        "direction": {"anyOf": [{"$ref": "#/definitions/HingeDirection"}, {"type": "null"}]},
+        "actions": {"type": "array", "items": {"$ref": "#/definitions/HingeDirection"}},
+        "length": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
+        "section": {"anyOf": [{"$ref": "#/definitions/FiberFrameSection"}, {"type": "null"}]},
+        "relative": {"$ref": "#/definitions/HingeRelative"},
+        "yield": {"anyOf": [{"$ref": "#/definitions/HingeYield"}, {"type": "null"}]},
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+        },
+        "negative": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 2,
+              "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+            },
+            {"type": "null"}
+          ]
+        },
+        "beyond_last": {"enum": ["extrapolate", "zero"]},
+        "hysteresis": {"enum": ["kinematic", "isotropic", "takeda", "pivot", null]},
+        "pivot": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "alpha1": {"type": "number", "exclusiveMinimum": 0},
+                "alpha2": {"type": "number", "exclusiveMinimum": 0},
+                "beta1": {"type": "number", "exclusiveMinimum": 0},
+                "beta2": {"type": "number", "exclusiveMinimum": 0},
+                "eta": {"type": "number"}
+              },
+              "required": ["alpha1", "alpha2", "beta1", "beta2"]
+            },
+            {"type": "null"}
+          ]
+        },
+        "negative_limit": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ratio": {"type": "number", "exclusiveMinimum": 0},
+                "relative_length": {"type": ["number", "null"], "exclusiveMinimum": 0}
+              },
+              "required": ["ratio"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "limits": {"type": "object", "additionalProperties": {"type": "number", "exclusiveMinimum": 0}},
+        "capacity": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "over": {"anyOf": [{"enum": ["wall", "pier"]}, {"type": "null"}]},
+        "horizontal": {"anyOf": [{"type": "number", "minimum": 0, "exclusiveMaximum": 1}, {"type": "null"}]},
+        "layout": {"anyOf": [{"enum": ["even", "listed"]}, {"type": "null"}]},
+        "thickness": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
+        "vertical": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, {"type": "null"}]},
+        "strips": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "concrete": {"type": "integer", "minimum": 2},
+                "steel": {"type": "integer", "minimum": 1}
+              }
+            },
+            {"type": "null"}
+          ]
+        },
+        "concrete": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "steel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "bars_out_of_concrete": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "width": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
+        "fibers": {"type": "array", "items": {"$ref": "#/definitions/ListedWallFiber"}}
+      },
+      "required": ["id"]
+    },
+    "HingeRule": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "type": {"enum": ["single", "moment-rotation", "force-deformation", "fiber-frame", "fiber-wall", "p-m-m"]},
+        "behaviour": {"anyOf": [{"enum": ["backbone", "capacity"]}, {"type": "null"}]},
+        "direction": {"anyOf": [{"$ref": "#/definitions/HingeDirection"}, {"type": "null"}]},
+        "actions": {"type": "array", "items": {"$ref": "#/definitions/HingeDirection"}},
+        "length": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]},
+        "section": {"anyOf": [{"$ref": "#/definitions/FiberFrameSectionRule"}, {"type": "null"}]},
+        "capacity": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "over": {"anyOf": [{"enum": ["wall", "pier"]}, {"type": "null"}]},
+        "horizontal": {"anyOf": [{"type": "number", "minimum": 0, "exclusiveMaximum": 1}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "layout": {"anyOf": [{"enum": ["even", "listed"]}, {"type": "null"}]},
+        "thickness": {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "vertical": {"anyOf": [{"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "strips": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "concrete": {"type": "integer", "minimum": 2},
+                "steel": {"type": "integer", "minimum": 1}
+              }
+            },
+            {"type": "null"}
+          ]
+        },
+        "concrete": {"anyOf": [{"$ref": "#/definitions/Id"}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "steel": {"anyOf": [{"$ref": "#/definitions/Id"}, {"$ref": "#/definitions/RuleSource"}, {"type": "null"}]},
+        "bars_out_of_concrete": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+      },
+      "required": ["id", "type"]
     },
     "FrameInsertion": {
       "type": "object",
@@ -450,9 +720,376 @@
         "u1": {"type": "number"},
         "u2": {"type": "number"},
         "u3": {"type": "number"},
-        "r1": {"type": "number"}
+        "r1": {"type": "number"},
+        "one_sided": {
+          "type": "object",
+          "properties": {"u2": {"$ref": "#/definitions/OneSided"}, "u3": {"$ref": "#/definitions/OneSided"}},
+          "additionalProperties": false
+        }
       },
       "required": ["id"]
+    },
+    "TimeFunction": {
+      "type": "object",
+      "description": "One of values (with dt), points, file (with columns) or sine.",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "dt": {"type": ["number", "null"], "exclusiveMinimum": 0, "description": "The step of values at equal steps (s)."},
+        "values": {"type": "array", "items": {"type": "number"}},
+        "points": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "description": "[time, value]; the times never go back."
+        },
+        "file": {
+          "type": ["string", "null"],
+          "description": "A record file: a path relative to the model's folder, with forward slashes. values or points then hold the copy last read."
+        },
+        "skip": {"type": "integer", "minimum": 0, "description": "Header lines left out of the record file."},
+        "columns": {"enum": ["values", "time-value", null]},
+        "count": {"type": ["integer", "null"], "minimum": 1, "description": "The record file's values read at most (missing: all)."},
+        "sine": {"anyOf": [{"$ref": "#/definitions/Sine"}, {"type": "null"}]}
+      },
+      "required": ["id"]
+    },
+    "Sine": {
+      "type": "object",
+      "properties": {
+        "period": {"type": "number", "exclusiveMinimum": 0},
+        "amplitude": {"type": "number"},
+        "cycles": {"type": "number", "exclusiveMinimum": 0},
+        "steps_per_cycle": {"type": "integer", "minimum": 8},
+        "phase": {"type": "number", "description": "Degrees."},
+        "ramp_cycles": {"type": "number", "minimum": 0},
+        "start": {"type": "number"}
+      }
+    },
+    "GroundMotion": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "h1": {"$ref": "#/definitions/Id"},
+        "h2": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "unit": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Turns the functions' values into the model's acceleration unit (missing: 1). With metres, values in g have 9.80665."
+        },
+        "scale": {"type": "number"}
+      },
+      "required": ["id", "h1"]
+    },
+    "RecordSet": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "motions": {"type": "array", "items": {"$ref": "#/definitions/Id"}, "minItems": 1},
+        "target": {
+          "type": "object",
+          "properties": {
+            "function": {"$ref": "#/definitions/Id"},
+            "scale": {"type": "number"}
+          },
+          "required": ["function"]
+        },
+        "spectrum": {"enum": ["maximum-direction", "srss"]},
+        "damping": {"type": "number", "minimum": 0},
+        "periods": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+        "ratio": {"type": "number", "exclusiveMinimum": 0},
+        "mean": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]}
+      },
+      "required": ["id", "motions", "target", "periods"]
+    },
+    "BucklingCase": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "loads": {"type": "array", "items": {"$ref": "#/definitions/PatternLoad"}, "minItems": 1},
+        "modes": {"type": "integer", "minimum": 1},
+        "stiffness_from": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "stiffness": {"$ref": "#/definitions/CaseStiffness"},
+        "expanded": {"description": "Written by the mesh step, not for input."}
+      },
+      "required": ["id", "loads"]
+    },
+    "LimitState": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["id"]
+    },
+    "Acceptance": {
+      "type": "object",
+      "properties": {
+        "checks": {"type": "array", "items": {"$ref": "#/definitions/AcceptanceCheck"}}
+      }
+    },
+    "AcceptanceCheck": {
+      "type": "object",
+      "description": "Which fields go with which quantity: docs/MODEL_FORMAT.md.",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "quantity": {"enum": ["story_drift", "components", "force", "capacity"]},
+        "at": {"enum": ["end", "top", "bottom", null]},
+        "limit_state": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "limit": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "force": {"enum": ["P", "V2", "V3", "T", "M2", "M3", "U1", "U2", "U3", "R1", "R2", "R3", null]},
+        "gamma": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "phi": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1},
+        "factor_on": {"enum": ["earthquake", "total", null]},
+        "piers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pier": {"$ref": "#/definitions/Id"},
+              "story": {"type": "string"},
+              "capacity": {"type": "number", "exclusiveMinimum": 0}
+            },
+            "required": ["pier", "story", "capacity"]
+          }
+        },
+        "targets": {"type": "array", "items": {"$ref": "#/definitions/ForceTarget"}},
+        "over": {"$ref": "#/definitions/Id"},
+        "statistic": {"enum": ["mean", "max"]}
+      },
+      "required": ["id", "quantity", "over", "statistic"]
+    },
+    "ForceTarget": {
+      "type": "object",
+      "properties": {
+        "capacity": {"type": "number", "exclusiveMinimum": 0}
+      },
+      "required": ["capacity"],
+      "anyOf": [
+        {
+          "properties": {
+            "link": {"$ref": "#/definitions/Id"},
+            "direction": {"enum": ["U1", "U2", "U3", "R1", "R2", "R3"]}
+          },
+          "required": ["link", "direction"]
+        },
+        {
+          "properties": {
+            "frame": {"$ref": "#/definitions/Id"},
+            "station": {"type": "integer", "minimum": 0},
+            "force": {"enum": ["P", "V2", "V3", "T", "M2", "M3"]}
+          },
+          "required": ["frame", "station", "force"]
+        }
+      ]
+    },
+    "HistoryCase": {
+      "type": "object",
+      "description": "Which fields are for a modal and which for a direct history: docs/MODEL_FORMAT.md.",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "type": {"enum": ["modal", "direct"]},
+        "nonlinear": {
+          "type": ["boolean", "null"],
+          "description": "Whether nonlinear laws act. On a direct history, integrates nonlinear elements directly; on a modal history, runs the fast modal method on nonlinear links."
+        },
+        "method": {
+          "enum": ["fast", null],
+          "description": "Integration method for a nonlinear modal history (\"fast\" is the only one; missing means the same)."
+        },
+        "continue_from": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "mass_source": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "modal": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "geometry": {"enum": ["none", "p-delta", null]},
+        "loads": {"type": "array", "items": {"$ref": "#/definitions/HistoryLoad"}, "minItems": 1},
+        "steps": {
+          "type": "object",
+          "description": "The output steps: count of them, dt apart (s).",
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "dt": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["count", "dt"]
+        },
+        "integration": {
+          "description": "For a direct history (missing: Newmark, average acceleration).",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "method": {"enum": ["newmark"]},
+                "gamma": {"type": ["number", "null"], "minimum": 0.5},
+                "beta": {"type": ["number", "null"], "exclusiveMinimum": 0}
+              },
+              "required": ["method"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "method": {"enum": ["hht"]},
+                "alpha": {"type": "number", "minimum": -0.33333333333433333, "maximum": 0}
+              },
+              "required": ["method"]
+            },
+            {"type": "null"}
+          ]
+        },
+        "substeps": {
+          "type": ["object", "null"],
+          "description": "Largest and smallest substep sizes for a direct history or a nonlinear modal history (missing max: steps.dt; missing min: max / 128).",
+          "properties": {
+            "max": {"type": ["number", "null"], "exclusiveMinimum": 0},
+            "min": {"type": ["number", "null"], "exclusiveMinimum": 0}
+          }
+        },
+        "tolerance": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "Relative balance tolerance for a direct history or a nonlinear modal history (missing: 1e-5)."
+        },
+        "first_value": {"enum": ["balanced", "applied", null]},
+        "factor": {"enum": ["exact", "kept", null]},
+        "iterations": {
+          "type": ["object", "null"],
+          "properties": {
+            "newton": {"type": ["integer", "null"], "minimum": 1},
+            "stall": {
+              "anyOf": [
+                {"type": "integer", "minimum": 1},
+                {"enum": ["off", null]}
+              ]
+            }
+          }
+        },
+        "line_search": {
+          "type": ["object", "null"],
+          "properties": {
+            "trials": {"type": ["integer", "null"], "minimum": 1},
+            "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0, "exclusiveMaximum": 1}
+          }
+        },
+        "on_no_balance": {
+          "description": "At the smallest substep without a balance: stop (missing means the same), or carry on within limits.",
+          "anyOf": [
+            {"enum": ["stop", null]},
+            {
+              "type": "object",
+              "properties": {
+                "action": {"enum": ["carry"]},
+                "limit": {"type": "number", "exclusiveMinimum": 0},
+                "in_a_row": {"type": "integer", "minimum": 1}
+              },
+              "required": ["action", "limit", "in_a_row"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "start": {"enum": ["rest", "periodic"]},
+        "damping": {"anyOf": [{"$ref": "#/definitions/HistoryDamping"}, {"type": "null"}]},
+        "output": {
+          "type": ["object", "null"],
+          "properties": {
+            "snapshots": {
+              "type": ["object", "null"],
+              "properties": {
+                "at_peak_of": {"type": "array", "items": {"$ref": "#/definitions/Id"}},
+                "times": {"type": "array", "items": {"type": "number", "minimum": 0}}
+              }
+            },
+            "envelopes": {
+              "type": ["array", "null"],
+              "items": {"enum": ["primary", "frames", "shells", "stories", "piers", "components"]}
+            }
+          }
+        }
+      },
+      "required": ["id", "type", "loads", "steps"],
+      "additionalProperties": false
+    },
+    "HistoryLoad": {
+      "type": "object",
+      "description": "One of motion, dir (with function) or pattern (with function).",
+      "properties": {
+        "motion": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "dir": {"enum": ["X", "Y", "Z", null]},
+        "pattern": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "function": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "scale": {"type": "number"},
+        "angle": {"type": "number", "description": "Degrees about Z."},
+        "arrival": {"type": "number"},
+        "time_factor": {"type": "number", "exclusiveMinimum": 0},
+        "loads": {"description": "Written by the mesh step, not for input."}
+      }
+    },
+    "HistoryDamping": {
+      "type": "object",
+      "properties": {
+        "modal": {"anyOf": [{"$ref": "#/definitions/ModalDamping"}, {"type": "null"}]},
+        "rayleigh": {"anyOf": [{"$ref": "#/definitions/RayleighDamping"}, {"type": "null"}]}
+      },
+      "additionalProperties": false
+    },
+    "ModalDamping": {
+      "type": "object",
+      "description": "Exactly one of ratio, by_period, by_frequency or proportional; then overrides.",
+      "properties": {
+        "ratio": {"type": ["number", "null"], "minimum": 0},
+        "by_period": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [{"type": "number", "exclusiveMinimum": 0}, {"type": "number", "minimum": 0}],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "[period (s), ratio], the periods increasing."
+        },
+        "by_frequency": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [{"type": "number", "exclusiveMinimum": 0}, {"type": "number", "minimum": 0}],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "[frequency (Hz), ratio], the frequencies increasing."
+        },
+        "proportional": {"anyOf": [{"$ref": "#/definitions/Proportional"}, {"type": "null"}]},
+        "overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mode": {"type": "integer", "minimum": 1},
+              "ratio": {"type": "number", "minimum": 0}
+            },
+            "required": ["mode", "ratio"]
+          }
+        },
+        "max_frequency": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "Hz, for a direct history: no damping by mode above it."
+        }
+      }
+    },
+    "Proportional": {
+      "type": "object",
+      "description": "mass (1/s) and stiffness (s), or two ratios at two periods or two frequencies (Hz).",
+      "properties": {
+        "mass": {"type": ["number", "null"], "minimum": 0},
+        "stiffness": {"type": ["number", "null"], "minimum": 0},
+        "periods": {"type": ["array", "null"], "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+        "frequencies": {"type": ["array", "null"], "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+        "ratios": {"type": ["array", "null"], "items": {"type": "number", "minimum": 0}, "minItems": 2, "maxItems": 2}
+      }
+    },
+    "RayleighDamping": {
+      "type": "object",
+      "allOf": [{"$ref": "#/definitions/Proportional"}],
+      "properties": {
+        "period_ratios": {"type": ["array", "null"], "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+        "mode": {"type": ["integer", "null"], "minimum": 1},
+        "fibers": {"enum": ["initial", "tangent", null]},
+        "hinges": {"enum": ["undamped", "initial", "member", null]}
+      }
     },
     "Link": {
       "type": "object",
@@ -461,7 +1098,13 @@
         "type": {"$ref": "#/definitions/LinkKind"},
         "nodes": {"type": "array", "items": {"$ref": "#/definitions/Id"}, "minItems": 2, "maxItems": 2},
         "property": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
-        "angle": {"type": "number"}
+        "angle": {"type": "number"},
+        "direction": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+            {"type": "null"}
+          ]
+        }
       },
       "required": ["id", "type", "nodes"]
     },
@@ -473,10 +1116,84 @@
         "fixed": {"type": "array", "items": {"type": "string"}},
         "stiffness": {"type": "object", "additionalProperties": {"type": "number"}},
         "dj2": {"type": "number"},
-        "dj3": {"type": "number"}
+        "dj3": {"type": "number"},
+        "nonlinear": {
+          "type": "object",
+          "properties": {
+            "U1": {"$ref": "#/definitions/LinkLaw"},
+            "U2": {"$ref": "#/definitions/LinkLaw"},
+            "U3": {"$ref": "#/definitions/LinkLaw"},
+            "R1": {"$ref": "#/definitions/LinkLaw"},
+            "R2": {"$ref": "#/definitions/LinkLaw"},
+            "R3": {"$ref": "#/definitions/LinkLaw"}
+          },
+          "additionalProperties": false
+        }
       },
       "required": ["id"]
     },
+    "LinkLaw": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "law": {"enum": ["gap", "hook"]},
+            "stiffness": {"type": "number", "exclusiveMinimum": 0},
+            "opening": {"type": "number", "minimum": 0}
+          },
+          "required": ["law", "stiffness"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "law": {"enum": ["multilinear"]},
+            "points": {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+              "minItems": 2
+            }
+          },
+          "required": ["law", "points"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "law": {"enum": ["plastic"]},
+            "points": {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+              "minItems": 2
+            },
+            "hysteresis": {"enum": ["kinematic", "isotropic", "takeda", "pivot"]},
+            "pivot": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "alpha1": {"type": "number"},
+                    "alpha2": {"type": "number"},
+                    "beta1": {"type": "number"},
+                    "beta2": {"type": "number"},
+                    "eta": {"type": "number"}
+                  }
+                },
+                {"type": "null"}
+              ]
+            },
+            "limits": {"type": "object", "additionalProperties": {"type": "number"}},
+            "static_stops": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {"at": {"type": "number"}, "kind": {"type": "string"}}
+              }
+            }
+          },
+          "required": ["law", "points"]
+        }
+      ]
+    },
+    "OneSided": {"enum": ["compression", "tension"]},
     "LoadCase": {
       "type": "object",
       "properties": {
@@ -491,16 +1208,101 @@
         "auto_wind": {"type": "array", "items": {"$ref": "#/definitions/WindAutoLoad"}},
         "self_weight": {"type": "number"},
         "mass_loads": {"anyOf": [{"$ref": "#/definitions/LoadCase"}, {"type": "null"}]},
-        "cracked": {"anyOf": [{"$ref": "#/definitions/CrackedCase"}, {"type": "null"}]}
+        "cracked": {"anyOf": [{"$ref": "#/definitions/CrackedCase"}, {"type": "null"}]},
+        "nonlinear": {
+          "type": ["object", "null"],
+          "properties": {
+            "continue_from": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+            "geometry": {"enum": ["none", "p-delta", "large"]},
+            "control": {"type": ["object", "null"]},
+            "save": {"type": ["object", "null"]},
+            "events": {"type": ["string", "null"]},
+            "max_steps": {"type": ["integer", "null"], "minimum": 1},
+            "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0},
+            "iterations": {"type": ["object", "null"]},
+            "stages": {"type": ["array", "null"], "items": {"$ref": "#/definitions/Stage"}},
+            "save_stages": {"enum": ["last", "each", null]},
+            "stage_steps": {"type": ["integer", "null"], "minimum": 1},
+            "time_effects": {"type": ["boolean", "null"]},
+            "time_steps": {"type": ["integer", "null"], "minimum": 1, "not": {"const": 2}},
+            "time_grid": {"enum": ["growing", "equal", null]},
+        "frame_creep": {"enum": ["consistent", "end_forces", null]}
+          }
+        },
+        "stiffness_from": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "stiffness": {"$ref": "#/definitions/CaseStiffness"}
       },
       "required": ["id"],
       "allOf": [{"not": {"required": ["frame_loads", "member_loads"]}}]
+    },
+    "Stage": {
+      "type": "object",
+      "properties": {
+        "name": {"type": ["string", "null"]},
+        "days": {"type": "number", "minimum": 0},
+        "add": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group": {"$ref": "#/definitions/Id"},
+              "age": {"type": "number", "minimum": 0}
+            },
+            "required": ["group"]
+          }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group": {"$ref": "#/definitions/Id"}
+            },
+            "required": ["group"]
+          }
+        },
+        "change": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group": {"$ref": "#/definitions/Id"},
+              "section": {"$ref": "#/definitions/Id"},
+              "loads": {"enum": ["keep", "drop", null]}
+            },
+            "required": ["group", "section"]
+          }
+        },
+        "loads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pattern": {"$ref": "#/definitions/Id"},
+              "scale": {"type": "number"},
+              "on": {
+                "anyOf": [
+                  {"enum": ["all", "added"]},
+                  {
+                    "type": "object",
+                    "properties": {"group": {"$ref": "#/definitions/Id"}},
+                    "required": ["group"],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": ["pattern", "on"]
+          }
+        }
+      }
     },
     "LoadCombination": {
       "type": "object",
       "properties": {
         "id": {"$ref": "#/definitions/Id"},
         "type": {"$ref": "#/definitions/ComboType"},
+        "of": {"enum": ["peaks", "extremes", null]},
         "items": {"type": "array", "items": {"$ref": "#/definitions/ComboItem"}}
       },
       "required": ["id", "type", "items"]
@@ -539,11 +1341,13 @@
     "MassSource": {
       "type": "object",
       "properties": {
+        "id": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
         "elements": {"type": "boolean"},
         "joint_masses": {"type": "boolean"},
         "loads": {"type": "array", "items": {"$ref": "#/definitions/MassLoad"}},
         "lateral_only": {"type": "boolean"},
-        "lump_at_stories": {"type": "boolean"}
+        "lump_at_stories": {"type": "boolean"},
+        "frame_mass": {"type": "string", "enum": ["object", "pieces"]}
       }
     },
     "Material": {
@@ -559,7 +1363,9 @@
         "fu": {"type": ["number", "null"]},
         "fc": {"type": ["number", "null"]},
         "fr": {"type": ["number", "null"]},
-        "orthotropic": {"anyOf": [{"$ref": "#/definitions/Orthotropic"}, {"type": "null"}]}
+        "time": {"anyOf": [{"$ref": "#/definitions/ConcreteTime"}, {"type": "null"}]},
+        "orthotropic": {"anyOf": [{"$ref": "#/definitions/Orthotropic"}, {"type": "null"}]},
+        "nonlinear": {"anyOf": [{"$ref": "#/definitions/NonlinearMaterial"}, {"type": "null"}]}
       },
       "required": ["id"],
       "anyOf": [
@@ -574,6 +1380,50 @@
       ]
     },
     "MaterialType": {"enum": ["steel", "concrete", "other"]},
+    "NonlinearMaterial": {
+      "type": "object",
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+          "minItems": 2
+        },
+        "from": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+        "hysteresis": {"enum": ["concrete", "kinematic", "isotropic", "takeda", "pivot", "degrading", "brb"]},
+        "energy_factor": {"type": ["number", "null"]},
+        "pivot": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "alpha1": {"type": "number"},
+                "alpha2": {"type": "number"},
+                "beta1": {"type": "number"},
+                "beta2": {"type": "number"},
+                "eta": {"type": ["number", "null"]}
+              }
+            },
+            {"type": "null"}
+          ]
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "compression": {"type": ["number", "null"]},
+                  "tension": {"type": ["number", "null"]}
+                }
+              }
+            },
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["points", "hysteresis"]
+    },
     "MeshSetting": {"anyOf": [{"$ref": "#/definitions/MeshWord"}, {"$ref": "#/definitions/MeshSettings"}]},
     "MeshSettings": {
       "type": "object",
@@ -591,8 +1441,30 @@
         "id": {"$ref": "#/definitions/Id"},
         "modes": {"type": "integer", "minimum": 0},
         "type": {"$ref": "#/definitions/ModalType"},
-        "starts": {"type": "array", "items": {"$ref": "#/definitions/RitzStart"}}
+        "starts": {"type": "array", "items": {"$ref": "#/definitions/RitzStart"}},
+        "mass_source": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "stiffness_from": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "stiffness": {"$ref": "#/definitions/CaseStiffness"}
       }
+    },
+    "CaseStiffness": {"enum": ["model", "unstressed"]},
+    "Monitor": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/definitions/Id"},
+        "joint": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "dof": {"enum": ["UX", "UY", "UZ", "RX", "RY", "RZ", null]},
+        "story_drift": {"type": ["object", "null"], "properties": {"story": {"$ref": "#/definitions/Id"}, "direction": {"enum": ["X", "Y"]}}, "required": ["story", "direction"]},
+        "base": {"enum": ["FX", "FY", "FZ", "MX", "MY", "MZ", null]},
+        "link": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "wall": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "frame": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]},
+        "hinge": {"type": ["integer", "null"], "minimum": 0},
+        "measure": {"enum": ["deformation.U1", "deformation.U2", "deformation.U3", "deformation.R1", "deformation.R2", "deformation.R3", "plastic.U1", "plastic.U2", "plastic.U3", "plastic.R1", "plastic.R2", "plastic.R3", "force.P", "force.V2", "force.V3", "force.T", "force.M2", "force.M3", "fiber.concrete_compression", "fiber.concrete_tension", "fiber.steel_compression", "fiber.steel_tension", null]},
+        "strain": {"type": ["object", "null"], "properties": {"joints": {"type": "array", "items": {"$ref": "#/definitions/Id"}, "minItems": 2, "maxItems": 2}}, "required": ["joints"]},
+        "terms": {"type": ["array", "null"], "minItems": 1, "items": {"type": "object", "properties": {"joint": {"$ref": "#/definitions/Id"}, "dof": {"enum": ["UX", "UY", "UZ", "RX", "RY", "RZ"]}, "factor": {"type": "number"}}, "required": ["joint", "dof"]}}
+      },
+      "required": ["id"]
     },
     "ModalCombination": {"enum": ["cqc", "srss", "absolute"]},
     "ModalType": {"enum": ["eigen", "ritz"]},
@@ -683,7 +1555,8 @@
       "type": "object",
       "properties": {
         "method": {"$ref": "#/definitions/PDeltaMethod"},
-        "loads": {"type": "array", "items": {"$ref": "#/definitions/MassLoad"}}
+        "loads": {"type": "array", "items": {"$ref": "#/definitions/MassLoad"}},
+        "geometric_stiffness": {"enum": ["consistent", "chord-only", "chord-joint-to-joint"]}
       }
     },
     "PDeltaMethod": {"enum": ["none", "mass", "loads"]},
@@ -750,6 +1623,8 @@
         "centroid_offset": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
         "shear_centre_offset": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
         "self_weight": {"type": ["number", "null"]},
+        "notional_size": {"type":["number", "null"],"exclusiveMinimum":0},
+        "reinforcement": {"anyOf": [{"$ref": "#/definitions/Reinforcement"}, {"type": "null"}]},
         "shape": {"anyOf": [{"$ref": "#/definitions/Shape"}, {"type": "null"}]},
         "stiff_zone": {"type": "boolean"},
         "beam_bars": {"anyOf": [{"$ref": "#/definitions/BeamBars"}, {"type": "null"}]},
@@ -1080,7 +1955,8 @@
         "modal_combination": {"$ref": "#/definitions/ModalCombination"},
         "directional_combination": {"$ref": "#/definitions/DirectionalCombination"},
         "abs_factor": {"type": "number"},
-        "eccentricity": {"type": "number"}
+        "eccentricity": {"type": "number"},
+        "modal": {"anyOf": [{"$ref": "#/definitions/Id"}, {"type": "null"}]}
       },
       "required": ["id", "loads"]
     },
@@ -1149,7 +2025,16 @@
         "uz": {"type": "number"},
         "rx": {"type": "number"},
         "ry": {"type": "number"},
-        "rz": {"type": "number"}
+        "rz": {"type": "number"},
+        "one_sided": {
+          "type": "object",
+          "properties": {
+            "ux": {"$ref": "#/definitions/OneSided"},
+            "uy": {"$ref": "#/definitions/OneSided"},
+            "uz": {"$ref": "#/definitions/OneSided"}
+          },
+          "additionalProperties": false
+        }
       },
       "required": ["node"]
     },

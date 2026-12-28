@@ -112,8 +112,8 @@ fn fine_irregular_floor_keeps_the_size_with_no_note() {
     );
 }
 
-/// B36's floor at 0.5, 0.25 and 0.125 m: the 28 values compared with a reference by convergence
-/// (`checks/convergence.py`: the free corners' and p1's displacement and rotations, the opening corners'
+/// B36's floor at 0.5, 0.25 and 0.125 m: 28 values looked at for convergence
+/// (the free corners' and p1's displacement and rotations, the opening corners'
 /// displacement and the re-entrant corner's reaction, under DEAD and PT) move one way as the size is halved,
 /// so each has an observed rate; one may not. With the second mesh's lattice at 0.95 of the size, its rows
 /// met the drawn joints differently at each size and 16 of the 28 did not.
@@ -226,7 +226,7 @@ fn drop_panels_off_the_lattice_keep_the_size_and_fair_shapes() {
             e.len()
         );
         assert!(l <= 1.1 + 1e-9, "turn {turn}: longest edge {l}");
-        // Measured 24.4 degrees, aspect 2.40, 0.167 outside 45-135 (17.5 degrees and aspect 3.29 with the
+        // OSAB's own mesh: 24.4 degrees, aspect 2.40, 0.167 outside 45-135 (17.5 degrees and aspect 3.29 with the
         // second mesh's lattice at 0.95 of the size); the limits sit just under that.
         assert!(
             lo > 23.0 && asp < 2.6 && poor <= 0.18,

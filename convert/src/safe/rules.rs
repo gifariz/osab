@@ -1,4 +1,4 @@
-//! The SAFE text rules: tables and fields with their status (docs/phases/CONVERTER_PLAN.md, section 7).
+//! The SAFE text rules: tables and fields with their status.
 //! Add a rule here, its handler in `import.rs` (or the module it names) and `export.rs`, and its fixture
 //! folder `tests/fixtures/rules/<id>/`.
 //!
@@ -13,7 +13,8 @@ use crate::units::Dim as D;
 const DESIGN_ONLY: &str = "design settings: no effect on analysis results";
 const DISPLAY_ONLY: &str = "display and program settings only";
 const SUMMARY: &str = "a summary the program that wrote the file works out from other tables";
-const NONLINEAR_MATERIAL: &str = "nonlinear material curve: OSAB analyses linear materials";
+const NONLINEAR_MATERIAL: &str =
+    "nonlinear material curve: not converted from SAFE text (no fiber wall tables in SAFE text)";
 const CREEP: &str = "creep and shrinkage only (time-dependent analysis)";
 const SELF_CHECK: &str = "worked out from the objects (a self-check value)";
 const CRACKING: &str = "used only by cracked floors (task S3)";
@@ -25,21 +26,14 @@ const DERIVED: &str = "worked out from the other properties";
 /// A spring's nonlinear option: linear is read; the others are reported and the spring kept linear.
 const SPRING_NONLINEAR: &[V] = &[
     V::map("None (Linear)"),
-    V::drop(
-        "Tension Only",
-        "safe.spring.nonlinear",
-        "nonlinear springs are not analysed: the spring acts both ways",
-    ),
-    V::drop(
-        "Compression Only",
-        "safe.spring.nonlinear",
-        "nonlinear springs are not analysed: the spring acts both ways",
-    ),
+    V::map("Tension Only"),
+    V::map("Compression Only"),
     V::drop(
         "Elasto-Plastic",
         "safe.spring.nonlinear",
         "nonlinear springs are not analysed: the spring acts both ways",
-    ),
+    )
+    .warn(),
 ];
 
 /// Where a line or area spring's stiffness comes from: the user's numbers, or a link property (not read).
@@ -53,13 +47,23 @@ const SPRING_SOURCE: &[V] = &[
 ];
 
 const NONLINEAR_DATA: &str = "nonlinear or link data: no effect on a linear analysis";
-const NONLINEAR_SOLUTION: &str = "nonlinear solution controls: OSAB's cases are linear or cracked";
+const NONLINEAR_SOLUTION: &str = "nonlinear solution controls: not used";
+
+pub const LINEAR_CASE_CRACKED_INITIAL: (&str, &str) = (
+    "safe.case.initial",
+    "Initial Condition \"Nonlinear Case\" with \"None\" as the case: left out",
+);
+
+pub const CRACKED_CASE_INITIAL: (&str, &str) = (
+    "safe.case.nonlinear.initial",
+    "a case continuing another: left out",
+);
 const SLAB_PREFERENCES: &str =
     "design settings; for cracked cases the covers, bar size and inner layer of the slab design code are read";
 const LONG_TERM: &str = "long-term cracking data (a long-term case is not converted)";
 
 pub(super) const UNUSED_FLOOR_CRACKING: &str =
-    "the cracked cases of the program that writes SAFE text do not use it, measured";
+    "the cracked cases of the program that writes SAFE text do not use it";
 
 pub static COMMON: &[F] = &[
     F::ignore("GUID", "safe.guid", "object identifier only"),
@@ -203,7 +207,7 @@ static SLAB_FIELDS: [F; 20] = cat(
         F::ignore("Notional Size Type", "safe.notional", CREEP),
         F::ignore("Notional Auto Factor", "safe.notional", CREEP),
         F::ignore("Notional User Size", "safe.notional", CREEP),
-        // Written by SAFE 23.3.2 on every slab (measured 2026-11-20); one-way for membranes.
+        // Written by SAFE 23.3.2 on every slab; one-way for membranes.
         yes_no("One Way Load Distribution?", "safe.slab.one-way"),
     ],
     SLAB_MODIFIERS,
@@ -211,7 +215,7 @@ static SLAB_FIELDS: [F; 20] = cat(
 
 const DECK_MODIFIERS: [F; 10] = shell_modifier_rules!("safe.deck.modifiers");
 
-/// Deck properties as the program writes them (measured 2026-11-22, `checks/safe_title_deck.cs`): a row holds
+/// Deck properties as the program writes them: a row holds
 /// only its type's fields (no slab for an unfilled deck, no steel or ribs for a solid slab).
 static DECK_FIELDS: [F; 24] = cat(
     [
@@ -386,7 +390,7 @@ pub static TABLES: &[TableRule] = &[
             num("E1", "safe.material.mechanical", D::Pressure),
             num("U12", "safe.material.mechanical", D::None),
             num("G12", "safe.material.shear-modulus", D::Pressure),
-            // An orthotropic material's other moduli (measured 2026-11-22, `checks/safe_orthotropic_text.cs`).
+            // An orthotropic material's other moduli.
             num("E2", "safe.material.orthotropic", D::Pressure),
             num("E3", "safe.material.orthotropic", D::Pressure),
             num("U13", "safe.material.orthotropic", D::None),
@@ -486,7 +490,7 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("FinalSlope", "safe.material.curve", NONLINEAR_MATERIAL),
         ],
     ),
-    // Hysteresis data of a material of type Other (SAFE 23.3.2, 2026-11-20): nonlinear analysis only.
+    // Hysteresis data of a material of type Other (SAFE 23.3.2): nonlinear analysis only.
     whole(
         "MATERIAL PROPERTIES - OTHER DATA",
         "safe.material.curve",
@@ -574,7 +578,7 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("Notional User Size", "safe.notional", CREEP),
         ],
     ),
-    // Measured 2026-11-21 (SAFE 23.3.2, checks/safe_spellings.cs): the program's tables of the other shapes.
+    // The program's tables of the other shapes (SAFE 23.3.2).
     tab(
         "FRAME SECTION PROPERTY DEFINITIONS - GENERAL",
         "safe.frame-section.general",
@@ -722,8 +726,8 @@ pub static TABLES: &[TableRule] = &[
         "safe.wall",
         &WALL_FIELDS,
     ),
-    // Spring properties, as the program writes them (measured 2026-11-22 in its texts, its spellings kept:
-    // "Stiffnes U1", "Vertical Stffness"); every field is written, nothing left to a default.
+    // Spring properties, as the program writes them;
+    // every field is written, nothing left to a default.
     tab(
         "SPRING PROPERTY DEFINITIONS - POINT SPRINGS",
         "safe.spring.point",
@@ -753,8 +757,7 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("Link Axis 2 Angle", "safe.spring.nonlinear-data", NONLINEAR_DATA),
         ],
     ),
-    // A line spring: vertical and rotational stiffness per length, the frame's U2 and R1 (measured 2026-11-22: a
-    // beam on line springs analysed by the program gave OSAB's results to 7e-8).
+    // A line spring: vertical and rotational stiffness per length, the frame's U2 and R1.
     tab(
         "SPRING PROPERTY DEFINITIONS - LINE SPRINGS",
         "safe.spring.line",
@@ -782,21 +785,14 @@ pub static TABLES: &[TableRule] = &[
             num("Stiffnes U3", "safe.spring.area", D::AreaSpring),
             txt("Nonlinear Option for U3", "safe.spring.area").with(&[
                 V::map("None"),
-                V::drop(
-                    "Compression Only",
-                    "safe.spring.nonlinear",
-                    "nonlinear springs are not analysed: the spring acts both ways",
-                ),
-                V::drop(
-                    "Tension Only",
-                    "safe.spring.nonlinear",
-                    "nonlinear springs are not analysed: the spring acts both ways",
-                ),
+                V::map("Compression Only"),
+                V::map("Tension Only"),
                 V::drop(
                     "Elasto-Plastic",
                     "safe.spring.nonlinear",
                     "nonlinear springs are not analysed: the spring acts both ways",
-                ),
+                )
+                .warn(),
             ]),
             F::ignore("Compression Stiffness", "safe.spring.nonlinear-data", NONLINEAR_DATA),
             F::ignore("Compression Strength", "safe.spring.nonlinear-data", NONLINEAR_DATA),
@@ -863,7 +859,7 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("Length", "safe.frame.length", SELF_CHECK),
         ],
     ),
-    // Null lines and areas (no section): SAFE 23.3.2 writes them in tables of their own (measured 2026-11-20).
+    // Null lines and areas (no section): SAFE 23.3.2 writes them in tables of their own.
     tab(
         "NULL LINE OBJECT CONNECTIVITY",
         "safe.frame",
@@ -1066,7 +1062,7 @@ pub static TABLES: &[TableRule] = &[
             ),
         ],
     ),
-    // The program writes one of the two (measured in its own texts).
+    // The program writes one of the two.
     tab(
         "FRAME ASSIGNMENTS - OUTPUT STATIONS",
         "safe.frame.stations",
@@ -1278,11 +1274,7 @@ pub static TABLES: &[TableRule] = &[
             num("Load SF", "safe.case", D::None),
             txt("Initial Condition", "safe.case.initial").with(&[
                 V::map("Unstressed"),
-                V::drop(
-                    "Nonlinear Case",
-                    "safe.case.initial",
-                    "a case that starts from the end of a nonlinear case: left out",
-                ),
+                V::map("Nonlinear Case"),
             ]),
             // None, else a group's name (the case is then left out: safe.case.exclude-group).
             txt("Exclude Group", "safe.case.exclude-group"),
@@ -1292,22 +1284,17 @@ pub static TABLES: &[TableRule] = &[
                 "a linear static case uses no mass",
             ),
             F::ignore("Design Type", "safe.case.design", DESIGN_ONLY),
-            // The scale of an acceleration load (written by SAFE 23.3.2, measured 2026-11-20): the load itself
+            // The scale of an acceleration load (written by SAFE 23.3.2): the load itself
             // is left out (`safe.case.accel`).
             F::ignore(
                 "Trans Accel SF",
                 "safe.case.accel-scale",
                 "the scale of an acceleration load, which is left out with its load",
             ),
-            F::ignore(
-                "Nonlinear Case",
-                "safe.case.nonlinear-case",
-                "the nonlinear case a case starts from (read with its initial condition)",
-            ),
+            txt("Nonlinear Case", "safe.case.nonlinear-case"),
         ],
     ),
-    // Nonlinear static cases: OSAB holds a short-term cracked case (a sequence of linear analyses) or, without
-    // a cracked option, the linear sum of the loads; anything nonlinear beyond that is not converted.
+    // Nonlinear static cases and the existing short-term cracked case mapping.
     tab(
         "LOAD CASE DEFINITIONS - NONLINEAR STATIC",
         "safe.case.nonlinear",
@@ -1316,23 +1303,15 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("Mass Source", "safe.case.nonlinear.mass", "the mass of a static case: no effect"),
             txt("Initial Condition", "safe.case.nonlinear").with(&[
                 V::map("Unstressed"),
-                V::drop(
-                    "Nonlinear Case",
-                    "safe.case.nonlinear.initial",
-                    "a case continuing another: left out",
-                ),
+                V::map("Nonlinear Case"),
             ]),
-            F::ignore(
-                "Nonlinear Case",
-                "safe.case.nonlinear-case",
-                "the nonlinear case a case starts from (read with its initial condition)",
-            ),
+            txt("Nonlinear Case", "safe.case.nonlinear-case"),
             txt("Load Type", "safe.case.nonlinear").with(&[
                 V::map("Load"),
                 V::drop(
                     "Accel",
                     "safe.case.nonlinear.accel",
-                    "an acceleration load: left out with its case",
+                    "an acceleration load: the load row is left out",
                 ),
             ]),
             txt("Load Name", "safe.case.nonlinear"),
@@ -1340,38 +1319,30 @@ pub static TABLES: &[TableRule] = &[
             F::ignore("Trans Accel SF", "safe.case.accel-scale", "the scale of an acceleration load"),
             F::ignore("Rot Accel SF", "safe.case.accel-scale", "the scale of an acceleration load"),
             F::ignore("Modal Case", "safe.case.nonlinear.modal", "the modal case of a mode load"),
-            txt("Geometric Nonlinearity", "safe.case.nonlinear").with(&[
+            txt("Geometric Nonlinearity", "safe.case.geometry").with(&[
                 V::map("None"),
-                V::drop(
-                    "P-Delta",
-                    "safe.case.nonlinear.geometry",
-                    "geometric nonlinearity: left out with its case",
-                ),
-                V::drop(
-                    "P-Delta plus Large Displacements",
-                    "safe.case.nonlinear.geometry",
-                    "geometric nonlinearity: left out with its case",
-                ),
+                V::map("P-Delta"),
+                V::map("P-Delta plus Large Displacements"),
             ]),
-            F::ignore("Results Type", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Min States", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max States", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Positive Only", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max Total Steps", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max Null Steps", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Event Tolerance", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max Events", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max CS Iterations", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max NR Iterations", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Iteration Tolerance", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Line Search?", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max Searches", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Search Tolerance", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Search Factor", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Stop Analysis?", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Min Event Step Size", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Max Null Events per Step", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
-            F::ignore("Use Correction Step?", "safe.case.nonlinear.solution", NONLINEAR_SOLUTION),
+            F::ignore("Results Type", "safe.case.nonlinear.saved-states", NONLINEAR_SOLUTION),
+            F::ignore("Min States", "safe.case.nonlinear.saved-states", NONLINEAR_SOLUTION),
+            F::ignore("Max States", "safe.case.nonlinear.saved-states", NONLINEAR_SOLUTION),
+            F::ignore("Positive Only", "safe.case.nonlinear.saved-states", NONLINEAR_SOLUTION),
+            F::ignore("Max Total Steps", "safe.case.nonlinear.steps", NONLINEAR_SOLUTION),
+            F::ignore("Max Null Steps", "safe.case.nonlinear.steps", NONLINEAR_SOLUTION),
+            F::ignore("Event Tolerance", "safe.case.nonlinear.tolerances", NONLINEAR_SOLUTION),
+            F::ignore("Max Events", "safe.case.nonlinear.events", NONLINEAR_SOLUTION),
+            F::ignore("Max CS Iterations", "safe.case.nonlinear.iterations", NONLINEAR_SOLUTION),
+            F::ignore("Max NR Iterations", "safe.case.nonlinear.iterations", NONLINEAR_SOLUTION),
+            F::ignore("Iteration Tolerance", "safe.case.nonlinear.tolerances", NONLINEAR_SOLUTION),
+            F::ignore("Line Search?", "safe.case.nonlinear.iterations", NONLINEAR_SOLUTION),
+            F::ignore("Max Searches", "safe.case.nonlinear.iterations", NONLINEAR_SOLUTION),
+            F::ignore("Search Tolerance", "safe.case.nonlinear.tolerances", NONLINEAR_SOLUTION),
+            F::ignore("Search Factor", "safe.case.nonlinear.tolerances", NONLINEAR_SOLUTION),
+            F::ignore("Stop Analysis?", "safe.case.nonlinear.iterations", NONLINEAR_SOLUTION),
+            F::ignore("Min Event Step Size", "safe.case.nonlinear.events", NONLINEAR_SOLUTION),
+            F::ignore("Max Null Events per Step", "safe.case.nonlinear.events", NONLINEAR_SOLUTION),
+            F::ignore("Use Correction Step?", "safe.case.nonlinear.events", NONLINEAR_SOLUTION),
             txt("Cracked Option", "safe.case.cracked").with(&[
                 V::map("None"),
                 V::map("Short Term"),
@@ -1576,7 +1547,7 @@ pub static TABLES: &[TableRule] = &[
         "safe.design.concrete",
         Status::Ignore(SLAB_PREFERENCES),
     ),
-    // SAFE 23.3.2's default code (its own texts, 2026-11-20).
+    // SAFE 23.3.2's default code.
     whole(
         "CONCRETE DESIGN PREFERENCES - ACI 318-25",
         "safe.design.concrete",
@@ -1592,7 +1563,7 @@ pub static TABLES: &[TableRule] = &[
         "safe.design.punching",
         Status::Ignore(DESIGN_ONLY),
     ),
-    // Written by SAFE 23.3.2 into a new model (measured 2026-11-21, checks/safe_spellings.cs).
+    // Written by SAFE 23.3.2 into a new model.
     whole(
         "CONCRETE BEAM OVERWRITES - ACI 318-25",
         "safe.design.beam-overwrites",
@@ -1661,18 +1632,16 @@ pub static TABLES: &[TableRule] = &[
 ];
 
 /// Load directions of frame and area loads (local directions: a later task, check their spelling).
-/// The program's load directions (measured 2026-11-21, `checks/safe_spellings.cs`): `Global-X`, `Global-Y` and
-/// `Gravity` (a +Z load is written as gravity with the value negated); projected loads are not converted.
+/// The program's load directions: `Global-X`, `Global-Y`,
+/// `Gravity` (a +Z load is written as gravity with the value negated), and their projected forms.
 const LOAD_DIRECTIONS: &[V] = &[
     V::map("Gravity"),
     V::map("Global-X"),
     V::map("Global-Y"),
-    V::drop("Global-X Proj", "safe.load.projected", PROJECTED),
-    V::drop("Global-Y Proj", "safe.load.projected", PROJECTED),
-    V::drop("Gravity Proj", "safe.load.projected", PROJECTED),
+    V::map("Global-X Proj"),
+    V::map("Global-Y Proj"),
+    V::map("Gravity Proj"),
 ];
-
-const PROJECTED: &str = "a load per projected length: the load is left out";
 
 pub fn table(name: &str) -> Option<&'static TableRule> {
     TABLES.iter().find(|t| t.table == name)
@@ -1684,4 +1653,39 @@ pub fn rank(name: &str) -> usize {
         .iter()
         .position(|t| t.table == name)
         .unwrap_or(TABLES.len())
+}
+
+/// Handler-emitted and ignored rules promoted to `report.warnings` on nonlinear SAFE models.
+pub const WARN_EXTRA_RULES: &[&str] = &["safe.material.curve", "case.geometry.large-displacement"];
+
+/// Whether `rule_id` is promoted to `report.warnings` on nonlinear SAFE models.
+pub fn warns(rule_id: &str) -> bool {
+    if WARN_EXTRA_RULES.contains(&rule_id) {
+        return true;
+    }
+    for f in COMMON {
+        if f.warn && f.id == rule_id {
+            return true;
+        }
+        for v in f.values {
+            let id = if v.id.is_empty() { f.id } else { v.id };
+            if v.warn && id == rule_id {
+                return true;
+            }
+        }
+    }
+    for t in TABLES {
+        for f in t.fields {
+            if f.warn && f.id == rule_id {
+                return true;
+            }
+            for v in f.values {
+                let id = if v.id.is_empty() { f.id } else { v.id };
+                if v.warn && id == rule_id {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

@@ -1,15 +1,16 @@
-//! Load cases, the modal case, response spectrum cases with their functions, and load combinations.
+//! Load cases, modal cases, response spectrum cases with their functions, and load combinations.
 //!
-//! Linear static cases, modal cases (Eigen and Ritz) and response spectrum cases are converted; a case of
-//! another type is left out and reported. OSAB has one modal case: the one most spectrum cases use (the first
-//! that converts when none does), the others are left out with the spectrum cases on them. Every
-//! combination that uses a case or combination left out is left out too.
+//! Linear and nonlinear static, modal (Eigen and Ritz), spectrum, modal history and buckling cases are converted.
+//! Other case types are left out and reported. The first usable modal case is the default.
+//! Every combination that uses a case or combination left out is left out too.
 
 use std::collections::{HashMap, HashSet};
 
+use osab_solver::model::history::{HistoryType, TimeFunction};
 use osab_solver::model::{
-    Accel as Direction, ComboItem, ComboType, LoadCase, LoadCombination, ModalCase, ModalType,
-    PatternLoad, RitzStart,
+    Accel as Direction, CaseControl, CaseStiffness, ComboItem, ComboType, ControlKind, JointDof,
+    LoadCase, LoadCombination, ModalCase, ModalType, NonlinearCase, PatternLoad, RitzStart,
+    SaveSteps,
 };
 use osab_solver::spectrum::{
     Accel, Asce716, Asce722, DirectionalCombination, Kds41, ModalCombination, SiteClass,
@@ -18,7 +19,9 @@ use osab_solver::spectrum::{
 use osab_solver::Id;
 
 use super::import::Ctx;
+use crate::core::cases::{order_static_cases, p_delta_geometry};
 use crate::rules::Rec;
+use crate::text::keyword::KeywordFile;
 use crate::units::Dim;
 
 pub(super) struct RawCombo {
@@ -34,14 +37,21 @@ pub(super) struct RawCombo {
 #[derive(Clone, Copy)]
 enum Kind {
     Static(usize),
+    Staged(usize),
     Modal(usize),
     Spectrum(usize),
+    History(usize),
+    Buckling(usize),
+}
+
+struct RawModal {
+    case: ModalCase,
+    /// Location of the INITCOND reference, checked once the static cases are known.
+    initial_line: usize,
 }
 
 struct RawSpectrum {
     case: SpectrumCase,
-    /// The modal case it runs on (`MODALCASE`).
-    modal: String,
     /// False when a function it uses is left out (reported then).
     ok: bool,
 }
@@ -51,12 +61,21 @@ pub(super) struct Cases {
     /// Cases left out (their type is not converted): their further records are taken whole.
     pub left: HashSet<String>,
     kinds: HashMap<String, Kind>,
-    modals: Vec<ModalCase>,
+    cracked_names: HashSet<String>,
+    modals: Vec<RawModal>,
     spectra: Vec<RawSpectrum>,
+    pub(super) histories: Vec<super::history::RawHistory>,
+    pub(super) buckling: Vec<super::history::RawBuckling>,
+    pub(super) staged: Vec<super::staged::RawStaged>,
+    pub(super) auto_construction: Option<super::staged::RawAutoConstruction>,
     /// Spectrum functions (table ones), in the file's order.
     functions: Vec<SpectrumFunction>,
-    /// Functions of other kinds (history, power spectral density, steady state, a code spectrum): their
-    /// further records are taken whole.
+    pub(super) time_functions: HashMap<String, usize>,
+    has_history_loads: bool,
+    referenced_time_functions: HashSet<String>,
+    unused_time_functions: usize,
+    empty_time_cases: HashSet<String>,
+    /// Functions left out: their further records are taken whole.
     other_functions: HashSet<String>,
     /// Spectrum functions read from a file the text only names.
     from_file: HashSet<String>,
@@ -65,6 +84,63 @@ pub(super) struct Cases {
 }
 
 impl Cases {
+    pub(super) fn new(file: &KeywordFile) -> Self {
+        let rows = file
+            .sections
+            .iter()
+            .filter(|s| s.name == "LOAD CASES")
+            .flat_map(|s| &s.records)
+            .filter(|r| r.keyword == "LOADCASE");
+        let rule = super::rules::keyword("LOAD CASES", "LOADCASE").expect("the load case rule");
+        let mut cases = Self::default();
+        let (mut histories, mut buckling) = (HashSet::new(), HashSet::new());
+        let (mut history_loads, mut pattern_loads) = (HashSet::new(), HashSet::new());
+        let mut function_refs = Vec::new();
+        for row in rows {
+            let rec = Rec::new(row, "LOAD CASES", rule);
+            let name = rec.pos_text(0).unwrap_or("");
+            if row.tokens.windows(2).any(|w| {
+                w[0].is_word()
+                    && w[0].as_str() == "FLOORCRACKTYPE"
+                    && matches!(w[1].as_str(), "Short Term" | "Long Term")
+            }) {
+                cases.cracked_names.insert(name.to_string());
+            }
+            match rec.peek_text("TYPE") {
+                Some(
+                    "Linear Modal History"
+                    | "Nonlinear Modal History (FNA)"
+                    | "Linear Direct Integration History"
+                    | "Nonlinear Direct Integration History",
+                ) => histories.insert(name),
+                Some("Buckling") => buckling.insert(name),
+                _ => false,
+            };
+            if rec.has("LOADPAT") {
+                pattern_loads.insert(name);
+            }
+            if rec.has("ACCEL") || rec.has("LOADPAT") {
+                history_loads.insert(name);
+                function_refs.extend(rec.pairs().filter_map(|(key, values)| {
+                    let value = values.first()?;
+                    (key == "FUNC").then(|| (name, value.as_str()))
+                }));
+            }
+        }
+        cases.has_history_loads = !histories.is_disjoint(&history_loads);
+        cases.empty_time_cases = histories
+            .difference(&history_loads)
+            .chain(buckling.difference(&pattern_loads))
+            .map(|&name| name.to_string())
+            .collect();
+        cases.referenced_time_functions = function_refs
+            .into_iter()
+            .filter(|(name, _)| histories.contains(name))
+            .map(|(_, function)| function.to_string())
+            .collect();
+        cases
+    }
+
     /// The points of a spectrum function read so far (a seismic pattern's design spectrum): its table, or an
     /// ASCE 7-16 function's points.
     pub fn spectrum_points(&self, name: &str) -> Option<Vec<[f64; 2]>> {
@@ -86,8 +162,28 @@ pub(super) fn function(ctx: &mut Ctx, rec: &mut Rec) {
         rec.take_all();
         return;
     }
+    if rec.peek_text("FUNCTYPE") == Some("HISTORY")
+        && !ctx.cases.referenced_time_functions.contains(&name)
+    {
+        if ctx.cases.has_history_loads {
+            ctx.cases.unused_time_functions += 1;
+        } else {
+            ctx.report
+                .ignore("function.other", super::rules::OTHER_FUNCTION, 1);
+        }
+        ctx.cases.other_functions.insert(name);
+        rec.take_all();
+        return;
+    }
+    if rec.peek_text("FUNCTYPE") == Some("HISTORY") || ctx.cases.time_functions.contains_key(&name)
+    {
+        if !super::history::function(ctx, rec, &name) {
+            ctx.cases.other_functions.insert(name);
+        }
+        return;
+    }
     if rec.has("FUNCTYPE") {
-        if rec.choose("FUNCTYPE", &mut ctx.report) != Some("SPECTRUM") {
+        if rec.choose_or_drop("FUNCTYPE", &mut ctx.report) != Some("SPECTRUM") {
             ctx.cases.other_functions.insert(name);
             rec.take_all();
             return;
@@ -100,7 +196,7 @@ pub(super) fn function(ctx: &mut Ctx, rec: &mut Rec) {
         match rec.option("SPECTYPE") {
             Some(("USER", _)) | None => {}
             // `DIRECTION "Horizontal" SPECTRUMTYPE "1" SDS s SD1 s TL t SITECLASS D` (type "2": the MCER
-            // spectrum, SMS and SM1), measured 2026-11-26 in the program's texts.
+            // spectrum, SMS and SM1).
             Some(("ASCE722", _)) => {
                 if let Some((d, _)) = rec.option("DIRECTION") {
                     if d != "Horizontal" {
@@ -145,7 +241,7 @@ pub(super) fn function(ctx: &mut Ctx, rec: &mut Rec) {
                 });
             }
             // `ZONE I S s SWAVE NO SITECLASS S4 TL t`: the spectrum follows S as written (a zone alone with S 0
-            // gives a function of zeros there, measured 2026-11-26), so the zone is not kept.
+            // gives a function of zeros there), so the zone is not kept.
             Some(("KOREAN KDS 41 17 00 : 2022", _)) => {
                 let (units, report) = (&ctx.units, &mut ctx.report);
                 rec.choose("ZONE", report);
@@ -256,21 +352,75 @@ pub(super) fn function(ctx: &mut Ctx, rec: &mut Rec) {
     }
 }
 
+fn validate_time_functions(ctx: &mut Ctx) {
+    ctx.model.time_functions.retain(|f: &TimeFunction| {
+        if ctx.cases.other_functions.contains(&f.id.0) {
+            return false;
+        }
+        if (f.points.is_empty() && f.file.is_none())
+            || f.points.windows(2).any(|w| w[1][0] < w[0][0])
+        {
+            ctx.report.drop(
+                "function.history.points",
+                "time function with missing points or times that go back",
+                "left out",
+                Some(&f.id.0),
+            );
+            return false;
+        }
+        true
+    });
+}
+
 pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec) {
     rec.used(1);
     let name = rec.pos_text(0).unwrap_or("").to_string();
     rec.object = Some(name.clone());
+    rec.cracked_controls = ctx.cases.cracked_names.contains(&name);
     if ctx.cases.left.contains(&name) {
         rec.take_all();
         return;
     }
     if rec.has("TYPE") {
         let ty = rec.choose("TYPE", &mut ctx.report);
-        let modal = |kind| ModalCase {
-            id: Id(name.clone()),
-            modes: 12,
-            kind,
-            starts: Vec::new(),
+        // Empty history and buckling definitions retain the report from before their loads were supported.
+        if ctx.cases.empty_time_cases.contains(&name) {
+            let drop = match ty {
+                Some(
+                    t @ ("Linear Modal History"
+                    | "Nonlinear Modal History (FNA)"
+                    | "Linear Direct Integration History"
+                    | "Nonlinear Direct Integration History"),
+                ) => Some((
+                    "case.history",
+                    format!("TYPE \"{t}\""),
+                    "time history cases are not analysed: the case and its combinations are left out",
+                )),
+                Some("Buckling") => Some((
+                    "case.buckling",
+                    "TYPE \"Buckling\"".to_string(),
+                    "buckling cases are not analysed: the case is left out",
+                )),
+                _ => None,
+            };
+            if let Some((rule, what, effect)) = drop {
+                ctx.report.drop(rule, &what, effect, Some(&name));
+                ctx.cases.left.insert(name);
+                rec.take_all();
+                return;
+            }
+        }
+        let modal = |kind| RawModal {
+            case: ModalCase {
+                id: Id(name.clone()),
+                modes: 12,
+                kind,
+                starts: Vec::new(),
+                mass_source: None,
+                stiffness_from: None,
+                stiffness: CaseStiffness::Model,
+            },
+            initial_line: rec.record.line,
         };
         let c = &mut ctx.cases;
         if !c.kinds.contains_key(&name) {
@@ -278,9 +428,20 @@ pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec) {
                 Some("Linear Static") | Some("Nonlinear Static") => {
                     ctx.model.load_cases.push(LoadCase {
                         id: Id(name.clone()),
+                        nonlinear: (ty == Some("Nonlinear Static")).then(NonlinearCase::default),
                         ..Default::default()
                     });
                     Kind::Static(ctx.model.load_cases.len() - 1)
+                }
+                Some("Nonlinear Static Staged Construction")
+                | Some("Nonlinear Staged Construction") => {
+                    ctx.model.load_cases.push(LoadCase {
+                        id: Id(name.clone()),
+                        nonlinear: Some(NonlinearCase::default()),
+                        ..Default::default()
+                    });
+                    c.staged.push(super::staged::RawStaged::new(name.clone()));
+                    Kind::Staged(c.staged.len() - 1)
                 }
                 Some("Modal - Eigen") => {
                     c.modals.push(modal(ModalType::Eigen));
@@ -300,11 +461,47 @@ pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec) {
                             directional_combination: Default::default(),
                             abs_factor: 1.0,
                             eccentricity: 0.0,
+                            modal: None,
                         },
-                        modal: String::new(),
                         ok: true,
                     });
                     Kind::Spectrum(c.spectra.len() - 1)
+                }
+                Some("Linear Modal History") => {
+                    c.histories.push(super::history::RawHistory::new(
+                        &name,
+                        HistoryType::Modal,
+                        None,
+                    ));
+                    Kind::History(c.histories.len() - 1)
+                }
+                Some("Nonlinear Modal History (FNA)") => {
+                    c.histories.push(super::history::RawHistory::new(
+                        &name,
+                        HistoryType::Modal,
+                        Some(true),
+                    ));
+                    Kind::History(c.histories.len() - 1)
+                }
+                Some("Linear Direct Integration History") => {
+                    c.histories.push(super::history::RawHistory::new(
+                        &name,
+                        HistoryType::Direct,
+                        Some(false),
+                    ));
+                    Kind::History(c.histories.len() - 1)
+                }
+                Some("Nonlinear Direct Integration History") => {
+                    c.histories.push(super::history::RawHistory::new(
+                        &name,
+                        HistoryType::Direct,
+                        Some(true),
+                    ));
+                    Kind::History(c.histories.len() - 1)
+                }
+                Some("Buckling") => {
+                    c.buckling.push(super::history::RawBuckling::new(&name));
+                    Kind::Buckling(c.buckling.len() - 1)
                 }
                 _ => {
                     c.left.insert(name);
@@ -314,15 +511,21 @@ pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec) {
             };
             c.kinds.insert(name.clone(), kind);
         }
-        start(ctx, rec, &name);
+        start(ctx, rec, &name, ctx.cases.kinds[&name]);
     }
     match ctx.cases.kinds.get(&name).copied() {
         Some(Kind::Static(i)) => {
             super::cracking::case(ctx, rec, i);
+            if ctx.model.load_cases[i].nonlinear.is_some() && !rec.cracked_controls {
+                pushover(ctx, rec, i, &name);
+            }
             static_loads(ctx, rec, i)
         }
+        Some(Kind::Staged(i)) => super::staged::record(ctx, rec, i),
         Some(Kind::Modal(i)) => modal(ctx, rec, i),
         Some(Kind::Spectrum(i)) => spectrum(ctx, rec, i),
+        Some(Kind::History(i)) => super::history::history_case(ctx, rec, i),
+        Some(Kind::Buckling(i)) => super::history::buckling_case(ctx, rec, i),
         None => {
             // A case with no TYPE record before.
             rec.unknown_value("LOADCASE", &name, &mut ctx.report);
@@ -331,13 +534,208 @@ pub(super) fn case(ctx: &mut Ctx, rec: &mut Rec) {
     }
 }
 
-/// The start of a case: `INITCOND` and `MASSSOURCE`. `"PRESET"` runs on the P-Delta stiffness when the
-/// model has P-Delta, `"NONE"` on the unstressed stiffness (measured on modal cases, b70_ritz); OSAB puts
-/// every case on the P-Delta stiffness, so a `"NONE"` case under P-Delta is reported. A case naming a mass
-/// source other than the default is reported: OSAB has one mass source.
-fn start(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
-    let init = rec.choose("INITCOND", &mut ctx.report);
-    if init == Some("NONE") && ctx.model.p_delta.is_some() {
+/// Full load and final-state saving already have the model's defaults. A displacement-controlled
+/// case with no explicit saved steps uses the model's implicit path settings.
+fn pushover(ctx: &mut Ctx, rec: &mut Rec, ci: usize, name: &str) {
+    match rec.peek_text("LOADCONTROL") {
+        None => {}
+        Some("Full") => ctx.model.load_cases[ci].nonlinear.as_mut().unwrap().control = None,
+        Some(application) => {
+            rec.take_text("LOADCONTROL");
+            let control = displacement_control(ctx, rec, application);
+            match control {
+                Ok(control) => {
+                    ctx.model.load_cases[ci].nonlinear.as_mut().unwrap().control = Some(control)
+                }
+                Err(reason) => ctx.report.drop(
+                    "case.nonlinear.control",
+                    "nonlinear displacement control",
+                    reason,
+                    Some(name),
+                ),
+            }
+        }
+    }
+    match rec.peek_text("RESULTSSAVED") {
+        Some("Multiple") => {
+            let save = saved_steps(rec, &ctx.units, &mut ctx.report);
+            if let Some(save) = save {
+                ctx.model.load_cases[ci].nonlinear.as_mut().unwrap().save = Some(save);
+            } else {
+                ctx.report.drop(
+                    "case.nonlinear.save",
+                    "multiple saved states",
+                    "multiple states require valid step counts and a positive-only option",
+                    Some(name),
+                );
+            }
+        }
+        Some("Final") => {
+            let nonlinear = ctx.model.load_cases[ci].nonlinear.as_mut().unwrap();
+            nonlinear.save = None;
+            if nonlinear.control.is_some() {
+                rec.take_text("RESULTSSAVED");
+            }
+        }
+        _ => {}
+    }
+
+    let scheme = rec.peek_text("SOLUTIONSCHEME");
+    let changed_scheme = scheme.filter(|&value| value != "Iterative Events");
+    crate::core::cases::nonlinear_settings(
+        &mut ctx.report,
+        name,
+        [
+            ("MAXTOTALSTEPS", rec.peek_text("MAXTOTALSTEPS"), 200.0),
+            ("MAXNULLSTEPS", rec.peek_text("MAXNULLSTEPS"), 50.0),
+            ("MAXITERCS", rec.peek_text("MAXITERCS"), 10.0),
+            ("MAXITERNR", rec.peek_text("MAXITERNR"), 40.0),
+            ("ITERCONVTOL", rec.peek_text("ITERCONVTOL"), 1e-4),
+        ],
+        changed_scheme.map(|value| ("SOLUTIONSCHEME", value)),
+    );
+}
+
+fn displacement_control(
+    ctx: &mut Ctx,
+    rec: &mut Rec,
+    application: &str,
+) -> Result<CaseControl, &'static str> {
+    let kind = rec.take_text("DISPLTYPE");
+    let measure = rec.take_text("MONITOREDDISPL");
+    let target = rec.take_number_as("DISPLMAG", Dim::Length, &ctx.units, &mut ctx.report);
+    let dof = rec.take_text("DOF");
+    let label = rec.take("JOINT");
+    if application != "Displacement" {
+        return Err("the load application is unrecognized; the case uses load control");
+    }
+    let kind = match kind {
+        Some("Monitored") => ControlKind::Displacement,
+        Some("Conjugate") => ControlKind::Conjugate,
+        _ => {
+            return Err("the displacement control type is unrecognized; the case uses load control")
+        }
+    };
+    if measure != Some("Joint") {
+        return Err("only joint displacement has a known text mapping; the case uses load control");
+    }
+    let dof = match dof {
+        Some("U1") => JointDof::UX,
+        Some("U2") => JointDof::UY,
+        Some("U3") => JointDof::UZ,
+        _ => return Err(
+            "only translational control DOFs have a known text mapping; the case uses load control",
+        ),
+    };
+    let joint = label.as_deref().and_then(|tokens| match tokens {
+        [point, story] => ctx
+            .story_index
+            .get(story.as_str())
+            .and_then(|&si| ctx.geo.joints.get(&(point.as_str().to_string(), si))),
+        _ => None,
+    });
+    let (Some(joint), Some(target)) = (joint, target.filter(|t| t.is_finite())) else {
+        return Err("the monitored joint or signed target is missing or invalid; the case uses load control");
+    };
+    // The target is an increment from the case's start, including when the case continues another one.
+    Ok(CaseControl {
+        kind,
+        joint: Some(joint.clone()),
+        dof: Some(dof),
+        monitor: None,
+        target,
+    })
+}
+
+fn saved_steps(
+    rec: &mut Rec,
+    units: &crate::units::Units,
+    report: &mut crate::Report,
+) -> Option<SaveSteps> {
+    rec.take_text("RESULTSSAVED");
+    let limits = ["MINSAVED", "MAXSAVED"].map(|key| {
+        rec.take_number(key, units, report)
+            .filter(|n| *n >= 1.0 && *n < usize::MAX as f64 && n.fract() == 0.0)
+            .map(|n| n as usize)
+    });
+    let positive_only = if rec.has("POSITIVEONLY") {
+        rec.take_yes("POSITIVEONLY", report)
+    } else {
+        // Positive increments only is the text's default for multiple states.
+        Some(true)
+    };
+    match (limits, positive_only) {
+        ([Some(min_steps), Some(max_steps)], Some(positive_only)) if max_steps >= min_steps => {
+            Some(SaveSteps {
+                min_steps,
+                max_steps,
+                positive_only,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Read the starting stiffness of a linear static or modal case and the continuation of a nonlinear
+/// static case. A modal case can also select a different mass source.
+fn start(ctx: &mut Ctx, rec: &mut Rec, name: &str, kind: Kind) {
+    if matches!(kind, Kind::History(_) | Kind::Buckling(_)) {
+        return;
+    }
+    let init = rec.take_text("INITCOND");
+    let predecessor = init.filter(|v| !matches!(*v, "NONE" | "PRESET"));
+    let stiffness = if init == Some("NONE") {
+        CaseStiffness::Unstressed
+    } else {
+        CaseStiffness::Model
+    };
+    let supports_unstressed = match kind {
+        Kind::Static(i) => {
+            let c = &mut ctx.model.load_cases[i];
+            let predecessor = predecessor.map(|id| Id(id.to_string()));
+            if let Some(n) = &mut c.nonlinear {
+                if predecessor.is_some() {
+                    n.continue_from = predecessor;
+                }
+                false
+            } else {
+                c.stiffness_from = predecessor;
+                c.stiffness = stiffness;
+                true
+            }
+        }
+        Kind::Staged(i) => {
+            let staged = &mut ctx.cases.staged[i];
+            staged.continue_from = predecessor.map(|id| Id(id.to_string()));
+            // Its place among the load cases is after the case it starts from (`order_static_cases`).
+            let n = ctx
+                .model
+                .load_cases
+                .iter_mut()
+                .find(|c| c.id.0 == staged.name)
+                .and_then(|c| c.nonlinear.as_mut());
+            if let Some(n) = n {
+                n.continue_from = staged.continue_from.clone();
+            }
+            true
+        }
+        Kind::Modal(i) => {
+            let m = &mut ctx.cases.modals[i];
+            m.case.stiffness = stiffness;
+            m.case.stiffness_from = predecessor.map(|id| Id(id.to_string()));
+            m.initial_line = rec.record.line;
+            true
+        }
+        Kind::Spectrum(_) => {
+            if let Some(predecessor) = predecessor {
+                rec.unknown_value("INITCOND", predecessor, &mut ctx.report);
+            }
+            false
+        }
+        Kind::History(_) | Kind::Buckling(_) => unreachable!(),
+    };
+    if !supports_unstressed && stiffness == CaseStiffness::Unstressed && ctx.model.p_delta.is_some()
+    {
         ctx.report.drop(
             "case.unstressed",
             "INITCOND \"NONE\" under P-Delta",
@@ -349,31 +747,48 @@ fn start(ctx: &mut Ctx, rec: &mut Rec, name: &str) {
         return;
     };
     // A nonlinear case's mass "from the previous case" (the program's own spelling): no effect on a static case.
-    if m == "Previous" {
+    if m == "Previous" && matches!(kind, Kind::Static(_) | Kind::Staged(_)) {
         return;
     }
-    if ctx.options.default_source() == Some(m) {
-        return;
-    }
-    if ctx.options.has_source(m) {
-        ctx.report.drop(
-            "case.mass-source.other",
-            &format!("MASSSOURCE \"{m}\""),
-            "OSAB has one mass source: the default one used",
-            Some(name),
-        );
-    } else {
+    if !ctx.options.has_source(m) {
         rec.unknown_value("MASSSOURCE", m, &mut ctx.report);
+        return;
+    }
+    match kind {
+        Kind::Modal(i) if ctx.options.sources.len() > 1 => {
+            ctx.cases.modals[i].case.mass_source = Some(Id(m.to_string()));
+        }
+        _ => {}
     }
 }
 
 /// `LOADPAT "pat" SF f` of a linear static case; an acceleration load is reported.
 fn static_loads(ctx: &mut Ctx, rec: &mut Rec, ci: usize) {
-    // A nonlinear static case names a modal case on its type's line (`MODALCASE "Modal"`, measured in the
-    // program's text, study S1): it has no effect on a static case's own loads.
+    // A nonlinear static case names a modal case on its type's line (`MODALCASE "Modal"`):
+    // it has no effect on a static case's own loads.
     rec.take_text("MODALCASE");
-    // Its P-Delta (`NLGEOMTYPE "PDelta"`): reported by its rule, the case stays linear.
-    rec.choose("NLGEOMTYPE", &mut ctx.report);
+    if rec.has("NLGEOMTYPE") {
+        let case = &mut ctx.model.load_cases[ci];
+        match rec.choose("NLGEOMTYPE", &mut ctx.report) {
+            Some(value @ ("PDelta" | "LargeDispl")) => {
+                // The cracked option may be on a later record of this case.
+                let geometry = p_delta_geometry(
+                    &mut ctx.report,
+                    &case.id.0,
+                    value == "LargeDispl",
+                    case.nonlinear.is_some() && !rec.cracked_controls,
+                    true,
+                );
+                if let Some(nonlinear) = &mut case.nonlinear {
+                    nonlinear.geometry = geometry;
+                }
+            }
+            Some(_) => {}
+            None => {
+                ctx.cases.left.insert(case.id.0.clone());
+            }
+        }
+    }
     // Each SF belongs to the ACCEL or LOADPAT before it.
     rec.group_by(&["ACCEL", "LOADPAT"]);
     if let Some(dir) = rec.take_text("ACCEL") {
@@ -407,7 +822,7 @@ fn static_loads(ctx: &mut Ctx, rec: &mut Rec, ci: usize) {
 fn modal(ctx: &mut Ctx, rec: &mut Rec, mi: usize) {
     let report = &mut ctx.report;
     if let Some(n) = rec.take_number("MAXMODES", &ctx.units, report) {
-        ctx.cases.modals[mi].modes = n.max(0.0).round() as usize;
+        ctx.cases.modals[mi].case.modes = n.max(0.0).round() as usize;
     }
     for key in ["EIGENSHIFTFREQ", "EIGENCUTOFF"] {
         if let Some(v) = rec
@@ -422,7 +837,7 @@ fn modal(ctx: &mut Ctx, rec: &mut Rec, mi: usize) {
             );
         }
     }
-    let ritz = ctx.cases.modals[mi].kind == ModalType::Ritz;
+    let ritz = ctx.cases.modals[mi].case.kind == ModalType::Ritz;
     // Each MAXCYC belongs to the start (ACCEL or LOADPAT) before it.
     rec.group_by(&["ACCEL", "LOADPAT"]);
     loop {
@@ -433,7 +848,7 @@ fn modal(ctx: &mut Ctx, rec: &mut Rec, mi: usize) {
             loads: None,
         };
         if rec.has("ACCEL") {
-            let Some(v) = rec.choose("ACCEL", &mut ctx.report) else {
+            let Some(v) = rec.choose_or_drop("ACCEL", &mut ctx.report) else {
                 // A start not read: its own cycles go with it.
                 rec.take_number("MAXCYC", &ctx.units, &mut ctx.report);
                 continue;
@@ -471,7 +886,7 @@ fn modal(ctx: &mut Ctx, rec: &mut Rec, mi: usize) {
                 1,
             );
         } else if start.accel.is_some() || start.pattern.is_some() {
-            ctx.cases.modals[mi].starts.push(start);
+            ctx.cases.modals[mi].case.starts.push(start);
         }
     }
     rec.end_groups();
@@ -482,21 +897,12 @@ fn modal(ctx: &mut Ctx, rec: &mut Rec, mi: usize) {
 /// factor, missing: 1), `MODALDAMPTYPE "Constant"` with `CONSTDAMP`, and `ECCENRATIOTYPICAL`.
 fn spectrum(ctx: &mut Ctx, rec: &mut Rec, si: usize) {
     if let Some(m) = rec.take_text("MODALCASE") {
-        ctx.cases.spectra[si].modal = m.to_string();
+        ctx.cases.spectra[si].case.modal = Some(Id(m.to_string()));
     }
     // FUNC, SF and ANGLE belong to the ACCEL before them.
     rec.group_by(&["ACCEL"]);
     while rec.has("ACCEL") {
-        let dir = match rec.choose("ACCEL", &mut ctx.report) {
-            Some("U1") => Some(Accel::X),
-            Some("U2") => Some(Accel::Y),
-            Some("U3") => Some(Accel::Z),
-            Some(v) => {
-                rec.unknown_value("ACCEL", v, &mut ctx.report);
-                None
-            }
-            None => None,
-        };
+        let dir = dynamic_accel(rec, &mut ctx.report);
         let function = rec.take_text("FUNC").map(str::to_string);
         let scale = rec
             .take_number_as("SF", Dim::Accel, &ctx.units, &mut ctx.report)
@@ -505,8 +911,8 @@ fn spectrum(ctx: &mut Ctx, rec: &mut Rec, si: usize) {
             .take_number("ANGLE", &ctx.units, &mut ctx.report)
             .unwrap_or(0.0);
         let name = ctx.cases.spectra[si].case.id.0.clone();
-        // No function: what the program writes for a load whose function it did not read (measured
-        // 2026-11-20); the load adds nothing.
+        // No function: what the program writes for a load whose function it did not read;
+        // the load adds nothing.
         let Some(function) = function else {
             ctx.report.drop(
                 "case.spectrum.no-function",
@@ -561,12 +967,17 @@ fn spectrum(ctx: &mut Ctx, rec: &mut Rec, si: usize) {
     if let Some(f) = rec.take_number("DIRSF", &ctx.units, report) {
         c.abs_factor = f;
     }
-    rec.choose("MODALDAMPTYPE", report);
+    if let Some(kind) = rec
+        .choose("MODALDAMPTYPE", report)
+        .filter(|v| *v != "Constant")
+    {
+        rec.unknown_value("MODALDAMPTYPE", kind, report);
+    }
     if let Some(d) = rec.take_number("CONSTDAMP", &ctx.units, report) {
         c.damping = d;
     }
     if let Some(e) = rec.take_number("ECCENRATIOTYPICAL", &ctx.units, report) {
-        // The program takes the ratio's size: -0.05 gives the results of 0.05 (measured 2026-11-27).
+        // The program takes the ratio's size: -0.05 gives the results of 0.05.
         c.eccentricity = e.abs();
         if e < 0.0 {
             let id = c.id.0.clone();
@@ -574,6 +985,18 @@ fn spectrum(ctx: &mut Ctx, rec: &mut Rec, si: usize) {
                 "spectrum case {id}: eccentricity ratio {e} read as {}: the program that wrote the file takes its size",
                 e.abs()
             ));
+        }
+    }
+}
+
+pub(super) fn dynamic_accel(rec: &mut Rec, report: &mut crate::Report) -> Option<Accel> {
+    match rec.choose_or_drop("ACCEL", report)? {
+        "U1" => Some(Accel::X),
+        "U2" => Some(Accel::Y),
+        "U3" => Some(Accel::Z),
+        v => {
+            rec.unknown_value_dropped("ACCEL", v, report);
+            None
         }
     }
 }
@@ -629,11 +1052,30 @@ pub(super) fn combo(ctx: &mut Ctx, rec: &mut Rec) {
     rec.end_groups();
 }
 
-/// The modal case kept, the spectrum cases on it with the functions they use, then the combinations:
+/// Cracked cases that the import makes linear: the modal and buckling cases on their stiffness are on the model's.
+pub(super) fn not_on_cracked(ctx: &mut Ctx, linear: &[Id]) {
+    let modals = (ctx.cases.modals.iter_mut()).map(|m| (&m.case.id, &mut m.case.stiffness_from));
+    let buckling =
+        (ctx.cases.buckling.iter_mut()).map(|b| (&b.case.id, &mut b.case.stiffness_from));
+    for (id, from) in modals.chain(buckling) {
+        if let Some(cracked) = from.take_if(|from| linear.contains(from)) {
+            ctx.report
+                .note(crate::core::cracking::on_the_models_stiffness(id, &cracked));
+        }
+    }
+}
+
+pub(super) fn remove_unsupported_static(ctx: &mut Ctx) {
+    ctx.model
+        .load_cases
+        .retain(|case| !ctx.cases.left.contains(&case.id.0));
+}
+
+/// Modal cases, spectrum cases with the functions they use, then combinations:
 /// those naming a case or combination left out (or not in the file) are left out too and reported; the
 /// rest go into the model in the file's order.
 pub(super) fn finish(ctx: &mut Ctx) {
-    let modals = std::mem::take(&mut ctx.cases.modals);
+    validate_time_functions(ctx);
     let mut spectra = std::mem::take(&mut ctx.cases.spectra);
     // Functions OSAB cannot hold as given (a table without points or with periods not increasing, a code
     // spectrum without its values, such as a KDS one with S 0), with the cases using them.
@@ -662,7 +1104,7 @@ pub(super) fn finish(ctx: &mut Ctx) {
             )
         });
     }
-    // The program reads no TL of a KDS function from a text: it takes 5 s (measured 2026-11-26, twice).
+    // The program reads no TL of a KDS function from a text: it takes 5 s.
     let mut moved = 0;
     for k in functions.iter_mut().filter_map(|f| f.kds41_17_00.as_mut()) {
         if k.tl != 5.0 {
@@ -707,39 +1149,9 @@ pub(super) fn finish(ctx: &mut Ctx) {
             );
         }
     }
-    // The modal case: the one most spectrum cases use, else the first that converts.
-    let converts =
-        |m: &ModalCase| m.modes > 0 && (m.kind == ModalType::Eigen || !m.starts.is_empty());
-    let uses = |m: &ModalCase| spectra.iter().filter(|s| s.ok && s.modal == m.id.0).count();
-    let mut kept: Option<&ModalCase> = None;
-    for m in modals.iter().filter(|m| converts(m)) {
-        if kept.is_none_or(|k| uses(m) > uses(k)) {
-            kept = Some(m);
-        }
-    }
-    for m in &modals {
-        if !converts(m) {
-            let (what, effect) = if m.modes == 0 {
-                ("a modal case with no modes", "left out")
-            } else {
-                (
-                    "a Ritz case without starting loads",
-                    "it gives no vectors: left out",
-                )
-            };
-            ctx.report
-                .drop("case.modal.empty", what, effect, Some(&m.id.0));
-        } else if kept.is_some_and(|k| k.id != m.id) {
-            ctx.report.drop(
-                "case.modal.more",
-                "modal cases besides the one kept",
-                "OSAB has one modal case (the one most spectrum cases use): left out with its spectrum cases",
-                Some(&m.id.0),
-            );
-        }
-    }
-    ctx.model.modal = kept.cloned();
-    // Spectrum cases on the modal case kept.
+    order_static_cases(&mut ctx.model, &mut ctx.report);
+    finish_modals(ctx);
+    let first = ctx.model.first_modal().map(|m| m.id.clone());
     let mut runs: HashSet<String> = ctx
         .model
         .load_cases
@@ -747,11 +1159,11 @@ pub(super) fn finish(ctx: &mut Ctx) {
         .map(|c| c.id.0.clone())
         .collect();
     let mut used: HashSet<String> = HashSet::new();
-    for s in spectra {
+    for mut s in spectra {
         if !s.ok {
             continue; // reported with what it uses
         }
-        if kept.map(|k| k.id.0.as_str()) != Some(s.modal.as_str()) {
+        if ctx.model.modal_of(&s.case).is_none() {
             ctx.report.drop(
                 "case.spectrum.modal",
                 "response spectrum cases on a modal case left out",
@@ -759,6 +1171,9 @@ pub(super) fn finish(ctx: &mut Ctx) {
                 Some(&s.case.id.0),
             );
             continue;
+        }
+        if s.case.modal == first {
+            s.case.modal = None;
         }
         if s.case.loads.is_empty() {
             ctx.report.note(format!(
@@ -771,20 +1186,30 @@ pub(super) fn finish(ctx: &mut Ctx) {
         runs.insert(s.case.id.0.clone());
         ctx.model.spectrum_cases.push(s.case);
     }
-    let unused = functions.iter().filter(|f| !used.contains(&f.id.0)).count();
-    if unused > 0 {
-        ctx.report.ignore(
-            "function.unused",
-            "a spectrum function no converted case uses: no effect",
-            unused,
-        );
-    }
+    let unused_spectra = functions.iter().filter(|f| !used.contains(&f.id.0)).count();
     ctx.model.spectrum_functions = functions
         .into_iter()
         .filter(|f| used.contains(&f.id.0))
         .collect();
+    super::history::finish_cases(ctx);
+    retain_used_time_functions(ctx, unused_spectra);
+}
+
+/// After staged cases are resolved and validated: settle load combinations and case counts.
+pub(super) fn finish_combos(ctx: &mut Ctx) {
+    let mut runs: HashSet<String> = ctx
+        .model
+        .load_cases
+        .iter()
+        .map(|c| c.id.0.clone())
+        .collect();
+    runs.extend(ctx.model.spectrum_cases.iter().map(|c| c.id.0.clone()));
+    runs.extend(ctx.model.history_cases.iter().map(|c| c.id.0.clone()));
+    combos(ctx, &runs);
+    crate::core::on_cracked::combinations(&mut ctx.model, &mut ctx.report);
+    ctx.model.tidy_case_set();
     for (k, n) in [
-        ("modal cases", usize::from(ctx.model.modal.is_some())),
+        ("modal cases", ctx.model.modal_cases().len()),
         ("spectrum cases", ctx.model.spectrum_cases.len()),
         ("spectrum functions", ctx.model.spectrum_functions.len()),
     ] {
@@ -792,7 +1217,103 @@ pub(super) fn finish(ctx: &mut Ctx) {
             ctx.report.count(k, n);
         }
     }
-    combos(ctx, &runs);
+}
+
+fn retain_used_time_functions(ctx: &mut Ctx, unused_spectra: usize) {
+    let used: HashSet<_> = ctx
+        .model
+        .history_cases
+        .iter()
+        .flat_map(|case| &case.loads)
+        .filter_map(|load| load.function.as_ref())
+        .collect();
+    let read = ctx.model.time_functions.len();
+    ctx.model.time_functions.retain(|f| used.contains(&f.id));
+    let kept = ctx.model.time_functions.len();
+    let unused_time = ctx.cases.unused_time_functions + read - kept;
+    let reason = match (unused_spectra > 0, unused_time > 0) {
+        (true, true) => "a spectrum or time function no converted case uses: no effect",
+        (true, false) => "a spectrum function no converted case uses: no effect",
+        (false, true) => "a time function no converted case uses: no effect",
+        (false, false) => "",
+    };
+    if unused_spectra + unused_time > 0 {
+        ctx.report
+            .ignore("function.unused", reason, unused_spectra + unused_time);
+    }
+    if kept > 0 {
+        ctx.report.count("time functions", kept);
+    }
+}
+
+fn finish_modals(ctx: &mut Ctx) {
+    let model = &mut ctx.model;
+    if model.p_delta.is_none() {
+        for c in &mut model.load_cases {
+            c.stiffness = CaseStiffness::Model;
+        }
+    }
+    let gives_stiffness: HashSet<_> = model
+        .load_cases
+        .iter()
+        .filter(|c| c.nonlinear.is_some() || c.cracked.is_some())
+        .map(|c| &c.id)
+        .collect();
+    for RawModal {
+        mut case,
+        initial_line,
+    } in std::mem::take(&mut ctx.cases.modals)
+    {
+        if let Some(id) = &case.stiffness_from {
+            if !gives_stiffness.contains(id) && ctx.cases.cracked_names.contains(&id.0) {
+                ctx.report.drop(
+                    "case.modal.initial",
+                    "modal cases starting from a long-term cracked case",
+                    "that case is the linear sum of its loads here: left out",
+                    Some(&case.id.0),
+                );
+                continue;
+            }
+            if !gives_stiffness.contains(id) {
+                ctx.report.unknown(
+                    initial_line,
+                    "value",
+                    "LOAD CASES",
+                    "LOADCASE",
+                    "INITCOND",
+                    &id.0,
+                    "default used",
+                );
+                case.stiffness_from = None;
+            }
+        }
+        if case.modes == 0 {
+            ctx.report.drop(
+                "case.modal.empty",
+                "a modal case with no modes",
+                "left out",
+                Some(&case.id.0),
+            );
+        } else if case.kind == ModalType::Ritz && case.starts.is_empty() {
+            ctx.report.drop(
+                "case.modal.empty",
+                "a Ritz case without starting loads",
+                "it gives no vectors: left out",
+                Some(&case.id.0),
+            );
+        } else {
+            if model.p_delta.is_none() {
+                case.stiffness = CaseStiffness::Model;
+            }
+            model.modal_cases.push(case);
+        }
+    }
+    // A lone modal case using the default source needs no mass source reference.
+    if let ([case], Some(default)) = (&mut model.modal_cases[..], model.mass_sources.first()) {
+        if case.mass_source == default.id {
+            case.mass_source = None;
+        }
+    }
 }
 
 fn combos(ctx: &mut Ctx, runs: &HashSet<String>) {
@@ -847,6 +1368,7 @@ fn combos(ctx: &mut Ctx, runs: &HashSet<String>) {
         ctx.model.load_combinations.push(LoadCombination {
             id: Id(c.name.clone()),
             kind: c.kind.expect("a combination with a type"),
+            of: None,
             items: c
                 .items
                 .iter()

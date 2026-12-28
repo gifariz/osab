@@ -23,9 +23,9 @@ pub fn repo() -> PathBuf {
 }
 
 /// Repository files under `dir` (recursively) with one of these extensions (`$et`, `e2k`, ...), sorted: those
-/// git tracks or would add (not ignored), so files that lie in a local folder (`checks/.csi`, a run's
-/// work folder) do not change what a test reads. Without git, every file under `dir`. A new file counts as soon as
-/// it is there: a private text (a real project's model) must never lie un-ignored under `tests/` or `checks/`.
+/// git tracks or would add (not ignored), so files that lie in a local folder
+/// do not change what a test reads. Without git, every file under `dir`. A new file counts as soon as
+/// it is there.
 pub fn files_with(dir: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let has_ext = |p: &Path| {
         p.extension()

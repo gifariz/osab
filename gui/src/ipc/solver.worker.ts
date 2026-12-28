@@ -4,15 +4,18 @@
 // here: the page gets their summary and asks for a kind of each case it shows ("kind", with the case's index and
 // the kind) and, when the summary leaves a mode's shape out, for the shape ("mode", with the mode's index).
 
-import type { ResultKind, Results } from "../model/types";
-import { casePart, summarize } from "./resultCases";
+import type { EnvelopeKind, ResultKind, Results } from "../model/types";
+import { casePart, historiesOf, stepTableOf, summarize } from "./resultCases";
 import wasmUrl from "./osab.wasm?url";
 import { WasmSolver, type Reply, type SolverCommand } from "./wasm";
 
+/** What the page asks the worker: a solver command, or a part of the last run's results. */
+export type WorkerCommand = SolverCommand | "kind" | "mode" | "delete" | "steps" | "histories";
+
 export interface SolverRequest {
   id: number;
-  command: SolverCommand | "kind" | "mode" | "delete";
-  /** The model; for "kind", the case's index and the kind; for "mode", the mode's index; for "delete", the cases' indices and whether the modal results go. */
+  command: WorkerCommand;
+  /** The model; for "kind", the case's index and the kind; for "mode", the mode's index; for "delete", the cases' indices and whether the modal results go; for "steps" and "histories", the case's index (and the monitors). */
   model: unknown;
   /** Size limit for `analyze` (analysis joints; 0: none). */
   maxJoints: number;
@@ -45,8 +48,20 @@ async function answer({ command, model, maxJoints }: SolverRequest): Promise<Rep
     const c = last?.cases[index];
     return c ? { ok: casePart(c, kind) } : { error: { kind: "no_results", message: "no results for this case" } };
   }
+  if (command === "steps" || command === "histories") {
+    // A case with steps: its step table, or its histories (chosen monitors), from the run's `case_steps`.
+    const { index, monitors } = model as { index: number; monitors?: string[] };
+    try {
+      const out = last && (command === "steps" ? stepTableOf(last, index) : historiesOf(last, index, monitors));
+      return out ? { ok: out } : { error: { kind: "no_results", message: "this case has no steps" } };
+    } catch (e) {
+      return { error: { kind: "no_results", message: String(e instanceof Error ? e.message : e) } };
+    }
+  }
   if (command === "mode") {
-    const m = last?.modal?.modes[model as number];
+    // A mode of the first modal case (its index), or { index, other } of the other-th one after it.
+    const which = model as number | { index: number; other: number };
+    const m = typeof which === "number" ? last?.modal?.modes[which] : last?.other_modal?.[which.other]?.modes[which.index];
     return m ? { ok: m.shape } : { error: { kind: "no_results", message: "no shape for this mode" } };
   }
   let solver: WasmSolver;
@@ -56,10 +71,53 @@ async function answer({ command, model, maxJoints }: SolverRequest): Promise<Rep
     module = null;
     return { error: { kind: "load", message: String(e) } };
   }
-  const reply = solver.call(command, model, maxJoints);
+  const payload =
+    command === "acceptance"
+      ? last
+        ? {
+            model,
+            results: {
+              cases: last.cases.map(({ id, combination, stopped, step, components, fiber_walls, story_drifts, pier_forces, links, frames }) => ({
+                id,
+                combination,
+                stopped,
+                step,
+                components,
+                fiber_walls,
+                story_drifts,
+                pier_forces,
+                links,
+                frames,
+              })),
+              case_steps: last.case_steps?.map(({ case: c, coordinate, rows }) => ({ case: c, coordinate, rows })),
+              notes: last.notes,
+            },
+          }
+        : null
+      : model;
+  if (command === "acceptance" && !payload) {
+    return { error: { kind: "no_results", message: "no results: run the analysis again" } };
+  }
+  const reply = solver.call(command, payload, maxJoints);
   if (solver.stopped) module = null;
   if (command === "analyze" && reply.ok) {
-    last = reply.ok as Results;
+    const raw = reply.ok as Results;
+    const directEnv = new Map<string, EnvelopeKind[]>();
+    const hcs = (model as { history_cases?: { id: string; type?: string; output?: { envelopes?: EnvelopeKind[] } }[] })?.history_cases ?? [];
+    for (const h of hcs) {
+      if (h.type === "direct" && h.output?.envelopes !== undefined) directEnv.set(h.id, h.output.envelopes);
+    }
+    last = directEnv.size
+      ? {
+          ...raw,
+          cases: raw.cases.map((c) => {
+            if (c.combination) return c;
+            const isBound = c.step === "max" || c.step === "min" || (c.saved !== undefined && "bound" in c.saved);
+            const env = isBound ? directEnv.get(c.id) : undefined;
+            return env !== undefined ? { ...c, envelopes: env } : c;
+          }),
+        }
+      : raw;
     return { ok: summarize(last) };
   }
   return reply;

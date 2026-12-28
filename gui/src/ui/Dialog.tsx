@@ -59,11 +59,22 @@ export function HelpButton() {
  * clicked comes to the front. A window opened from inside another (with `onClose`) is modal on top of it. While
  * points are picked in the view for it, it is hidden (its fields keep their values) and Esc ends the picking.
  */
-export function Dialog(props: { title: string; children: ReactNode; buttons?: ReactNode; wide?: boolean; onClose?: () => void }) {
+export function Dialog(props: { title: string; children: ReactNode; buttons?: ReactNode; wide?: boolean; onClose?: () => void; beforeClose?: () => boolean | Promise<boolean> }) {
   const win = useContext(WindowContext);
   const floating = !!win && !props.onClose;
-  const close = props.onClose ?? (() => (win ? useStore.getState().closeDialog(win.name) : useStore.getState().openDialog(null)));
+  const doClose = props.onClose ?? (() => (win ? useStore.getState().closeDialog(win.name) : useStore.getState().openDialog(null)));
+  const close = () => {
+    if (!props.beforeClose) {
+      doClose();
+      return;
+    }
+    void Promise.resolve(props.beforeClose()).then((ok) => {
+      if (ok) doClose();
+    });
+  };
   const picking = useStore((s) => s.pick !== null);
+  // Shown inactive (a dimmed title bar) unless it is the front window and the windows are active.
+  const active = useStore((s) => !floating || (s.windowActive && s.dialog === win?.name));
   const self = useRef({});
   const box = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ x: number; y: number } | null>(() => (floating && win ? (places.get(win.name) ?? null) : null));
@@ -80,7 +91,9 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open[open.length - 1] === self.current) {
+      // The front window's Esc, while it is active (or points are being picked for it, or it is modal on another).
+      const s = useStore.getState();
+      if (e.key === "Escape" && open[open.length - 1] === self.current && (!floating || s.windowActive || s.pick)) {
         e.stopPropagation();
         if (useStore.getState().pick) useStore.getState().cancelPick();
         else close();
@@ -88,7 +101,7 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [close]);
+  }, [close, floating]);
   /** This window to the front (and the last Esc closes). */
   const toFront = () => {
     const me = self.current;
@@ -96,7 +109,8 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
       open.splice(open.indexOf(me), 1);
       open.push(me);
     }
-    if (win && useStore.getState().dialog !== win.name) useStore.getState().focusDialog(win.name);
+    const s = useStore.getState();
+    if (win && (s.dialog !== win.name || !s.windowActive)) s.focusDialog(win.name);
   };
   /** Dragging the title bar moves the window (kept on screen). */
   const onTitleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -128,7 +142,7 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
   const frame = (
     <div
       ref={box}
-      className={`${props.wide ? "dialog wide" : "dialog"}${floating ? " floating" : ""}`}
+      className={`${props.wide ? "dialog wide" : "dialog"}${floating ? " floating" : ""}${active ? "" : " inactive"}`}
       role="dialog"
       aria-label={props.title}
       onPointerDownCapture={floating ? toFront : undefined}
@@ -166,7 +180,7 @@ export function Dialog(props: { title: string; children: ReactNode; buttons?: Re
 }
 
 /** A labelled number input that keeps the text while typing. */
-export function NumberField(props: { label: string; value: string; onChange(v: string): void; unit?: string; width?: number; name?: string; disabled?: boolean; title?: string }) {
+export function NumberField(props: { label: string; value: string; onChange(v: string): void; unit?: string; width?: number; name?: string; disabled?: boolean; title?: string; placeholder?: string }) {
   return (
     <label className="field" title={props.title}>
       <span className="field-label">{props.label}</span>
@@ -175,6 +189,7 @@ export function NumberField(props: { label: string; value: string; onChange(v: s
         aria-label={props.label}
         value={props.value}
         disabled={props.disabled}
+        placeholder={props.placeholder}
         style={props.width ? { width: props.width } : undefined}
         onChange={(e) => props.onChange(e.target.value)}
       />

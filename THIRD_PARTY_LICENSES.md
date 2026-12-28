@@ -9,18 +9,27 @@ Made by `python tools/third_party_licenses.py`; run it again when dependencies c
 
 ## npm packages (the app's user interface)
 
-9 packages: MIT (7), Apache-2.0 OR MIT (1), MIT OR Apache-2.0 (1).
+18 packages: MIT (12), OFL-1.1 (3), Apache-2.0 OR MIT (1), MIT OR Apache-2.0 (1), Apache-2.0 (1).
 
 | Library | Version | Licence |
 |---|---|---|
+| @fontsource/ibm-plex-mono | 5.3.2 | OFL-1.1 |
+| @fontsource/ibm-plex-sans | 5.3.1 | OFL-1.1 |
+| @fontsource/ibm-plex-sans-condensed | 5.3.1 | OFL-1.1 |
 | @tauri-apps/api | 2.12.4 | Apache-2.0 OR MIT |
 | @tauri-apps/plugin-dialog | 2.8.3 | MIT OR Apache-2.0 |
+| @types/dom-webcodecs | 0.1.19 | MIT |
 | @types/react | 19.3.0 | MIT |
+| @types/wicg-file-system-access | 2020.9.8 | MIT |
 | csstype | 3.2.3 | MIT |
+| gifenc | 1.0.3 | MIT |
+| mathjax | 3.2.2 | Apache-2.0 |
+| mp4-muxer | 5.2.2 | MIT |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
 | scheduler | 0.28.0 | MIT |
 | three | 0.186.1 | MIT |
+| webm-muxer | 5.1.4 | MIT |
 | zustand | 5.0.15 | MIT |
 
 ## Rust crates (solver, mesher, command line, web demo, desktop app)

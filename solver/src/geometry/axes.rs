@@ -14,7 +14,12 @@ pub type Axes = [Vec3; 3];
 const VERTICAL_TOL: f64 = 1e-3;
 
 pub fn local_axes(xi: Vec3, xj: Vec3, angle_deg: f64) -> Axes {
-    let e1 = normalize(sub(xj, xi));
+    local_axes_from_dir(sub(xj, xi), angle_deg)
+}
+
+/// Element local axes from the local-1 direction vector `dir` and rotation `angle_deg` about local 1.
+pub fn local_axes_from_dir(dir: Vec3, angle_deg: f64) -> Axes {
+    let e1 = normalize(dir);
     let horizontal = (e1[0] * e1[0] + e1[1] * e1[1]).sqrt();
     let (e2, e3) = if horizontal == 0.0 {
         // Plumb: local 2 is +X itself, square to local 1 exactly (made from it, it would turn by the

@@ -25,7 +25,8 @@ test("small building B54 matches every benchmark value", async ({ page }) => {
   const forces = page.getByTestId("table-forces");
   await expect(forces.locator("tbody tr").first()).toBeVisible();
   const total = Number((await dlg.getByText(/^\d+ rows$/).textContent())!.split(" ")[0]);
-  expect(total).toBeGreaterThan(5000);
+  // 4242 rows at the frames' output stations (beams at most 0.5 m apart, columns 3).
+  expect(total).toBeGreaterThan(3000);
   expect(await forces.locator("tbody tr:not(.spacer)").count()).toBeLessThan(200);
   await dlg.locator(".table-wrap").evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
   await expect(forces.locator("tbody tr:not(.spacer)").last()).toBeInViewport();

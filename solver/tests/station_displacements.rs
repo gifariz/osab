@@ -4,9 +4,20 @@
 
 use std::path::Path;
 
-use osab_solver::model::{FrameKind, FrameLoad, LoadCase, LoadDir, Model, Node, NodeLoad};
+use osab_solver::model::{
+    FrameKind, FrameLoad, LoadCase, LoadDir, Model, Node, NodeLoad, OutputStations,
+};
 use osab_solver::results::CaseResults;
 use osab_solver::{analyze, Id};
+
+/// Every frame without stations of its own given 11 (the points these deflection checks read: the clear
+/// length's tenths), whatever the default.
+fn eleven(m: &mut Model) {
+    for f in &mut m.frames {
+        f.output_stations
+            .get_or_insert(OutputStations::MinNumber(11));
+    }
+}
 
 /// The model (one load case, as analysed) with every frame member split at its stations.
 /// Returns the split model and the checks: (new node, original element, x along the member).
@@ -151,12 +162,13 @@ fn station_displacements_match_split_members() {
         }
         // Load patterns written into the cases, so that each case holds its loads (cases with user wind
         // loads, which the analysis turns into joint loads, are left out).
-        let (model, _) = Model::from_json(&text)
+        let (mut model, _) = Model::from_json(&text)
             .unwrap()
             .with_patterns()
             .unwrap()
             .into_owned()
             .oriented();
+        eleven(&mut model);
         for case in model.load_cases.iter().filter(|c| c.wind_loads.is_empty()) {
             let mut one = model.clone();
             one.load_cases = vec![case.clone()];
@@ -166,7 +178,8 @@ fn station_displacements_match_split_members() {
             one.spectrum_cases.clear();
             // (Split members would have another geometric stiffness; see the P-Delta test below.)
             one.p_delta = None;
-            let res = analyze(&one).unwrap();
+            let res =
+                analyze(&one).unwrap_or_else(|e| panic!("{} case {}: {e}", dir.display(), case.id));
             let res = &res.cases[0];
             let (split_model, checks) = split(&one, case, res);
             let split_res = analyze(&split_model).unwrap();
@@ -204,7 +217,8 @@ fn station_displacements_match_split_members() {
 const MAT_SEC: &str = r#""materials": [{"id": "m", "E": 200e6, "G": 80e6}],
     "sections": [{"id": "s", "A": 0.01, "I22": 5e-5, "I33": 2e-4, "J": 1e-5, "As2": 0.004, "As3": 0.006}],
     "nodes": [{"id": "1", "x": 0}, {"id": "2", "x": 6}],
-    "frames": [{"id": "1", "type": "frame", "nodes": ["1", "2"], "material": "m", "section": "s"}]"#;
+    "frames": [{"id": "1", "type": "frame", "nodes": ["1", "2"], "material": "m", "section": "s",
+        "output_stations": {"min_number": 11}}]"#;
 
 fn station(json_rest: &str, x: f64) -> osab_solver::results::Station {
     let model = Model::from_json(&format!("{{{MAT_SEC}, {json_rest}}}")).unwrap();
@@ -321,7 +335,7 @@ fn cantilever_deflection_along_member_with_shear() {
 }
 
 /// OpenSees reference: every frame member split at the stations
-/// (tests/benchmarks/*/opensees_stations.json, made by checks/opensees_run.py --stations).
+/// (tests/benchmarks/*/opensees_stations.json).
 #[test]
 fn station_displacements_match_opensees() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/benchmarks");
@@ -332,8 +346,9 @@ fn station_displacements_match_opensees() {
         };
         let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
         let values = reference["values"].as_array().unwrap();
-        let model =
+        let mut model =
             Model::from_json(&std::fs::read_to_string(dir.join("model.json")).unwrap()).unwrap();
+        eleven(&mut model);
         let res = analyze(&model).unwrap();
         let largest = values
             .iter()

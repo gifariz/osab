@@ -157,8 +157,7 @@ pub(super) fn kds_across_torsion(
         f
     };
     // Each level's own exposure (a user exposure width's when given): the across-wind load times its depth over the
-    // building's D, the torsion times the square of its width over the building's B (study S7: setbacks and user
-    // widths alike).
+    // building's D, the torsion times the square of its width over the building's B.
     let ratio = |e: &Exposed| {
         let r = |u: f64, v: f64| if v > 0.0 { u / v } else { 1.0 };
         (r(e.depth, pick.depth), r(e.width, pick.width))

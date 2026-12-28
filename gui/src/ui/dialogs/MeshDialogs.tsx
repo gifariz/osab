@@ -2,12 +2,16 @@
 // Assign > Area Mesh Options, Assign > Floor Meshing Option (*Include in mesh*), Select > Object
 // Type and View > Show Object Types.
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { t, tn, type Key } from "../../i18n";
 import { setAreaMesh } from "../../model/areaOps";
 import { AREA_TYPES, DEFAULT_ANGLE_LIMITS, FRAME_TYPES, angleLimitsOf, idsOfType, type AreaType, type FrameType } from "../../model/objectTypes";
-import { defaultMeshSize, setAngleLimits, setBeamTorsionFactor, setInMesh, setMeshSettings, setSpecial } from "../../model/ops";
+import {
+  defaultMeshSize, setAngleLimits, comparisonRulesOn, comparisonState, setBeamTorsionFactor, setComparisonRules, setInMesh,
+  setMeshSettings, setSlabElement, setSpecial, setWallElement,
+} from "../../model/ops";
+import { asWritten } from "../../model/readBack";
 import type { AreaMesh, FloorMesh, MeshSettings } from "../../model/types";
 import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
@@ -48,8 +52,9 @@ export function MeshSettingsDialog() {
     if (!isDefault(fs)) out.floor_size = fs;
     if (!isDefault(ws)) out.wall_size = ws;
     if (!refine) out.refine = false;
-    // Defaults need no settings in the file.
-    const mesh = Object.keys(out).length ? out : null;
+    // Defaults need no settings in the file; those it gives stay.
+    const written = asWritten(model.mesh, out, { floor: "general", floor_size: size0, wall_size: size0, refine: true });
+    const mesh = Object.keys(written).length || (model.mesh && !Object.keys(model.mesh).length) ? written : null;
     const same = JSON.stringify(mesh ?? undefined) === JSON.stringify(model.mesh);
     if (same || useStore.getState().edit((m) => setMeshSettings(m, mesh))) close();
   };
@@ -100,27 +105,83 @@ export function AngleLimitsDialog() {
 }
 
 /**
- * Options > Beam Torsion (a model setting): a factor on concrete beams whose section's torsion modifier is 1,
- * times the frame's own torsion modifier; other sections and other materials keep their torsion.
+ * Analyze > Other Options: analysis settings (kept in the model) that have no window of their own, one section each. First the
+ * beam torsion factor: a factor on concrete beams whose section's torsion modifier is 1, times the frame's own
+ * torsion modifier; other sections and other materials keep their torsion. Then the comparison rules as one box
+ * (`model/ops/comparison.ts`): checking sets every rule, unchecking clears every one; a model with only some of them
+ * (or the chord over the flexible length) shows the box as mixed with the list of those on, and is written as it is
+ * unless the box is changed.
  */
-export function BeamTorsionDialog() {
+export function OtherOptionsDialog() {
   const model = useStore((s) => s.model);
   const [on, setOn] = useState(model.beam_torsion_factor !== undefined);
   const [factor, setFactor] = useState(inputNumber(model.beam_torsion_factor ?? 0.1));
+  const wasCompare = comparisonState(model);
+  const [compare, setCompare] = useState(wasCompare);
+  const rulesOn = comparisonRulesOn(model);
+  const wasWall = model.wall_element === "simplified";
+  const wasSlab = model.slab_element === "simplified";
+  const [wallEl, setWallEl] = useState(wasWall);
+  const [slabEl, setSlabEl] = useState(wasSlab);
+  const box = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (box.current) box.current.indeterminate = compare === "mixed";
+  });
   const [error, setError] = useState("");
   const ok = () => {
     const k = on ? parseNumber(factor) : null;
     if (on && (k === null || !(k > 0))) return setError(t("err.beamTorsion"));
-    if ((k ?? undefined) === model.beam_torsion_factor) return close();
-    if (useStore.getState().edit((m) => setBeamTorsionFactor(m, k))) close();
+    const rules = compare === wasCompare;
+    const wallSame = wallEl === wasWall;
+    const slabSame = slabEl === wasSlab;
+    if ((k ?? undefined) === model.beam_torsion_factor && rules && wallSame && slabSame) return close();
+    const edit = (m: typeof model) => {
+      let out = (k ?? undefined) === m.beam_torsion_factor ? m : setBeamTorsionFactor(m, k);
+      if (!rules) out = setComparisonRules(out, compare === "on");
+      if (!wallSame) out = setWallElement(out, wallEl);
+      if (!slabSame) out = setSlabElement(out, slabEl);
+      return out;
+    };
+    if (useStore.getState().edit(edit)) close();
   };
   return (
-    <Dialog title={t("bt.title")} buttons={<OkCancel ok={ok} />}>
+    <Dialog title={t("oo.title")} buttons={<OkCancel ok={ok} />}>
+      <p className="hint">{t("oo.hint")}</p>
+      <h4>{t("bt.title")}</h4>
       <label className="check">
         <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> {t("bt.on")}
       </label>
       <NumberField label={t("bt.factor")} value={factor} onChange={setFactor} width={70} disabled={!on} />
       <p className="hint">{t("bt.hint")}</p>
+      <h4>{t("oo.rules")}</h4>
+      <label className="check">
+        <input
+          ref={box}
+          type="checkbox"
+          checked={compare === "on"}
+          onChange={(e) => setCompare(e.target.checked ? "on" : "off")}
+        />{" "}
+        {t("oo.compare")}
+      </label>
+      <p className="hint">{t("oo.compareHint")}</p>
+      {compare === "mixed" && (
+        <div className="hint note" data-testid="comparison-mixed">
+          <p>{t("oo.compareMixed")}</p>
+          <ul>
+            {rulesOn.map((r) => (
+              <li key={r}>{t(`oo.rule.${r}` as Key)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={wallEl} onChange={(e) => setWallEl(e.target.checked)} /> {t("oo.wallElement")}
+      </label>
+      <p className="hint">{t("oo.wallElementHint")}</p>
+      <label className="check">
+        <input type="checkbox" checked={slabEl} onChange={(e) => setSlabEl(e.target.checked)} /> {t("oo.slabElement")}
+      </label>
+      <p className="hint">{t("oo.slabElementHint")}</p>
       {error && <p className="error">{error}</p>}
     </Dialog>
   );

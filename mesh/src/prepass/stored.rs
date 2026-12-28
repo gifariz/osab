@@ -24,7 +24,7 @@ use osab_solver::Error;
 
 use osab_solver::results::Meshed;
 
-use crate::build::{area_axes, model_tol, polygons_overlap};
+use crate::build::{area_axes, mesh_tol, polygons_overlap};
 use crate::geom::{self, Plane, P2};
 
 /// What the stored meshes added, to tell the results in objects again.
@@ -37,7 +37,7 @@ pub struct Stored {
 /// The model with every stored mesh expanded into its elements (see the module notes).
 pub fn expand(model: &Model) -> Result<(Model, Stored), Error> {
     let xyz: Vec<Vec3> = model.nodes.iter().map(coords).collect();
-    let tol = model_tol(&xyz);
+    let tol = mesh_tol(model, &xyz);
     let index: HashMap<&Id, usize> = model
         .nodes
         .iter()
@@ -305,11 +305,15 @@ fn push_elements(
             spandrel: a.spandrel.clone(),
             cracking: a.cracking,
             load_set: a.load_set.clone(),
+            wall_reinforcement: a.wall_reinforcement.clone(),
+            creep_reinforcement: a.creep_reinforcement.clone(),
+            hinges: a.hinges.clone(),
             diaphragm: a.diaphragm.clone(),
             opening: false,
             mesh: Some(AreaMesh::Word(AreaMeshWord::None)),
             edge_restraints: None,
             user_mesh: None,
+            object: None,
         });
         elements.push(MeshElement {
             id,

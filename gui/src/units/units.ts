@@ -1,6 +1,6 @@
 // Display units. Every model is stored and solved in one base unit system: kN, m, °C, with mass in t
 // (kN·s²/m) and time in s. The app shows and reads values in one of three display systems, SI, MKS
-// or US, each a fixed unit per quantity (docs/phases/UNITS_PLAN.md; the sets follow
+// or US, each a fixed unit per quantity (the sets follow
 // common defaults). Values are converted only on the way to and
 // from the screen, so switching systems never changes the model.
 
@@ -35,7 +35,10 @@ export type Quantity =
   | "lineSpring" // line spring: force/length per length
   | "lineRotSpring" // line spring about the axis: force·length/rad per length
   | "areaSpring" // area spring (subgrade modulus): force/length per area
-  | "acceleration" // spectrum case scale factors
+  | "velocity" // joint relative translational velocity
+  | "angularVelocity" // joint relative rotational velocity
+  | "acceleration" // spectrum case scale factors, joint relative translational acceleration
+  | "angularAcceleration" // joint relative rotational acceleration
   | "period"
   | "frequency"
   | "circularFrequency"
@@ -52,7 +55,7 @@ export const QUANTITIES: readonly Quantity[] = [
   "distance", "structureArea", "angle", "sectionLength", "sectionArea", "length3", "length4", "length6",
   "displacement", "rotation", "force", "forcePerLength", "forcePerArea", "moment", "momentPerLength",
   "temperature", "temperatureChange", "stress", "strain", "modulus", "transStiffness", "rotStiffness",
-  "lineSpring", "lineRotSpring", "areaSpring", "acceleration", "period", "frequency", "circularFrequency", "mass", "massPerVolume", "weight", "weightPerLength",
+  "lineSpring", "lineRotSpring", "areaSpring", "velocity", "angularVelocity", "acceleration", "angularAcceleration", "period", "frequency", "circularFrequency", "mass", "massPerVolume", "weight", "weightPerLength",
   "weightPerArea", "weightPerVolume", "rotationalInertia", "thermalCoefficient",
 ];
 
@@ -99,7 +102,10 @@ const SETS: Record<UnitSystem, Record<Quantity, Unit>> = {
     lineSpring: u("kN/m/m", kN / m ** 2, 3),
     lineRotSpring: u("kN·m/rad/m", kN, 3),
     areaSpring: u("kN/m³", kN / m ** 3, 3),
+    velocity: u("m/s", m, 5),
+    angularVelocity: u("rad/s", 1, 6),
     acceleration: u("m/s²", m, 5),
+    angularAcceleration: u("rad/s²", 1, 6),
     period: u("s", 1, 3),
     frequency: u("cyc/s", 1, 3),
     circularFrequency: u("rad/s", 1, 3),
@@ -138,7 +144,10 @@ const SETS: Record<UnitSystem, Record<Quantity, Unit>> = {
     lineSpring: u("tonf/m/m", tonf / m ** 2, 3),
     lineRotSpring: u("tonf·m/rad/m", tonf, 3),
     areaSpring: u("kgf/cm³", kgf / cm ** 3, 4),
+    velocity: u("m/s", m, 5),
+    angularVelocity: u("rad/s", 1, 6),
     acceleration: u("m/s²", m, 5),
+    angularAcceleration: u("rad/s²", 1, 6),
     period: u("s", 1, 3),
     frequency: u("cyc/s", 1, 3),
     circularFrequency: u("rad/s", 1, 3),
@@ -177,7 +186,10 @@ const SETS: Record<UnitSystem, Record<Quantity, Unit>> = {
     lineSpring: u("kip/in/in", kip / inch ** 2, 4),
     lineRotSpring: u("kip·in/rad/in", kip, 3),
     areaSpring: u("lb/in³", lb / inch ** 3, 3),
+    velocity: u("in/s", inch, 4),
+    angularVelocity: u("rad/s", 1, 6),
     acceleration: u("in/s²", inch, 3),
+    angularAcceleration: u("rad/s²", 1, 6),
     period: u("s", 1, 3),
     frequency: u("cyc/s", 1, 3),
     circularFrequency: u("rad/s", 1, 3),

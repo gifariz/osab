@@ -11,7 +11,7 @@ import type { AreaSection, Model } from "./types";
 const bench = (name: string): Model => normalizeModel(JSON.parse(readFileSync(new URL(`../../../tests/benchmarks/${name}/model.json`, import.meta.url), "utf8")));
 
 describe("deck sections", () => {
-  it("weigh their concrete per area plus the deck (the probe's filled deck: 2.4268 kN/m2)", () => {
+  it("weigh their concrete per area plus the deck (a filled deck: 2.4268 kN/m2)", () => {
     const m = bench("b73_deck_floors");
     const df = m.area_sections.find((s) => s.id === "DF")!;
     expect(deckConcrete(df.deck!)).toBeCloseTo(0.09875, 12);

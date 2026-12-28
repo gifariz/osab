@@ -35,7 +35,7 @@ export interface SelectionSlice {
   hover: PickRef | null;
   /** Objects to point out, e.g. the joint named in an "unstable" error. */
   highlight: Selection;
-  /** Objects hidden in the views (not saved in the model file). */
+  /** Objects hidden in the views (kept in the model file, `gui.hidden`). */
   hidden: Selection;
   /** The hidden objects before the last change of what is shown (Restore Previous Visibility). */
   prevHidden: Selection;

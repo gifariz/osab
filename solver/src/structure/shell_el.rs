@@ -9,7 +9,11 @@ use crate::model::{coords, Id, Model};
 
 /// A shell element (one per area in Phase 3a, 4 or 3 corners) and its global stiffness (6n x 6n,
 /// row-major).
+#[derive(Clone)]
 pub(crate) struct ShellEl {
+    /// Index of this element's area in `model.areas`.
+    pub(crate) area: usize,
+    pub(crate) fibers: Option<Box<super::fibers::FiberWall>>,
     pub(crate) nodes: Vec<usize>,
     pub(crate) shell: Shell,
     /// Global stiffness at the joints (with P-Delta from loads, its geometric stiffness included).
@@ -25,9 +29,11 @@ pub(crate) struct ShellEl {
     pub(crate) plated: bool,
 }
 
-/// The shell element of area `a` and its stiffness at the joints (`node_index`: each joint's index).
+/// The shell element of area `a` (index `area` in `model.areas`) and its stiffness at the joints
+/// (`node_index`: each joint's index).
 pub(crate) fn shell_element(
     model: &Model,
+    area: usize,
     a: &crate::model::Area,
     node_index: &HashMap<&Id, usize>,
 ) -> ShellEl {
@@ -58,20 +64,43 @@ pub(crate) fn shell_element(
         .enumerate()
         .map(|(k, p)| arm.as_ref().map_or(*p, |e| axes::add(*p, e[k])))
         .collect();
-    let shell = Shell::with_modifiers(
+    // Walls without the Poisson coupling (model-wide `wall_poisson` `off`): an element whose normal is at
+    // least the wall slope from vertical, as the mesh step tells walls from floors.
+    let wall = || {
+        let slope = axes::dot(ax[2], [0.0, 0.0, 1.0])
+            .abs()
+            .clamp(0.0, 1.0)
+            .acos()
+            .to_degrees();
+        slope >= model.wall_slope() - 1e-9
+    };
+    let material = match model.wall_poisson {
+        crate::model::WallPoisson::Off if wall() => mat.shell().without_poisson(),
+        _ => mat.shell(),
+    };
+    let fibers = super::fibers::FiberWall::new(model, a, &at);
+    let shell = Shell::build(
         sec.kind,
         &at,
         ax,
-        mat.shell(),
+        material,
         t,
         model.area_modifiers(a).stiffness(),
+        model.drilling_stiffness == crate::model::DrillingStiffness::On,
+        fibers.is_some(),
     );
+    let mut k = shell.k_global();
+    if let Some(w) = &fibers {
+        w.add_linear(&mut k);
+    }
     let k_global = match &arm {
-        Some(e) => crate::arms::stiffness(&shell.k_global(), e),
-        None => shell.k_global(),
+        Some(e) => crate::arms::stiffness(&k, e),
+        None => k,
     };
     ShellEl {
+        area,
         nodes,
+        fibers,
         k_global,
         shell,
         arm,
@@ -81,16 +110,36 @@ pub(crate) fn shell_element(
 }
 
 impl ShellEl {
+    pub(crate) fn scaled(&self, r: f64) -> Self {
+        let mut el = self.clone();
+        el.shell.scale(r);
+        for x in &mut el.k_global {
+            *x *= r
+        }
+        el
+    }
+
     /// The geometric stiffness at the joints (global) of the membrane forces the joint displacements
     /// `u` (all joints) give (see `Shell::geometric`).
     pub(crate) fn geometric(&self, u: &[f64]) -> Vec<f64> {
-        let mut ug: Vec<f64> = (0..NDF * self.nodes.len())
+        self.geometric_at(u, None)
+    }
+
+    pub(crate) fn geometric_at(&self, u: &[f64], forces: Option<&[f64]>) -> Vec<f64> {
+        let ug: Vec<f64> = (0..NDF * self.nodes.len())
             .map(|a| u[self.nodes[a / NDF] * NDF + a % NDF])
             .collect();
+        self.geometric_on(ug, forces)
+    }
+
+    pub(crate) fn geometric_on(&self, mut ug: Vec<f64>, forces: Option<&[f64]>) -> Vec<f64> {
         if let Some(e) = &self.arm {
             crate::arms::to_ends(&mut ug, e);
         }
-        let kg = self.shell.geometric(&ug);
+        let mut kg = self.shell.geometric(&ug);
+        if let Some(w) = &self.fibers {
+            w.add_geometric(&mut kg, &ug, forces);
+        }
         match &self.arm {
             Some(e) => crate::arms::stiffness(&kg, e),
             None => kg,
@@ -198,7 +247,20 @@ mod tests {
                             .enumerate()
                             .map(|(i, n)| (&n.id, i))
                             .collect();
-                        let sh = shell_element(&model, &model.areas[0], &index);
+                        let sh = shell_element(&model, 0, &model.areas[0], &index);
+                        let scaled = sh.scaled(0.8);
+                        let other = Model::from_json(&json.replace("25e6", "20e6")).unwrap();
+                        let rebuilt = shell_element(&other, 0, &other.areas[0], &index);
+                        let compare = |a: &[f64], b: &[f64]| {
+                            let peak = b.iter().map(|x| x.abs()).fold(0., f64::max);
+                            assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-13 * peak));
+                        };
+                        compare(&scaled.k_global, &rebuilt.k_global);
+                        let u: Vec<_> = (0..corners * 6).map(|i| (i as f64).sin()).collect();
+                        compare(
+                            scaled.shell.corner_forces(&u).as_flattened(),
+                            rebuilt.shell.corner_forces(&u).as_flattened(),
+                        );
                         let pos: Vec<[f64; 3]> = model.nodes.iter().map(coords).collect();
                         let what = format!("{kind}{ins} warp {w:e}, {corners} corners");
                         let (f, m) = rigid_leak(&pos, &sh.k_global);

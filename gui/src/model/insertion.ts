@@ -1,7 +1,7 @@
 // Insertion points (Assign > Frame / Shell > Insertion Point): where a frame's section or a shell sits
 // relative to its joints. The defaults of drawn objects: columns at 5 (middle centre), beams at 8 (top
 // centre), braces at 10 (centroid), floors at their top, walls at their middle, all without the stiffness
-// transform, so they move the drawing only (docs/phases/INSERTION_POINT_PLAN.md).
+// transform, so they move the drawing only.
 
 import { message, type Text } from "./messages";
 import { areaAxes, isFloor } from "./area";
@@ -30,7 +30,7 @@ function cleanFrameInsertion(i: FrameInsertion): FrameInsertion | null {
   return out;
 }
 
-/** Assign > Frame > Insertion Point: the same insertion point on these frames (null: the centroid). */
+/** Assign > Frame Assignments > Insertion Point: the same insertion point on these frames (null: the centroid). */
 export function setFrameInsertion(m: Model, frames: Id[], ins: FrameInsertion | null): Model {
   const set = new Set(frames);
   const value = ins && cleanFrameInsertion(ins);
@@ -43,7 +43,7 @@ export function setFrameInsertion(m: Model, frames: Id[], ins: FrameInsertion | 
   return model;
 }
 
-/** Assign > Shell > Insertion Point: the same insertion point on these areas (null: the middle). */
+/** Assign > Area Assignments > Insertion Point: the same insertion point on these areas (null: the middle). */
 export function setAreaInsertion(m: Model, areas: Id[], ins: AreaInsertion | null): Model {
   const set = new Set(areas);
   const value = ins && !isDefaultAreaInsertion(ins) ? { point: ins.point, ...(ins.transform ? { transform: true } : {}) } : null;

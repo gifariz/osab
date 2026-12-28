@@ -1,7 +1,7 @@
 // Pier and spandrel labels: named labels (Define), given to frames and areas (Assign > Pier Label /
 // Spandrel Label). The analysis makes a pier of the vertical walls and vertical frames with one pier label
 // at a story, a spandrel of the vertical walls and horizontal frames with one spandrel label, and reports
-// their forces (docs/phases/PIER_SPANDREL_PLAN.md); other objects keep the label but it does not count.
+// their forces; other objects keep the label but it does not count.
 
 import { EditError, checkNewId } from "./ops";
 import type { Id, Model, PierLabel, SpandrelLabel } from "./types";
@@ -44,10 +44,18 @@ export function setWallLabel(m: Model, kind: WallKind, oldId: Id | null, l: { id
   if (kind === "spandrel" && l.multi_story) next.multi_story = true;
   if (i >= 0) list[i] = next;
   else list.push(next);
-  if (oldId !== null && oldId !== id) {
-    for (const o of [...model.frames, ...model.areas]) if (o[kind] === oldId) o[kind] = id;
-  }
+  if (oldId !== null && oldId !== id) renameWallLabels(model, kind, new Map([[oldId, id]]));
   return model;
+}
+
+/** Gives everything that names a renamed label its new name (`names`: old to new, swaps included), in place: the
+ * frames and areas with it and, for piers, the capacities of the force acceptance checks. */
+export function renameWallLabels(model: Model, kind: WallKind, names: ReadonlyMap<Id, Id>): void {
+  for (const o of [...model.frames, ...model.areas]) {
+    const to = o[kind] && names.get(o[kind]!);
+    if (to) o[kind] = to;
+  }
+  if (kind === "pier") for (const c of model.acceptance?.checks ?? []) for (const p of c.piers ?? []) p.pier = names.get(p.pier) ?? p.pier;
 }
 
 /** Deletes a label; the objects with it lose it. */

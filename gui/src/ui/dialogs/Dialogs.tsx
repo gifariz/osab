@@ -8,6 +8,7 @@ import { StoryGridDialog } from "./StoryGridDialog";
 import { ObjectPropsDialog } from "./ObjectPropsDialog";
 import { AssignLoadSetDialog, LoadSetsDialog } from "./LoadSetDialogs";
 import { LinkPropertiesDialog } from "./LinkDialogs";
+import { AreaHingesDialog, FrameHingesDialog, HingeInspectDialog, HingePropertiesDialog } from "./HingeDialogs";
 import { ToolbarsDialog } from "./ToolbarsDialog";
 import { useStore } from "../../state/store";
 import {
@@ -17,7 +18,7 @@ import {
 } from "./AreaDialogs";
 import { CombinationsDialog } from "./CombinationsDialog";
 import { MoveDialog, ReplicateDialog } from "./EditDialogs";
-import { ExamplesDialog, WelcomeDialog } from "./DemoDialogs";
+import { DownloadDialog, ExamplesDialog, WelcomeDialog } from "./DemoDialogs";
 import { ExportReportDialog, ExportTextDialog, ImportReportDialog } from "./ConvertDialogs";
 import {
   FrameAssignDialog,
@@ -34,6 +35,8 @@ import {
 } from "./LoadPatternDialogs";
 import {
   AboutDialog,
+  AnalysisMessagesDialog,
+  RunLogDialog,
   AnalysisOptionsDialog,
   CheckDialog,
   JointCoordsDialog,
@@ -43,7 +46,7 @@ import {
 import {
   AngleLimitsDialog,
   AreaMeshDialog,
-  BeamTorsionDialog,
+  OtherOptionsDialog,
   FloorMeshingDialog,
   MeshSettingsDialog,
   SelectTypeDialog,
@@ -54,12 +57,14 @@ import { AssignSpringDialog, SpringPropsDialog } from "./SpringDialogs";
 import { AreaInsertionDialog, FrameInsertionDialog } from "./InsertionDialogs";
 import { AreaModifiersDialog, FrameModifiersDialog } from "./ModifierDialogs";
 import { AssignDiaphragmDialog, DiaphragmsDialog } from "./DiaphragmDialogs";
-import {
-  JointMassesDialog,
-  MassSourceDialog,
-  PDeltaDialog,
-} from "./ModalDialogs";
-import { AreaCrackingDialog, FrameCrackingDialog, CrackingDialog } from "./CrackingDialogs";
+import { JointMassesDialog, PDeltaDialog } from "./ModalDialogs";
+import { MassSourcesDialog } from "./CaseSetForms";
+import { MonitorsDialog } from "./MonitorDialogs";
+import { PushoverCurveDialog } from "./PushoverCurveDialog";
+import { TimeFunctionsDialog } from "./TimeFunctionDialogs";
+import { GroundMotionsDialog, RecordSetsDialog } from "./GroundMotionDialogs";
+import { AcceptanceDialog } from "./AcceptanceDialog";
+import { CrackingDialog, ObjectCrackingDialog } from "./CrackingDialogs";
 import { OutputStationsDialog } from "./OutputStationsDialog";
 import { OffsetsDialog } from "./OffsetsDialog";
 import { ReleasesDialog } from "./ReleasesDialog";
@@ -67,6 +72,8 @@ import { SpectrumFunctionsDialog } from "./SpectrumDialogs";
 import { TablesDialog } from "./TablesDialog";
 import { GroupsDialog } from "./GroupsDialog";
 import { WallLabelsDialog } from "./WallLabelsDialog";
+import { ExportAnimationDialog } from "./ExportAnimationDialog";
+import { FrameDiagramDialog } from "./FrameDiagramDialog";
 
 /** Shows the open windows, the one used last on top. */
 export function Dialogs() {
@@ -124,6 +131,12 @@ function windowFor(dialog: DialogName) {
       return <FrameModifiersDialog />;
     case "frameReleases":
       return <ReleasesDialog />;
+    case "frameHinges":
+      return <FrameHingesDialog />;
+    case "areaHinges":
+      return <AreaHingesDialog />;
+    case "hingeInspect":
+      return <HingeInspectDialog />;
     case "frameOffsets":
       return <OffsetsDialog />;
     case "frameInsertion":
@@ -138,16 +151,32 @@ function windowFor(dialog: DialogName) {
       return <JointMassesDialog />;
     case "spectrumFunctions":
       return <SpectrumFunctionsDialog />;
-    case "massSource":
-      return <MassSourceDialog />;
+    case "massSources":
+      return <MassSourcesDialog />;
+    case "monitors":
+      return <MonitorsDialog />;
+    case "pushoverCurve":
+      return <PushoverCurveDialog />;
+    case "histories":
+      return <PushoverCurveDialog mode="histories" />;
+    case "exportAnimation":
+      return <ExportAnimationDialog />;
+    case "frameDiagram":
+      return <FrameDiagramDialog />;
+    case "timeFunctions":
+      return <TimeFunctionsDialog />;
+    case "groundMotions":
+      return <GroundMotionsDialog />;
+    case "recordSets":
+      return <RecordSetsDialog />;
+    case "acceptance":
+      return <AcceptanceDialog />;
     case "pDelta":
       return <PDeltaDialog />;
     case "cracking":
       return <CrackingDialog />;
-    case "areaCracking":
-      return <AreaCrackingDialog />;
-    case "frameCracking":
-      return <FrameCrackingDialog />;
+    case "objectCracking":
+      return <ObjectCrackingDialog />;
     case "frameOutputStations":
       return <OutputStationsDialog />;
     case "loadSets":
@@ -176,6 +205,10 @@ function windowFor(dialog: DialogName) {
       return <TablesDialog />;
     case "check":
       return <CheckDialog />;
+    case "analysisMessages":
+      return <AnalysisMessagesDialog />;
+    case "runLog":
+      return <RunLogDialog />;
     case "about":
       return <AboutDialog />;
     case "examples":
@@ -188,6 +221,8 @@ function windowFor(dialog: DialogName) {
       return <ExportReportDialog />;
     case "welcome":
       return <WelcomeDialog />;
+    case "download":
+      return <DownloadDialog />;
     case "preferences":
       return <PreferencesDialog />;
     case "analysisOptions":
@@ -204,8 +239,8 @@ function windowFor(dialog: DialogName) {
       return <MeshSettingsDialog />;
     case "angleLimits":
       return <AngleLimitsDialog />;
-    case "beamTorsion":
-      return <BeamTorsionDialog />;
+    case "otherOptions":
+      return <OtherOptionsDialog />;
     case "areaMesh":
       return <AreaMeshDialog />;
     case "floorMeshing":
@@ -214,6 +249,8 @@ function windowFor(dialog: DialogName) {
       return <SpringPropsDialog kind="line" />;
     case "linkProps":
       return <LinkPropertiesDialog />;
+    case "hingeProps":
+      return <HingePropertiesDialog />;
     case "toolbars":
       return <ToolbarsDialog />;
     case "areaSpringProps":

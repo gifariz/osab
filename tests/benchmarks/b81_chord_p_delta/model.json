@@ -1,0 +1,250 @@
+{
+  "title": "B81 P-Delta with the chord-only geometric stiffness: one element, four pieces, rigid end zones",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "c0",
+      "E": 25000000.0,
+      "nu": 0.2,
+      "weight": 0.0
+    }
+  ],
+  "sections": [
+    {
+      "id": "C6030",
+      "A": 0.18,
+      "I22": 0.0013499999999999996,
+      "I33": 0.0053999999999999986,
+      "J": 0.003707859375,
+      "depth": 0.6,
+      "width": 0.3
+    }
+  ],
+  "nodes": [
+    {
+      "id": "K1_0",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "K1_1",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "K4_0",
+      "x": 10.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "K4_1",
+      "x": 10.0,
+      "y": 0.0,
+      "z": 0.75
+    },
+    {
+      "id": "K4_2",
+      "x": 10.0,
+      "y": 0.0,
+      "z": 1.5
+    },
+    {
+      "id": "K4_3",
+      "x": 10.0,
+      "y": 0.0,
+      "z": 2.25
+    },
+    {
+      "id": "K4_4",
+      "x": 10.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "KO1_0",
+      "x": 20.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "KO1_1",
+      "x": 20.0,
+      "y": 0.0,
+      "z": 3.0
+    }
+  ],
+  "frames": [
+    {
+      "id": "K1",
+      "type": "frame",
+      "nodes": [
+        "K1_0",
+        "K1_1"
+      ],
+      "material": "c0",
+      "section": "C6030"
+    },
+    {
+      "id": "K4_1",
+      "type": "frame",
+      "nodes": [
+        "K4_0",
+        "K4_1"
+      ],
+      "material": "c0",
+      "section": "C6030"
+    },
+    {
+      "id": "K4_2",
+      "type": "frame",
+      "nodes": [
+        "K4_1",
+        "K4_2"
+      ],
+      "material": "c0",
+      "section": "C6030"
+    },
+    {
+      "id": "K4_3",
+      "type": "frame",
+      "nodes": [
+        "K4_2",
+        "K4_3"
+      ],
+      "material": "c0",
+      "section": "C6030"
+    },
+    {
+      "id": "K4_4",
+      "type": "frame",
+      "nodes": [
+        "K4_3",
+        "K4_4"
+      ],
+      "material": "c0",
+      "section": "C6030"
+    },
+    {
+      "id": "KO1",
+      "type": "frame",
+      "nodes": [
+        "KO1_0",
+        "KO1_1"
+      ],
+      "material": "c0",
+      "section": "C6030",
+      "end_offsets": {
+        "i": 0.5,
+        "j": 0.5
+      },
+      "rigid_zone": 1.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "K1_0",
+      "fix": "fixed"
+    },
+    {
+      "node": "K4_0",
+      "fix": "fixed"
+    },
+    {
+      "node": "KO1_0",
+      "fix": "fixed"
+    }
+  ],
+  "load_patterns": [
+    {
+      "id": "PD",
+      "type": "dead",
+      "node_loads": [
+        {
+          "node": "K1_1",
+          "fz": -3000.0
+        },
+        {
+          "node": "K4_4",
+          "fz": -3000.0
+        },
+        {
+          "node": "KO1_1",
+          "fz": -3000.0
+        }
+      ]
+    },
+    {
+      "id": "LAT",
+      "type": "other",
+      "node_loads": [
+        {
+          "node": "K1_1",
+          "fx": 10.0,
+          "fy": 5.0
+        },
+        {
+          "node": "K4_4",
+          "fx": 10.0,
+          "fy": 5.0
+        },
+        {
+          "node": "KO1_1",
+          "fx": 10.0,
+          "fy": 5.0
+        }
+      ]
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "PD",
+      "loads": [
+        {
+          "pattern": "PD"
+        }
+      ]
+    },
+    {
+      "id": "LAT",
+      "loads": [
+        {
+          "pattern": "LAT"
+        }
+      ]
+    }
+  ],
+  "load_combinations": [
+    {
+      "id": "PDLAT",
+      "type": "linear-add",
+      "items": [
+        {
+          "case": "PD",
+          "scale": 1.0
+        },
+        {
+          "case": "LAT",
+          "scale": 1.0
+        }
+      ]
+    }
+  ],
+  "p_delta": {
+    "method": "loads",
+    "loads": [
+      {
+        "pattern": "PD",
+        "scale": 1.0
+      }
+    ],
+    "geometric_stiffness": "chord-only"
+  },
+  "mesh": "off"
+}

@@ -144,6 +144,42 @@ pub fn shape_problem(p: &[Vec3]) -> Option<String> {
     None
 }
 
+/// Whether an area counts as a wall by its slope from horizontal (`wall_slope_deg`: 20 degrees by default).
+pub fn is_wall_area(p: &[Vec3], wall_slope_deg: f64) -> bool {
+    let normal = axes::area_axes(p, 0.0)[2];
+    let slope = normal[2].abs().clamp(0.0, 1.0).acos().to_degrees();
+    slope >= wall_slope_deg - 1e-9
+}
+
+/// Why a wall or slab element is not a flat rectangle (required by the simplified element), or None.
+pub fn rectangle_problem(p: &[Vec3], kind: &str) -> Option<String> {
+    if p.len() != 4 {
+        return Some(format!(
+            "the simplified {kind} element accepts rectangles only (got {} corners)",
+            p.len()
+        ));
+    }
+    let ax = axes::area_axes(p, 0.0);
+    let angles = corner_angles(&local_xy(p, &ax));
+    const RIGHT_ANGLE_TOL_DEG: f64 = 1e-2;
+    if let Some(&bad) = angles
+        .iter()
+        .find(|&&a| (a - 90.0).abs() > RIGHT_ANGLE_TOL_DEG)
+    {
+        return Some(format!(
+            "the simplified {kind} element accepts rectangles only (corner angle {bad:.2} degrees)"
+        ));
+    }
+    let s = size(p);
+    let (off, _) = warp(p);
+    if off > 1e-4 * s {
+        return Some(format!(
+            "the simplified {kind} element accepts flat rectangles only (corners are out of plane)"
+        ));
+    }
+    None
+}
+
 /// Elements in plan on a grid of cells, for asking which hold a point: each cell lists, in the elements' own
 /// order, every element whose box widened by a margin touches it. `plan_shape` accepts a point only within about
 /// 1e-9 of an element's size of it, far inside the margin, so the elements of the point's cell, tried in order,

@@ -26,6 +26,7 @@ fn agree(a: f64, b: f64) -> bool {
 fn material_index(ctx: &mut Ctx, name: &str) -> usize {
     *ctx.materials.entry(name.to_string()).or_insert_with(|| {
         ctx.model.materials.push(Material {
+            time: None,
             id: Id(name.to_string()),
             e: 0.0,
             g: None,
@@ -37,6 +38,7 @@ fn material_index(ctx: &mut Ctx, name: &str) -> usize {
             fc: None,
             fr: None,
             orthotropic: None,
+            nonlinear: None,
         });
         ctx.model.materials.len() - 1
     })
@@ -366,7 +368,7 @@ pub(super) fn shell_prop(ctx: &mut Ctx, row: &mut RowReader) {
     }))
     .expect("an area section");
     s.stiff_zone = stiff_zone;
-    // One-way load distribution (SAFE 23.3.2 writes it on every slab, measured 2026-11-20): membranes only.
+    // One-way load distribution (SAFE 23.3.2 writes it on every slab): membranes only.
     if !wall && row.take_yes("One Way Load Distribution?", &mut ctx.report) == Some(true) {
         if s.kind == ShellType::Membrane {
             s.one_way = true;

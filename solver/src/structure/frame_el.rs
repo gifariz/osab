@@ -7,6 +7,7 @@ use crate::dof::NDF;
 use crate::elements::{self, frame, LocalLoad, Props};
 use crate::model::{coords, length, Frame, Id, Model, Release};
 
+#[derive(Clone)]
 pub(crate) struct Elem {
     pub(crate) nodes: [usize; 2],
     /// The axes the element is analysed in: the frame's local axes, or for a section with a product of
@@ -31,11 +32,86 @@ pub(crate) struct Elem {
 }
 
 impl Elem {
+    /// Scale all elastic rigidities from the reference element, including condensed releases.
+    pub(crate) fn scaled(&self, share: f64) -> Self {
+        let mut out = self.clone();
+        out.props.e *= share;
+        out.props.g *= share;
+        for x in out.k_full.iter_mut().chain(&mut out.k_global).flatten() {
+            *x *= share
+        }
+        out
+    }
+
+    /// Extension, twist and rotations relative to the chord in the principal axes.
+    /// End releases are part of the element, so use the joint motion before condensation.
+    pub(crate) fn deformations(&self, mut u: [f64; 12]) -> [f64; 6] {
+        if let Some(arms) = &self.arms {
+            crate::arms::to_ends(&mut u, arms)
+        }
+        let v = axes::vec12_to_local(&self.axes, &u);
+        let y = -(v[8] - v[2]) / self.props.l;
+        let z = (v[7] - v[1]) / self.props.l;
+        [
+            v[6] - v[0],
+            v[9] - v[3],
+            v[4] - y,
+            v[5] - z,
+            v[10] - y,
+            v[11] - z,
+        ]
+    }
+
+    /// End forces through the unreleased flexibility without shear.
+    /// The caller converts the current-modulus strain to its E28 value.
+    pub(crate) fn end_deformations(
+        &self,
+        u: [f64; 12],
+        fixed: &[f64; 12],
+        loads: &[LocalLoad],
+    ) -> [f64; 6] {
+        let (f, _, _) = self.end_forces_at(u, fixed, loads);
+        let mut d = [0.; 6];
+        d[0] = (f[6] - f[0]) * 0.5 * self.props.l / (self.props.e * self.props.a);
+        d[1] = self.deformations(u)[1];
+        let k = frame::local_stiffness(&Props {
+            as2: 0.,
+            as3: 0.,
+            pd: 0.,
+            ..self.props.clone()
+        });
+        for i in [4, 5] {
+            let j = i + 6;
+            let det = k[i][i] * k[j][j] - k[i][j] * k[j][i];
+            if det > 0. {
+                d[i - 2] = (k[j][j] * f[i] - k[i][j] * f[j]) / det;
+                d[i] = (k[i][i] * f[j] - k[j][i] * f[i]) / det;
+            }
+        }
+        d
+    }
+
+    /// One representative with the first end fixed in translation and no chord rotation.
+    pub(crate) fn own_motion(&self, d: &[f64]) -> [f64; 12] {
+        let mut v = [0.; 12];
+        v[6] = d[0];
+        if d.len() > 1 {
+            v[9] = d[1];
+            v[4..6].copy_from_slice(&d[2..4]);
+            v[10..12].copy_from_slice(&d[4..6])
+        }
+        let mut u = axes::vec12_to_global(&self.axes, &v);
+        if let Some(arms) = &self.arms {
+            crate::arms::from_ends(&mut u, arms)
+        }
+        u
+    }
+
     /// A member load's distances (along the drawn frame, from joint i) to distances along the element: the
     /// same share of each, so a load at a share of the drawn frame acts at that share of the element. They
     /// differ only when an insertion point's joint offsets change the length between the element's ends
     /// (offsets that differ at the two ends, or along local 1); a distributed load keeps its value per
-    /// length of the element. Measured: docs/phases/INSERTION_LOADS_STUDY.md.
+    /// length of the element.
     pub(crate) fn load_scale(&self) -> f64 {
         let l = self.props.l;
         if self.arms.is_none() || (l - self.drawn).abs() <= 1e-12 * self.drawn {
@@ -84,6 +160,14 @@ impl Elem {
         for a in 0..12 {
             ug[a] = u[self.nodes[a / NDF] * NDF + a % NDF];
         }
+        self.end_forces_at(ug, fef, loads)
+    }
+    pub(crate) fn end_forces_at(
+        &self,
+        mut ug: [f64; 12],
+        fef: &[f64; 12],
+        loads: &[LocalLoad],
+    ) -> ([f64; 12], [f64; 12], frame::Hinges) {
         if let Some(arms) = &self.arms {
             crate::arms::to_ends(&mut ug, arms);
         }
@@ -118,6 +202,16 @@ impl Elem {
         }
         (end, ul, hinges)
     }
+}
+
+/// For a piece of length `l` of which rigid ends leave only a sliver of `free` length flexible: how many times
+/// stiffer than its section it bends and shears over its whole length instead, so that it turns as the sliver would
+/// (docs/SOURCES.md). Rigid ends on such a sliver would make it stiffer still sideways, by the square of `l / free`,
+/// and take most digits of the solution. A sliver is less than a hundredth of the section's radius of gyration `r`
+/// and a tenth of the piece; it counts as at least a thousandth of `r`. None: the rigid ends stay.
+fn sliver(l: f64, free: f64, r: f64) -> Option<f64> {
+    let r = if r.is_finite() { r } else { l };
+    (free < (0.01 * r).min(0.1 * l)).then(|| l / free.max((1e-3 * r).min(0.1 * l)))
 }
 
 /// Scale on rigid lengths so that at least a thousandth of a member stays flexible.
@@ -237,7 +331,7 @@ pub(crate) fn frame_element(
     );
     let (ev, gv) = (mat.e, mat.shear_modulus());
     // A nonprismatic section: its rigidities along the element, and those at its middle as the
-    // scalar properties (they give its P-Delta geometric stiffness; measured, docs/SOURCES.md).
+    // scalar properties (they give its P-Delta geometric stiffness).
     let profile = model.nonprismatic_profile(e, l, *off, &m, ev, gv);
     let (sa, sj, bend) = match &profile {
         Some(pr) => {
@@ -253,6 +347,28 @@ pub(crate) fn frame_element(
         }
         None => (sec.A * m.A, sec.J * m.J, bend),
     };
+    // A piece the mesh step cut inside a rigid zone (at a joint on it, or beside a hinge at the clear length's end)
+    // bends over its whole length, many times stiffer (`sliver`). With a release at its end the hinge sits inside it:
+    // the rigid ends stay.
+    let (mut z12, mut z13, mut bend, mut profile) = (z12, z13, bend, profile);
+    if !frame::bending_release(&e.releases.mask()) {
+        let r = (sec.I33.max(sec.I22) / sec.A).sqrt();
+        let by = |z: [f64; 2]| sliver(l, l - z[0] * off[0] - z[1] * off[1], r);
+        let (by33, by22) = (by(z12), by(z13));
+        if let Some(k) = by33 {
+            z12 = [0.0; 2];
+            bend.i33 *= k;
+            bend.as2 *= k;
+        }
+        if let Some(k) = by22 {
+            z13 = [0.0; 2];
+            bend.i22 *= k;
+            bend.as3 *= k;
+        }
+        if let (Some(p), true) = (&mut profile, by33.or(by22).is_some()) {
+            p.stiffen([by33.unwrap_or(1.0), by22.unwrap_or(1.0)]);
+        }
+    }
     let props = Props {
         kind: e.kind,
         e: ev,
@@ -264,8 +380,8 @@ pub(crate) fn frame_element(
         as2: bend.as2,
         as3: bend.as3,
         l,
-        // A piece the mesh step cut wholly inside a rigid zone keeps a sliver of flexible
-        // length, so its stiffness stays finite.
+        // A piece with a release wholly inside a rigid zone keeps a sliver of flexible length, so its
+        // stiffness stays finite.
         ri: z12[0] * off[0] * rigid_cap(off, l, z12),
         rj: z12[1] * off[1] * rigid_cap(off, l, z12),
         ri3: z13[0] * off[0] * rigid_cap(off, l, z13),
@@ -273,6 +389,18 @@ pub(crate) fn frame_element(
         oi: off[0],
         oj: off[1],
         pd: 0.0,
+        geometric_stiffness: match model
+            .p_delta
+            .as_ref()
+            .map(|p| p.geometric_stiffness)
+            .unwrap_or_default()
+        {
+            crate::model::GeometricStiffness::Consistent => elements::FrameGeometric::Consistent,
+            crate::model::GeometricStiffness::ChordOnly => elements::FrameGeometric::ChordOnly,
+            crate::model::GeometricStiffness::ChordJointToJoint => {
+                elements::FrameGeometric::ChordJointToJoint
+            }
+        },
         profile: profile.map(std::sync::Arc::new),
         x0: 0.0,
     };

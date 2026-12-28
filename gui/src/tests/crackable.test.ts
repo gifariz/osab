@@ -1,5 +1,4 @@
-// Which areas can crack (the solver's rule): the Floor Cracking window counts the selected areas that cannot
-// (walk-through item 14: a story of membrane floors took the choice without a word).
+// Which areas can crack (the solver's rule): the Floor Cracking window counts the selected areas that cannot.
 
 import { describe, expect, it } from "vitest";
 

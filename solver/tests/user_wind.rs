@@ -1,4 +1,4 @@
-//! User wind loads on rigid diaphragms (docs/phases/LOAD_PATTERNS_PLAN.md, probe 2): Fx, Fy, Mz at a
+//! User wind loads on rigid diaphragms: Fx, Fy, Mz at a
 //! point (x, y) of a story's diaphragm act through the constraint, exactly as a joint at that point
 //! joined to the diaphragm and carrying the load (added at analysis), with no
 //! joint added to the model; a point off the floor is allowed. Bad rows are refused.

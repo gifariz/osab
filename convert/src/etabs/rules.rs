@@ -1,5 +1,5 @@
-//! The ETABS text rules: sections, keywords and keys with their status (docs/phases/CONVERTER_PLAN.md,
-//! section 6). Add a rule here, its handler in `import.rs` (or the module it names) and `export.rs`, and its
+//! The ETABS text rules: sections, keywords and keys with their status.
+//! Add a rule here, its handler in `import.rs` (or the module it names) and `export.rs`, and its
 //! fixture folder `tests/fixtures/rules/<id>/`. `later` rules name the converter task that will map them;
 //! value spellings marked *(check)* in the plan are listed as the plan gives them until a fixture of the
 //! format settles them.
@@ -10,16 +10,15 @@ use crate::rules::{
 use crate::units::Dim as D;
 
 const DESIGN_ONLY: &str = "design settings: no effect on analysis results";
-const NONLINEAR_MATERIAL: &str = "nonlinear material curve: OSAB analyses linear materials";
+const SPECIFIED_WALL_LAYOUT: &str =
+    "specified wall rebar layout and confinement are not converted: wall reinforcement left out";
 const YES_NO: &[V] = &[V::map("Yes"), V::map("No")];
-const NONLINEAR_SOLUTION: &str = "nonlinear solution controls: OSAB's cases are linear or cracked";
+const NONLINEAR_SOLUTION: &str = "nonlinear solution controls: not used";
 const DESIGN_PROPERTY: &str =
     "a design property of the section: the analysis uses A, I, J and shear areas";
-const OTHER_FUNCTION: &str =
+pub(super) const OTHER_FUNCTION: &str =
     "a time history, power spectral density or steady state function: no case OSAB analyses uses one";
 const NOTES: &str = "a note for the user";
-const NOTIONAL: &str =
-    "notional size: creep and shrinkage only (staged construction is not analysed)";
 const SEGMENTS: &str =
     "pieces of a frame between its joints: no effect on a linear frame (OSAB splits frames at joints and crossings)";
 
@@ -80,11 +79,7 @@ pub static SECTIONS: &[SectionRule] = &[
         "etabs.nonprismatic-sections",
         Status::Map,
     ),
-    sec(
-        "CONCRETE SECTIONS",
-        "etabs.concrete-sections",
-        Status::Ignore("concrete design data (beam bars for cracked floors: task S3)"),
-    ),
+    sec("CONCRETE SECTIONS", "etabs.concrete-sections", Status::Map),
     sec(
         "TENDON SECTIONS",
         "etabs.tendon-sections",
@@ -94,10 +89,21 @@ pub static SECTIONS: &[SectionRule] = &[
     sec("DECK PROPERTIES", "etabs.deck-props", Status::Map),
     sec("WALL PROPERTIES", "etabs.wall-props", Status::Map),
     sec("LINK PROPERTIES", "etabs.link-props", Status::Map),
+    sec("FRAME HINGE PROPERTIES", "etabs.hinge-props", Status::Map),
     sec(
         "PANEL ZONE PROPERTIES",
         "etabs.panel-zones",
         Status::Ignore("panel zone definitions: no effect while no joint uses them"),
+    ),
+    sec(
+        "LINE GAUGE PROPERTIES",
+        "etabs.line-gauge-props",
+        Status::Map,
+    ),
+    sec(
+        "AREA GAUGE PROPERTIES",
+        "etabs.area-gauge-props",
+        Status::Map,
     ),
     sec(
         "PIER/SPANDREL NAMES",
@@ -114,14 +120,41 @@ pub static SECTIONS: &[SectionRule] = &[
     sec("POINT COORDINATES", "etabs.points", Status::Map),
     sec("LINE CONNECTIVITIES", "etabs.lines", Status::Map),
     sec("AREA CONNECTIVITIES", "etabs.areas", Status::Map),
+    sec("LINE GAUGE CONNECTIVITIES", "etabs.line-gauges", Status::Map),
+    sec("AREA GAUGE CONNECTIVITIES", "etabs.area-gauges", Status::Map),
     // Link objects: `LINK "k" POINT1 "story" "p" POINT2 "story" "p"` (each link once, a story for each end) and
-    // `LINKASSIGN "k" PROPERTY "p" [ANG a]` (measured 2026-11-20, the link probes' texts).
+    // `LINKASSIGN "k" PROPERTY "p" [ANG a]`.
     sec("LINK CONNECTIVITIES", "etabs.links", Status::Map),
     sec("GROUPS", "etabs.groups", Status::Map),
     sec("POINT ASSIGNS", "etabs.point-assigns", Status::Map),
     sec("LINE ASSIGNS", "etabs.line-assigns", Status::Map),
     sec("AREA ASSIGNS", "etabs.area-assigns", Status::Map),
+    sec(
+        "LINE GAUGE ASSIGNS",
+        "etabs.line-gauge-assigns",
+        Status::Map,
+    ),
+    sec(
+        "AREA GAUGE ASSIGNS",
+        "etabs.area-gauge-assigns",
+        Status::Map,
+    ),
     sec("LINK ASSIGNS", "etabs.link-assigns", Status::Map),
+    sec(
+        "FRAME HINGE ASSIGNMENTS",
+        "etabs.hinge-assigns",
+        Status::Map,
+    ),
+    sec(
+        "FRAME HINGE OVERWRITES",
+        "etabs.hinge-overwrites",
+        Status::Map,
+    ),
+    sec(
+        "AREA HINGE ASSIGNMENTS",
+        "etabs.area-hinge-assigns",
+        Status::Map,
+    ),
     sec("FUNCTIONS", "etabs.functions", Status::Map),
     sec("LOAD PATTERNS", "etabs.patterns", Status::Map),
     sec("POINT OBJECT LOADS", "etabs.point-loads", Status::Map),
@@ -151,7 +184,7 @@ pub static SECTIONS: &[SectionRule] = &[
     sec(
         "AUTO CONSTRUCTION SEQUENCE CASE",
         "etabs.auto-construction",
-        Status::Drop("staged construction is not analysed: its case and combinations are left out"),
+        Status::Map,
     ),
     sec(
         "GENERALIZED DISPLACEMENTS",
@@ -318,7 +351,7 @@ const LOAD_DIRS: &[V] = &[
         "load.dir.z",
         "not a direction word of the text model (it reads as no direction): the load is left out",
     ),
-    // What the program writes for a load whose direction it did not read (`DIR " "`, measured 2026-11-20).
+    // What the program writes for a load whose direction it did not read (`DIR " "`).
     V::drop(
         " ",
         "load.dir.none",
@@ -329,12 +362,12 @@ const LOAD_DIRS: &[V] = &[
         "load.dir.none",
         "no direction (the program that wrote the file read none): the load is left out",
     ),
-    // Local axes of the frame or area (measured: "2" is the program's direction 2, local 2).
+    // Local axes of the frame or area.
     V::map("1"),
     V::map("2"),
     V::map("3"),
     // Per length (area) of the object's projection on a plane at right angles to the global direction
-    // (spellings as the plan gives them, not yet in a reference-written file).
+    // (spellings not yet checked on a written file).
     V::map("XPROJ"),
     V::map("YPROJ"),
     V::map("GRAVPROJ"),
@@ -415,8 +448,8 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 ),
             ]),
             number("BUBBLESIZE", "grid-system.bubble", D::Length),
-            // A grid system moved or turned (`UX x UY y RZ a`, measured 2026-11-20): the app's grid has no
-            // origin or rotation, so the first system's are reported when not zero.
+            // A grid system moved or turned (`UX x UY y RZ a`; RZ counterclockwise in degrees):
+            // goes into `gui.grid.systems` with `x0`, `y0`, `rotation`.
             number("UX", "grid-system.origin", D::Length),
             number("UY", "grid-system.origin", D::Length),
             number("RZ", "grid-system.origin", D::Angle),
@@ -473,7 +506,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             ]),
             number("E", "material.e", D::Pressure),
             number("U", "material.nu", D::None),
-            // An orthotropic material (measured 2026-11-22 in the program's text of B79): `E1 E2 E3`,
+            // An orthotropic material: `E1 E2 E3`,
             // `U1 U2 U3` (u12, u13, u23) and `G1 G2 G3` (g12, g13, g23); a value of 0 is left out.
             number("E1", "material.orthotropic", D::Pressure),
             number("E2", "material.orthotropic", D::Pressure),
@@ -529,26 +562,58 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 One,
                 "expected strengths: design only",
             ),
-            K::ignore("HYSTYPE", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("SSTYPE", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRAINATHARDENING", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRAINATMAXSTRESS", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRAINATRUPTURE", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRAINATULTIMATE", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRAINATFC", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("FINALSLOPE", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("IOTENSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("LSTENSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("CPTENSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("IOCOMPRESSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("LSCOMPRESSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("CPCOMPRESSION", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("ENERGYDEGFACT", "material.nonlinear", One, NONLINEAR_MATERIAL),
+            text("HYSTYPE", "material.nonlinear.hysteresis").with(&[
+                V::map("Concrete"),
+                V::map("Kinematic"),
+                V::map("Takeda"),
+                V::map("Isotropic"),
+                V::map("Pivot"),
+                V::ignore(
+                    "Elastic",
+                    "material.nonlinear.elastic",
+                    "elastic material hysteresis: linear material",
+                ),
+                V::drop(
+                    "Degrading",
+                    "material.nonlinear.hysteresis.unsupported",
+                    "Degrading material hysteresis is not supported by OSAB: material nonlinear curve left out",
+                )
+                .warn(),
+                V::drop(
+                    "BRB Hardening",
+                    "material.nonlinear.hysteresis.unsupported",
+                    "BRB Hardening material hysteresis is not supported by OSAB: material nonlinear curve left out",
+                )
+                .warn(),
+            ]),
+            text("SSTYPE", "material.nonlinear.curve").with(&[
+                V::map("Mander"),
+                V::map("Simple"),
+                V::map("User"),
+            ]),
+            number("STRAINATHARDENING", "material.nonlinear.curve", D::None),
+            number("STRAINATMAXSTRESS", "material.nonlinear.curve", D::None),
+            number("STRAINATRUPTURE", "material.nonlinear.curve", D::None),
+            number("STRAINATULTIMATE", "material.nonlinear.curve", D::None),
+            number("STRAINATFC", "material.nonlinear.curve", D::None),
+            number("FINALSLOPE", "material.nonlinear.curve", D::None),
+            number("IOTENSION", "material.nonlinear.limits", D::None),
+            number("LSTENSION", "material.nonlinear.limits", D::None),
+            number("CPTENSION", "material.nonlinear.limits", D::None),
+            number("IOCOMPRESSION", "material.nonlinear.limits", D::None),
+            number("LSCOMPRESSION", "material.nonlinear.limits", D::None),
+            number("CPCOMPRESSION", "material.nonlinear.limits", D::None),
+            number("ENERGYDEGFACT", "material.nonlinear.hysteresis", D::None),
+            number("ALPHA1", "material.nonlinear.pivot", D::None),
+            number("ALPHA2", "material.nonlinear.pivot", D::None),
+            number("BETA1", "material.nonlinear.pivot", D::None),
+            number("BETA2", "material.nonlinear.pivot", D::None),
+            number("ETA", "material.nonlinear.pivot", D::None),
             K::ignore(
                 "IGNORETENSIONACCEPTANCE",
-                "material.nonlinear",
+                "material.nonlinear.ignore-tension",
                 One,
-                NONLINEAR_MATERIAL,
+                "tension acceptance option: OSAB uses the explicit tension and compression limits",
             ),
             K::ignore(
                 "DESIGNTYPE",
@@ -556,21 +621,26 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 One,
                 "the design type of a material of type Other: design only",
             ),
-            K::ignore("STRAIN", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("STRESS", "material.nonlinear", One, NONLINEAR_MATERIAL),
-            K::ignore("POINTID", "material.nonlinear", One, NONLINEAR_MATERIAL),
+            number("STRAIN", "material.nonlinear.points", D::None),
+            number("STRESS", "material.nonlinear.points", D::None),
+            text("POINTID", "material.nonlinear.points"),
             K::ignore("ALUMTYPE", "material.aluminum", One, "aluminum design data"),
             K::ignore("ALLOY", "material.aluminum", One, "aluminum design data"),
             K::ignore("FCY", "material.aluminum", One, "aluminum design data"),
             K::ignore("FTY", "material.aluminum", One, "aluminum design data"),
             K::ignore("FTU", "material.aluminum", One, "aluminum design data"),
             K::ignore("FSU", "material.aluminum", One, "aluminum design data"),
-            K::ignore(
-                "TIMEDEPCONCCODE",
-                "material.time-dependent",
-                One,
-                "time-dependent properties act only in staged construction, which is not analysed",
-            ),
+            text("TIMEDEPENDENTE", "material.time-dependent").with(&[V::map("Yes"), V::map("No")]),
+            number("MODULUSFACTOR", "material.time-dependent", D::None),
+            text("TIMEDEPENDENTCREEP", "material.time-dependent")
+                .with(&[V::map("Yes"), V::map("No")]),
+            number("CREEPFACTOR", "material.time-dependent", D::None),
+            text("TIMEDEPENDENTSHRINKAGE", "material.time-dependent")
+                .with(&[V::map("Yes"), V::map("No")]),
+            number("SHRINKAGEFACTOR", "material.time-dependent", D::None),
+            text("TIMEDEPCONCCODE", "material.time-dependent"),
+            number("RELHUMIDITY", "material.time-dependent", D::None),
+            number("SHRINKSTARTAGE", "material.time-dependent", D::None),
         ],
     ),
     kw(
@@ -659,7 +729,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             text("JOISTSHAPE", "frame-section.joist"),
             text("AUTORIGIDZONEAREA", "frame-section.stiff-zone"),
             K::ignore("NOTES", "frame-section.notes", One, NOTES),
-            K::ignore("NOTIONALUSERVALUE", "frame-section.notional", One, NOTIONAL),
+            number("NOTIONALUSERVALUE", "frame-section.notional", D::Length),
             number("AREA", "frame-section.general", D::Area),
             number("AS2", "frame-section.general", D::Area),
             number("AS3", "frame-section.general", D::Area),
@@ -718,7 +788,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("SLABTHICKNESS", "shell-prop.thickness", D::Length),
             text("ONEWAYLOADDIST", "shell-prop.one-way"),
             K::ignore("NOTES", "shell-prop.notes", One, NOTES),
-            K::ignore("NOTIONALUSERVALUE", "shell-prop.notional", One, NOTIONAL),
+            number("NOTIONALUSERVALUE", "shell-prop.notional", D::Length),
             SHELL_MODIFIERS[0],
             SHELL_MODIFIERS[1],
             SHELL_MODIFIERS[2],
@@ -743,7 +813,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("WALLTHICKNESS", "shell-prop.thickness", D::Length),
             text("AUTORIGIDZONEAREA", "shell-prop.stiff-zone"),
             K::ignore("NOTES", "shell-prop.notes", One, NOTES),
-            K::ignore("NOTIONALUSERVALUE", "shell-prop.notional", One, NOTIONAL),
+            number("NOTIONALUSERVALUE", "shell-prop.notional", D::Length),
             SHELL_MODIFIERS[0],
             SHELL_MODIFIERS[1],
             SHELL_MODIFIERS[2],
@@ -820,8 +890,8 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("RX", "point-spring.stiffness", D::RotSpring),
             number("RY", "point-spring.stiffness", D::RotSpring),
             number("RZ", "point-spring.stiffness", D::RotSpring),
-            // NONE is linear; any other word is a nonlinear spring (reported on the joints using it).
-            text("NONLINEAROPTION", "point-spring.nonlinear").with(&[V::map("NONE")]),
+            text("NONLINEAROPTION", "point-spring.nonlinear")
+                .with(&[V::map("NONE"), V::map("COMPRESSIONONLY"), V::map("TENSIONONLY")]),
             text("NONLINEARSPECOPTION", "point-spring.nonlinear").with(&[
                 V::map("QUICK"),
                 V::drop(
@@ -841,14 +911,10 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("U1", "area-spring.stiffness", D::AreaSpring),
             number("U2", "area-spring.stiffness", D::AreaSpring),
             number("U3", "area-spring.stiffness", D::AreaSpring),
-            text("NONLINEAROPT3", "area-spring.nonlinear").with(&[V::drop(
-                "Compression Only",
-                "area-spring.compression-only",
-                "compression-only springs are not analysed: the spring acts both ways",
-            )]),
+            text("NONLINEAROPT3", "area-spring.nonlinear").with(&[V::map("Compression Only")]),
         ],
     ),
-    // `LINESPRING "s" U1 k U2 k U3 k R1 k` (per length; measured 2026-11-20); a nonlinear option is reported on
+    // `LINESPRING "s" U1 k U2 k U3 k R1 k` (per length); a nonlinear option is reported on
     // the frames using it, which keep the linear stiffness.
     kw(
         "LINE SPRING PROPERTIES",
@@ -860,8 +926,8 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("U2", "line-spring.stiffness", D::LineSpring),
             number("U3", "line-spring.stiffness", D::LineSpring),
             number("R1", "line-spring.stiffness", D::Force),
-            text("NONLINEAROPT2", "line-spring.nonlinear").with(&[V::map("None (Linear)")]),
-            text("NONLINEAROPT3", "line-spring.nonlinear").with(&[V::map("None (Linear)")]),
+            text("NONLINEAROPT2", "line-spring.nonlinear").with(&[V::map("None (Linear)"), V::map("Compression Only")]),
+            text("NONLINEAROPT3", "line-spring.nonlinear").with(&[V::map("None (Linear)"), V::map("Compression Only")]),
         ],
     ),
     // `LINKPROP "k" TYPE "LINEAR"`, one record per direction used `LINKPROP "k" DOF "U1" [FIXED "Yes"]` and its
@@ -886,7 +952,19 @@ pub static KEYWORDS: &[KeywordRule] = &[
         "link-prop",
         Positional::Free,
         &[
-            text("TYPE", "link-prop.type").with(&[V::map("LINEAR")]),
+            text("TYPE", "link-prop.type").with(&[
+                V::map("LINEAR"),
+                V::map("GAP"),
+                V::map("HOOK"),
+                V::map("MULTILINEAR ELASTIC"),
+                V::map("MULTILINEAR PLASTIC"),
+            ]),
+            K::ignore(
+                "LINKPROP",
+                "link-prop.duplicate",
+                One,
+                "repeated link property name in record",
+            ),
             text("DOF", "link-prop.dof").with(&[
                 V::map("U1"),
                 V::map("U2"),
@@ -896,6 +974,27 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 V::map("R3"),
             ]),
             text("FIXED", "link-prop.dof"),
+            number("KE", "link-prop.effective", D::Spring),
+            K::ignore(
+                "CE",
+                "link-prop.damping",
+                One,
+                "effective link damping is not used in OSAB",
+            ),
+            text("NONLIN", "link-prop.law").with(&[V::map("Yes")]),
+            text("HYSTYPE", "link-prop.hysteresis").with(&[
+                V::map("Kinematic"),
+                V::map("Takeda"),
+                V::map("Pivot"),
+                V::map("Isotropic"),
+            ]),
+            number("ALPHA1", "link-prop.pivot", D::None),
+            number("ALPHA2", "link-prop.pivot", D::None),
+            number("BETA1", "link-prop.pivot", D::None),
+            number("BETA2", "link-prop.pivot", D::None),
+            number("ETA", "link-prop.pivot", D::None),
+            number("K", "link-prop.engaged", D::Spring),
+            number("OPEN", "link-prop.opening", D::Length),
             // A direction's stiffness (`U1STIFF` written by the program; the others by the same pattern).
             number("U1STIFF", "link-prop.stiffness", D::Spring),
             number("U2STIFF", "link-prop.stiffness", D::Spring),
@@ -903,8 +1002,320 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("R1STIFF", "link-prop.stiffness", D::RotSpring),
             number("R2STIFF", "link-prop.stiffness", D::RotSpring),
             number("R3STIFF", "link-prop.stiffness", D::RotSpring),
-            // Where the shear of U2 / U3 is measured, from end j: `DOF "U2" DJ d` (measured 2026-11-20).
+            // Where the shear of U2 / U3 is measured, from end j: `DOF "U2" DJ d`.
             number("DJ", "link-prop.dj", D::Length),
+        ],
+    ),
+    kw(
+        "LINK PROPERTIES",
+        "LINKPROPFORCEDISPL",
+        "link-prop.points",
+        Positional::Free,
+        &[
+            number("DISPL", "link-prop.points", D::Length),
+            number("FORCE", "link-prop.points", D::Force),
+        ],
+    ),
+    kw(
+        "CONCRETE SECTIONS",
+        "CONCRETESECTION",
+        "concrete-section",
+        Positional::Fixed(1),
+        &[
+            text("LONGBARMATERIAL", "concrete-section.long-bar-material"),
+            text("TYPE", "concrete-section.type").with(&[V::map("Column"), V::map("Beam")]),
+            text("PATTERN", "concrete-section.pattern"),
+            number("COVER", "concrete-section.cover", D::Length),
+            number("LONGBARAREA", "concrete-section.long-bar-area", D::Area),
+            number("CONFINEBARAREA", "concrete-section.confine-bar-area", D::Area),
+            K::ignore(
+                "CONFINEBARMATERIAL",
+                "concrete-section.design",
+                One,
+                "confinement bar material: not used for unconfined fiber sections",
+            ),
+            K::ignore(
+                "TRANSREINF",
+                "concrete-section.design",
+                One,
+                "transverse reinforcement type: not used for unconfined fiber sections",
+            ),
+            K::ignore(
+                "DESIGNCHECK",
+                "concrete-section.design",
+                One,
+                "concrete design check flag: no effect on analysis",
+            ),
+            K::ignore(
+                "CONFINEBARSPACING",
+                "concrete-section.design",
+                One,
+                "confinement bar spacing: not used for unconfined fiber sections",
+            ),
+            K::ignore(
+                "NUMCONFINEBARS2",
+                "concrete-section.design",
+                One,
+                "confinement bar count: not used for unconfined fiber sections",
+            ),
+            K::ignore(
+                "NUMCONFINEBARS3",
+                "concrete-section.design",
+                One,
+                "confinement bar count: not used for unconfined fiber sections",
+            ),
+            K::ignore(
+                "COVERTOP",
+                "concrete-section.beam",
+                One,
+                "beam top cover (read for cracked cases)",
+            ),
+            K::ignore(
+                "COVERBOTTOM",
+                "concrete-section.beam",
+                One,
+                "beam bottom cover (read for cracked cases)",
+            ),
+            K::ignore("ATI", "concrete-section.beam", One, "beam top rebar area at I-end"),
+            K::ignore("ABI", "concrete-section.beam", One, "beam bottom rebar area at I-end"),
+            K::ignore("ATJ", "concrete-section.beam", One, "beam top rebar area at J-end"),
+            K::ignore("ABJ", "concrete-section.beam", One, "beam bottom rebar area at J-end"),
+        ],
+    ),
+    kw(
+        "FRAME HINGE PROPERTIES",
+        "HINGE",
+        "hinge-prop",
+        Positional::Free,
+        &[
+            text("BEHAVIOR", "hinge-prop.behavior").with(&[
+                V::map("Deformation Controlled"),
+                V::drop(
+                    "Force Controlled",
+                    "hinge-prop.behavior.force",
+                    "force-controlled hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+            ]),
+            text("DOF", "hinge-prop.dof").with(&[
+                V::map("P"),
+                V::map("V2"),
+                V::map("V3"),
+                V::map("T"),
+                V::map("M2"),
+                V::map("M3"),
+                V::map("FiberPM3"),
+                V::map("FiberPM2M3"),
+                V::map("Parametric Concrete PM2M3"),
+                V::drop(
+                    "PM2",
+                    "hinge-prop.dof.interacting",
+                    "interacting P-M hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+                V::drop(
+                    "PM3",
+                    "hinge-prop.dof.interacting",
+                    "interacting P-M hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+                V::drop(
+                    "PM2M3",
+                    "hinge-prop.dof.interacting",
+                    "interacting P-M hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+                V::drop(
+                    "M2M3",
+                    "hinge-prop.dof.interacting",
+                    "interacting P-M hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+            ]),
+            text("TYPE", "hinge-prop.type").with(&[
+                V::map("Moment-Rotation"),
+                V::map("Force-Deformation"),
+                V::drop(
+                    "Moment-Curvature",
+                    "hinge-prop.type.curvature",
+                    "moment-curvature hinges are not converted: the hinges using it are left out",
+                )
+                .warn(),
+            ]),
+            text("BEYONDPOINTE", "hinge-prop.beyond").with(&[
+                V::map("Extrapolate"),
+                V::map("Zero"),
+                V::map("Drops to Zero"),
+            ]),
+            text("CDPOINTSEXPOSED", "hinge-prop.cd-point").with(&[
+                V::map("No"),
+                V::map("Yes"),
+            ]),
+            text("HYSTYPE", "hinge-prop.hysteresis").with(&[
+                V::map("Kinematic"),
+                V::map("Takeda"),
+                V::map("Pivot"),
+                V::map("Isotropic"),
+                V::drop(
+                    "Concrete",
+                    "hinge-prop.hysteresis.other",
+                    "only kinematic, Takeda, pivot and isotropic hinge hysteresis rules are converted",
+                )
+                .warn(),
+            ]),
+            number("ALPHA1", "hinge-prop.pivot", D::None),
+            number("ALPHA2", "hinge-prop.pivot", D::None),
+            number("BETA1", "hinge-prop.pivot", D::None),
+            number("BETA2", "hinge-prop.pivot", D::None),
+            number("ETA", "hinge-prop.pivot", D::None),
+            number("MOMENTSFP", "hinge-prop.scale", D::Moment),
+            number("MOMENTSFN", "hinge-prop.scale", D::Moment),
+            number("ROTATIONSFP", "hinge-prop.scale", D::None),
+            number("ROTATIONSFN", "hinge-prop.scale", D::None),
+            number("FORCESFP", "hinge-prop.scale", D::Force),
+            text("FROMSECTION", "hinge-prop.fiber.from-section")
+                .with(&[V::map("No"), V::map("Yes")]),
+            number("HINGELENGTH", "hinge-prop.fiber.length", D::Length),
+            number("HINGERELLENGTH", "hinge-prop.fiber.rel-length", D::None),
+            K::map("FIBERDATA", "hinge-prop.fiber.data", Zero, None),
+            number("AREA", "hinge-prop.fiber.area", D::Area),
+            number("COORD2", "hinge-prop.fiber.coord2", D::Length),
+            number("COORD3", "hinge-prop.fiber.coord3", D::Length),
+            text("MATERIAL", "hinge-prop.fiber.material"),
+            K::ignore(
+                "SSCURVE",
+                "hinge-prop.fiber.sscurve",
+                One,
+                "stress-strain curve label: OSAB uses the material's nonlinear curve directly",
+            ),
+            number("FORCESFN", "hinge-prop.scale", D::Force),
+            number("DISPLSFP", "hinge-prop.scale", D::Length),
+            number("DISPLSFN", "hinge-prop.scale", D::Length),
+            number("IO", "hinge-prop.limits", D::None),
+            number("LS", "hinge-prop.limits", D::None),
+            number("CP", "hinge-prop.limits", D::None),
+            number("-IO", "hinge-prop.limits", D::None),
+            number("-LS", "hinge-prop.limits", D::None),
+            number("-CP", "hinge-prop.limits", D::None),
+            K::ignore("CURVATURESFP", "hinge-prop.curvature", One, "moment-curvature scale factor"),
+            K::ignore("CURVATURESFN", "hinge-prop.curvature", One, "moment-curvature scale factor"),
+            K::ignore("USEYIELDFORCEASSF", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCESFTENSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCESFCOMPRESSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCESFBENDING2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCESFBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMSFTENSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMSFCOMPRESSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMSFBENDING2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMSFBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFALPHACOMPRESSION2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFALPHACOMPRESSION3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFALPHATENSION2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFALPHATENSION3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFBETA", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("YIELDSURFGAMMA", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("CURVESHAPE", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("ISSTRENGTHLOSS", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCEUOVERB", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCEDOVERBAXIAL", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("FORCEDOVERBBENDING", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("AXIALFORCEBALANCEDOVERCOMPSF", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMUTENSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMUCOMPRESSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMUBENDING2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMUBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMCBENDING2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMCBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMETENSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMECOMPRESSION", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMEBENDING2", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMEBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMDOVERCBENDING", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("CYCLICDEGRADATIONTYPE", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFORMATIONCAPACITYTYPE", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFCAPBENDING3LEVELIO", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFCAPBENDING3LEVELLS", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFCAPBENDING3LEVELCP", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("DEFCAPBENDING2OVERBENDING3", "hinge-prop.parametric", One, "parametric PM2M3 parameter: replaced by section fibers"),
+            K::ignore("INTSURFACE", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("PCURVE", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("ROTATIONSF", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("SYMMETRIC", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("NPOINTS", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("INTSYMMETRIC", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("INTPSCALE", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("INTM3SCALE", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("INTPOINT", "hinge-prop.pm", Many, "interacting P-M hinge data"),
+            K::ignore("FORCES", "hinge-prop.pm", Many, "interacting P-M hinge data"),
+            K::ignore("ACCEPTANCE", "hinge-prop.pm", Many, "interacting P-M hinge data"),
+            K::ignore("P", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("M3", "hinge-prop.pm", One, "interacting P-M hinge data"),
+            K::ignore("M2", "hinge-prop.pm", One, "interacting P-M hinge data"),
+        ],
+    ),
+    kw(
+        "FRAME HINGE ASSIGNMENTS",
+        "HINGEASSIGN",
+        "hinge-assign",
+        Positional::Fixed(2),
+        &[
+            text("HINGEDISTRTYPE", "hinge-assign.dist").with(&[
+                V::map("User Defined"),
+                V::map("Nonlinear Beam Column"),
+                V::drop(
+                    "Auto",
+                    "hinge-assign.auto",
+                    "automatic hinge distributions are not converted",
+                )
+                .warn(),
+            ]),
+            text("HINGELENTYPE", "hinge-assign.len-type").with(&[V::map("Rel"), V::map("Abs")]),
+            number("HINGELENREL", "hinge-assign.len-rel", D::None),
+            number("HINGELENABS", "hinge-assign.len-abs", D::Length),
+            text("HINGEPROP", "hinge-assign.prop"),
+            text("LOCATIONTYPE", "hinge-assign.loc").with(&[
+                V::map("RelDist"),
+                V::map("IEndOffset"),
+                V::map("JEndOffset"),
+            ]),
+            number("RDISTANCE", "hinge-assign.at", D::None),
+            number("DISTANCE", "hinge-assign.distance", D::Length),
+            text("LENGTHOWTYPE", "hinge-assign.length").with(&[V::map("None")]),
+            K::ignore(
+                "SAVEINDIVFIBER",
+                "hinge-assign.fiber-save",
+                One,
+                "individual fiber output flag: no effect on OSAB",
+            ),
+        ],
+    ),
+    kw(
+        "FRAME HINGE OVERWRITES",
+        "HINGEOVERWRITE",
+        "hinge-overwrite",
+        Positional::Fixed(2),
+        &[
+            text("AUTOSUBDIVIDE", "hinge-overwrite.subdivide").with(YES_NO),
+            number("AUTOSUBDIVIDERELLENGTH", "hinge-overwrite.rel-length", D::None),
+            text("AUTOSUBDIVIDEHINGELENOW", "hinge-overwrite.hinge-len").with(&[
+                V::ignore("No", "hinge-overwrite.hinge-len", "default auto-subdivide hinge length"),
+                V::drop(
+                    "Yes",
+                    "hinge-overwrite.hinge-len.yes",
+                    "auto-subdivide hinge length overwrite is not supported",
+                )
+                .warn(),
+            ]),
+            text("DONOTDROPLOAD", "hinge-overwrite.do-not-drop").with(&[
+                V::ignore("No", "hinge-overwrite.do-not-drop", "default load-drop behavior"),
+                V::drop(
+                    "Yes",
+                    "hinge-overwrite.do-not-drop.yes",
+                    "do-not-drop-load hinge overwrite is not supported",
+                )
+                .warn(),
+            ]),
+            number("LIMITINGNEGSTIFFRATIO", "hinge-overwrite.ratio", D::None),
         ],
     ),
     kw(
@@ -927,7 +1338,69 @@ pub static KEYWORDS: &[KeywordRule] = &[
             number("ANG", "link.angle", D::Angle),
         ],
     ),
-    // `GROUP "g"` and one record per member `GROUP "g" POINT|LINE|AREA "label" "story"`.
+    kw(
+        "LINE GAUGE PROPERTIES",
+        "LINEGAUGEPROP",
+        "line-gauge-prop",
+        Positional::Free,
+        &[
+            text("DIRECTION", "line-gauge-prop.direction").with(&[V::map("U1")]),
+            text("ENABLEACCEPTANCE", "line-gauge-prop.acceptance").with(YES_NO),
+            number("IOPOS", "line-gauge-prop.limits", D::None),
+            number("LSPOS", "line-gauge-prop.limits", D::None),
+            number("CPPOS", "line-gauge-prop.limits", D::None),
+            number("IONEG", "line-gauge-prop.limits", D::None),
+            number("LSNEG", "line-gauge-prop.limits", D::None),
+            number("CPNEG", "line-gauge-prop.limits", D::None),
+        ],
+    ),
+    kw(
+        "AREA GAUGE PROPERTIES",
+        "AREAGAUGEPROP",
+        "area-gauge-prop",
+        Positional::Free,
+        &[
+            text("TYPE", "area-gauge-prop.type").with(&[V::map("Rotation"), V::map("Shear")]),
+            text("DIRECTION", "area-gauge-prop.direction")
+                .with(&[V::map("Pier"), V::map("Spandrel")]),
+            text("ENABLEACCEPTANCE", "area-gauge-prop.acceptance").with(YES_NO),
+            number("IOPOS", "area-gauge-prop.limits", D::None),
+            number("LSPOS", "area-gauge-prop.limits", D::None),
+            number("CPPOS", "area-gauge-prop.limits", D::None),
+            number("IONEG", "area-gauge-prop.limits", D::None),
+            number("LSNEG", "area-gauge-prop.limits", D::None),
+            number("CPNEG", "area-gauge-prop.limits", D::None),
+        ],
+    ),
+    kw(
+        "LINE GAUGE CONNECTIVITIES",
+        "LINEGAUGEOBJECT",
+        "line-gauge",
+        Positional::Fixed(6),
+        &[],
+    ),
+    kw(
+        "AREA GAUGE CONNECTIVITIES",
+        "AREAGAUGEOBJECT",
+        "area-gauge",
+        Positional::Fixed(10),
+        &[],
+    ),
+    kw(
+        "LINE GAUGE ASSIGNS",
+        "LINEGAUGEASSIGN",
+        "line-gauge-assign",
+        Positional::Free,
+        &[text("PROPERTY", "line-gauge-assign.property")],
+    ),
+    kw(
+        "AREA GAUGE ASSIGNS",
+        "AREAGAUGEASSIGN",
+        "area-gauge-assign",
+        Positional::Free,
+        &[text("PROPERTY", "area-gauge-assign.property")],
+    ),
+    // `GROUP "g"` and one record per member `GROUP "g" POINT|LINE|AREA "label" "story"` or `LINK "label"`.
     kw(
         "GROUPS",
         "GROUP",
@@ -937,6 +1410,19 @@ pub static KEYWORDS: &[KeywordRule] = &[
             K::map("POINT", "group.members", Many, None),
             K::map("LINE", "group.members", Many, None),
             K::map("AREA", "group.members", Many, None),
+            K::map("LINK", "group.members", One, None),
+            K::ignore(
+                "STEELDESIGN",
+                "group.design",
+                Zero,
+                "design only: no effect on analysis",
+            ),
+            K::ignore(
+                "CONCRETEDESIGN",
+                "group.design",
+                Zero,
+                "design only: no effect on analysis",
+            ),
         ],
     ),
     kw(
@@ -1027,7 +1513,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             // Mirrors: no spelling seen in any file yet (an unknown when met).
             number("CARDINALPT", "line.insertion", D::None),
             text("TRANSFORMSTIFF", "line.insertion"),
-            // Mirrors about local 2 and 3 (`MIRROR2 "Yes"`, measured 2026-11-20; MIRROR3 by the same pattern).
+            // Mirrors about local 2 and 3 (`MIRROR2 "Yes"`; MIRROR3 by the same pattern).
             text("MIRROR2", "line.insertion"),
             text("MIRROR3", "line.insertion"),
             text("SPRINGPROP", "line.spring"),
@@ -1059,7 +1545,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             K::ignore("MAXMESHSEGMENTLENGTH", "line.segments", One, SEGMENTS),
             // Frames and floors cracked in cracked cases: the program writes `"Yes"` on those so marked only.
             text("CONSIDERFLOORCRACKING", "line.cracking").with(YES_NO),
-            // A partly fixed end: a spring with the release (`PARFIXM3I k`, measured 2026-11-20).
+            // A partly fixed end: a spring with the release (`PARFIXM3I k`).
             K::drop("PARFIXPI", "line.partial-fixity", One, PARTIAL_FIXITY),
             K::drop("PARFIXPJ", "line.partial-fixity", One, PARTIAL_FIXITY),
             K::drop("PARFIXV2I", "line.partial-fixity", One, PARTIAL_FIXITY),
@@ -1072,6 +1558,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             K::drop("PARFIXM2J", "line.partial-fixity", One, PARTIAL_FIXITY),
             K::drop("PARFIXM3I", "line.partial-fixity", One, PARTIAL_FIXITY),
             K::drop("PARFIXM3J", "line.partial-fixity", One, PARTIAL_FIXITY),
+            number("REBARRATIOUSER", "line-assign.rebar-ratio", D::None),
         ],
     ),
     kw(
@@ -1099,12 +1586,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
                     "an area without edge constraints is not done: OSAB ties the joints on its edges",
                 ),
             ]),
-            K::drop(
-                "MATERIALOVERWRITE",
-                "area.material-overwrite",
-                One,
-                "a material other than the section's is not done: the section's material used",
-            ),
+            text("MATERIALOVERWRITE", "area.material-overwrite"),
             text("CONSIDERFLOORCRACKING", "area.cracking").with(YES_NO),
             text("ADDRESTRAINT", "area.edge-restraints"),
             text("CARDINALPOINT", "area.insertion").with(&[
@@ -1128,6 +1610,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             text("PIER", "area.pier"),
             text("SPANDREL", "area.pier"),
             text("SPRINGPROP", "area.spring"),
+            number("REBARRATIOUSER", "area-assign.rebar-ratio", D::None),
         ],
     ),
     KeywordRule {
@@ -1138,14 +1621,98 @@ pub static KEYWORDS: &[KeywordRule] = &[
         status: Status::Drop("edge releases of shells are not done: the edges stay connected"),
         keys: &[],
     },
-    KeywordRule {
-        section: "AREA ASSIGNS",
-        keyword: "AREAUSERMESH",
-        id: "area.user-mesh",
-        positional: Positional::Free,
-        status: Status::Drop("a stored mesh is not read yet: the area is meshed by the model's settings"),
-        keys: &[],
-    },
+    kw(
+        "AREA ASSIGNS",
+        "AREAUSERMESH",
+        "area.user-mesh",
+        Positional::Free,
+        &[
+            number("NUMPOINTS", "area.user-mesh.size", D::None),
+            number("NUMQUADS", "area.user-mesh.size", D::None),
+            K::map("POINT", "area.user-mesh.point", Many, Some(D::Length)),
+            K::map("QUAD", "area.user-mesh.quad", Many, Some(D::None)),
+        ],
+    ),
+    kw(
+        "AREA ASSIGNS",
+        "AREAWALLHINGEREINF",
+        "area-wall-reinf",
+        Positional::Free,
+        &[
+            text("WALLHINGEREINFTYPE", "area-wall-reinf.type").with(&[
+                V::map("UNIFORMREBARPERCENT"),
+                V::drop(
+                    "SPECIFIEDREBARLAYOUT",
+                    "area-wall-reinf.specified",
+                    SPECIFIED_WALL_LAYOUT,
+                )
+                .warn(),
+            ]),
+            number("VERTREBARRATIO", "area-wall-reinf.vertical", D::None),
+            text("REBARMATFLEXURE", "area-wall-reinf.steel"),
+            number("HORZREBARRATIO", "area-wall-reinf.horizontal", D::None),
+            K::drop(
+                "REBARMATSHEAR",
+                "area-wall-reinf.shear",
+                One,
+                "shear rebar material is not used: wall shear stays elastic in OSAB",
+            )
+            .warn(),
+            K::drop("WALLDESIGNTYPE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("CLEARCOVER", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("STARTZONESIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("ENDZONESIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXSBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXSNUMBARS", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXCBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXCSPACING", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXEBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("FLEXENUMBARS", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARSBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARSSPACING", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARSCONFINED", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARCBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARCSPACING", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARCCONFINED", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEAREBARSIZE", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARESPACING", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+            K::drop("SHEARECONFINED", "area-wall-reinf.specified", One, SPECIFIED_WALL_LAYOUT).warn(),
+        ],
+    ),
+    kw(
+        "AREA HINGE ASSIGNMENTS",
+        "HINGEAREAASSIGN",
+        "area-hinge-assign",
+        Positional::Free,
+        &[
+            text("WALLPM3OPTION", "area-hinge.pm3").with(&[V::map("Fiber")]),
+            text("HINGEPROP", "area-hinge.prop"),
+            K::ignore(
+                "SAVEINDIVFIBER",
+                "area-hinge.save-indiv-fiber",
+                One,
+                "per-fiber history flag: OSAB stores wall fiber extremes in envelopes automatically",
+            ),
+            K::ignore(
+                "AUTOHINGETYPE",
+                "area-hinge.auto-type",
+                One,
+                "auto hinge code reference: OSAB uses the wall reinforcement and material curves directly",
+            ),
+            K::ignore(
+                "TABLEITEM",
+                "area-hinge.table-item",
+                One,
+                "auto hinge table reference: OSAB uses the wall reinforcement and material curves directly",
+            ),
+            K::ignore(
+                "WALLACCEPTANCE",
+                "area-hinge.acceptance",
+                One,
+                "wall acceptance label: OSAB checks material strain limits directly",
+            ),
+        ],
+    ),
     kw(
         "LOAD PATTERNS",
         "LOADPATTERN",
@@ -1181,12 +1748,12 @@ pub static KEYWORDS: &[KeywordRule] = &[
         &[
             text("DIR", "pattern.seismic.dir"),
             number("ECC", "pattern.seismic.values", D::None),
-            // `SEISMIC "p" ECCOVERWRITE "story" "diaphragm" e` (a length; measured 2026-11-26, probe eo's texts).
+            // `SEISMIC "p" ECCOVERWRITE "story" "diaphragm" e` (a length).
             K::map("ECCOVERWRITE", "pattern.seismic.overwrite", Many, Some(D::Length)),
             text("TOPSTORY", "pattern.seismic.stories"),
             text("BOTTOMSTORY", "pattern.seismic.stories"),
             // The period: from the modes (`PROGCALC`), approximate (`APPROXIMATE`, Ct and x by CTTYPE) or the
-            // user's (`USER` with `USERT t`, seconds); measured 2026-11-20 (probe texts).
+            // user's (`USER` with `USERT t`, seconds).
             text("PERIODTYPE", "pattern.seismic.period").with(&[
                 V::map("PROGCALC"),
                 V::map("APPROXIMATE"),
@@ -1227,9 +1794,9 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 V::map("S4"),
                 V::map("S5"),
             ]),
-            // ASCE 7-22 and KDS 41 17 00 (measured 2026-11-20, the lateral probes' texts): the method (2: SDS and
+            // ASCE 7-22 and KDS 41 17 00: the method (2: SDS and
             // SD1 given; 1: the spectrum function `RSFUNC`), SDS and SD1; KDS's seismic zone, deep stiff site
-            // (`SWAVE`) and `S` (the zone's S is used: the program ignores the S written with a zone, measured).
+            // (`SWAVE`) and `S` (the zone's S is used: the program ignores the S written with a zone).
             text("METHODTYPE", "pattern.seismic.method").with(&[V::map("1"), V::map("2")]),
             text("RSFUNC", "pattern.seismic.method"),
             number("Sds", "pattern.seismic.values", D::None),
@@ -1240,8 +1807,8 @@ pub static KEYWORDS: &[KeywordRule] = &[
         ],
     ),
     // `WIND "p" "User Loads" REVERSIBLE "Yes"` and its rows `WIND "p" "USERLOAD" SET "n" "story" "diaph" FX FY
-    // MZ XLOC YLOC`; `WIND "p" "ASCE 7-16" | "ASCE 7-22" EXPOSUREFROM ...` (measured 2026-11-20, the lateral
-    // probes' texts); other codes' records are left out whole.
+    // MZ XLOC YLOC`; `WIND "p" "ASCE 7-16" | "ASCE 7-22" EXPOSUREFROM ...`;
+    // other codes' records are left out whole.
     kw(
         "LOAD PATTERNS",
         "WIND",
@@ -1286,7 +1853,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             K::map("CASE", "pattern.wind.asce", One, Some(D::None)),
             number("E1", "pattern.wind.asce", D::None),
             number("E2", "pattern.wind.asce", D::None),
-            // KDS 41 12 00:2022 (measured 2026-11-25 and 26: the KDS wind probes' texts and our own instance): the
+            // KDS 41 12 00:2022: the
             // wind along X or Y; the general (`G`) or simplified (`S`) procedure, rigid (`R`) or flexible (`F`), a
             // low to mid-rise (`M`) or high-rise (`H`) building with its across-wind and torsion settings and scale
             // factors, beta and GD from the program (`P`) or the user (`U`, `GDUSER`; the program writes no beta
@@ -1333,8 +1900,8 @@ pub static KEYWORDS: &[KeywordRule] = &[
     ),
     // `WINDEXPOSURE "p" "SET" "1" ANGLE a`: a code wind pattern's angle; `WINDEXPOSURE "p" ANGLE a` with user wind
     // loads (which do not use it). User exposure widths follow on the record (`STORY "s" DIAPH "d" WIDTH w DEPTH d
-    // XLOC x YLOC y`): the program writes one of them (measured 2026-11-20, the lateral probe w: six widths written
-    // as the last one), so such a pattern's automatic loads are left out.
+    // XLOC x YLOC y`): the program writes one of them,
+    // so such a pattern's automatic loads are left out.
     kw(
         "LOAD PATTERNS",
         "WINDEXPOSURE",
@@ -1416,7 +1983,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             text("LC", "area-load.pattern"),
             number("FVAL", "area-load.values", D::Pressure),
             // Wind pressure coefficients (code wind with exposure from areas): `TYPE "WINDPRESS" WINDWARD "YES"
-            // LC "p" CP c` (measured 2026-11-20, the lateral probe wa).
+            // LC "p" CP c`.
             text("WINDWARD", "area-load.wind").with(&[V::map("YES"), V::map("NO")]),
             number("CP", "area-load.wind", D::None),
         ],
@@ -1447,30 +2014,45 @@ pub static KEYWORDS: &[KeywordRule] = &[
             text("MESHTYPE", "options.mesh").with(&[V::map("GENERAL"), V::map("RECTANGULAR")]),
             number("FLOORMESHMAXSIZE", "options.mesh", D::Length),
             number("WALLMESHMAXSIZE", "options.mesh", D::Length),
-            // Written from version 23.3.2 on, "Yes" in every file seen (the files of 23.3.1, which OSAB's mesh
-            // was measured against, do not write them).
+            // Written from version 23.3.2 on, "Yes" in every file seen (files of 23.3.1 do not have them).
             text("LOCALIZEDFLOORMESHING", "options.mesh")
                 .with(&[V::map("Yes"), V::later("No", "options.mesh.other", "G3")]),
             text("FLOORMESHMERGEJOINTS", "options.mesh")
                 .with(&[V::map("Yes"), V::later("No", "options.mesh.other", "G3")]),
         ],
     ),
-    KeywordRule {
-        section: "ANALYSIS OPTIONS",
-        keyword: "MODELHINGESINLINKS",
-        id: "options.hinges",
-        positional: Positional::Free,
-        status: Status::Ignore("hinge options: OSAB has no hinges"),
-        keys: &[],
-    },
+    kw(
+        "ANALYSIS OPTIONS",
+        "MODELHINGESINLINKS",
+        "options.hinges",
+        Positional::Free,
+        &[
+            text("HINGEDAMPINGOPTION", "options.hinges.damping").with(&[
+                V::map("KO"),
+                V::map("K0"),
+                V::drop(
+                    "KT",
+                    "options.hinges.damping",
+                    "moment hinges use initial segment stiffness; fiber-frame hinges use tangent stiffness",
+                )
+                .warn(),
+                V::drop(
+                    "Mixed",
+                    "options.hinges.damping",
+                    "mixed damping is unavailable: moment hinges use initial segment stiffness; fiber-frame hinges use tangent stiffness",
+                )
+                .warn(),
+            ]),
+            number("HINGEDAMPINGFO", "options.hinges.damping", D::None),
+        ],
+    ),
     kw(
         "ANALYSIS OPTIONS",
         "PDELTA",
         "options.p-delta",
         Positional::Free,
         &[
-            // From the mass: `NONITERATIVE` (measured 2026-11-20, the option table's "Non-iterative Based on
-            // Mass").
+            // From the mass: `NONITERATIVE`.
             text("METHOD", "options.p-delta").with(&[
                 V::map("NONE"),
                 V::map("ITERATIVE"),
@@ -1554,13 +2136,24 @@ pub static KEYWORDS: &[KeywordRule] = &[
                     "a part of the structure only is not analysed: the whole structure used",
                 ),
             ]),
-            K::ignore("EXCLUDEHINGES", "analysis-model.hinges", One, "OSAB has no hinges"),
-            K::ignore(
-                "EXCLUDELINKNONLINEARITIES",
-                "analysis-model.hinges",
-                One,
-                "OSAB's links are linear",
-            ),
+            text("EXCLUDEHINGES", "analysis-model.option").with(&[
+                V::map("No"),
+                V::drop(
+                    "Yes",
+                    "analysis-model.exclude-hinges",
+                    "excluding hinges for the analysis is not done: OSAB runs the model's hinges",
+                )
+                .warn(),
+            ]),
+            text("EXCLUDELINKNONLINEARITIES", "analysis-model.option").with(&[
+                V::map("No"),
+                V::drop(
+                    "Yes",
+                    "analysis-model.exclude-link-nonlinearities",
+                    "excluding link nonlinearities for the analysis is not done: OSAB runs nonlinear links",
+                )
+                .warn(),
+            ]),
             text("REPLACESECONDARYBEAMS", "analysis-model.option").with(&[
                 V::map("No"),
                 V::drop(
@@ -1597,19 +2190,24 @@ pub static KEYWORDS: &[KeywordRule] = &[
         &[
             text("FUNCTYPE", "function.type").with(&[
                 V::map("SPECTRUM"),
-                V::ignore("HISTORY", "function.other", OTHER_FUNCTION),
+                V::map("HISTORY"),
                 V::ignore("POWERSPECDENSITY", "function.other", OTHER_FUNCTION),
                 V::ignore("STEADYSTATE", "function.other", OTHER_FUNCTION),
             ]),
-            K::ignore("HISTTYPE", "function.other", One, OTHER_FUNCTION),
+            text("HISTTYPE", "function.history").with(&[V::map("USER"), V::map("FILE")]),
+            number("HEADERLINES", "function.history.file", D::None),
+            number("TIMEINT", "function.history.file", D::None),
+            text("FORMAT", "function.history.file"),
+            number("PREFIXCHARS", "function.history.file", D::None),
+            number("POINTSPERLINE", "function.history.file", D::None),
             K::ignore("PSDTYPE", "function.other", One, OTHER_FUNCTION),
             K::ignore("SSTYPE", "function.other", One, OTHER_FUNCTION),
             K::ignore("FREQUNIT", "function.other", One, OTHER_FUNCTION),
             number("DAMPRATIO", "function.spectrum", D::None),
-            // ASCE 7-16: `SPECTYPE "ASCE716" SS s S1 s1 TL t SITECLASS D` (the site class unquoted; measured
-            // 2026-11-21 in the program's texts of b63). ASCE 7-22: `SPECTYPE "ASCE722" DIRECTION "Horizontal"
+            // ASCE 7-16: `SPECTYPE "ASCE716" SS s S1 s1 TL t SITECLASS D` (the site class unquoted).
+            // ASCE 7-22: `SPECTYPE "ASCE722" DIRECTION "Horizontal"
             // SPECTRUMTYPE "1" SDS s SD1 s TL t SITECLASS D` (type "2": SMS, SM1). KDS 41 17 00:2022: `SPECTYPE
-            // "KOREAN KDS 41 17 00 : 2022" ZONE I S s SWAVE NO SITECLASS S4 TL t` (measured 2026-11-26). Other
+            // "KOREAN KDS 41 17 00 : 2022" ZONE I S s SWAVE NO SITECLASS S4 TL t`. Other
             // code spectra are unknown values and the function is held (its cases left out).
             text("SPECTYPE", "function.spectrum").with(&[
                 V::map("USER"),
@@ -1669,38 +2267,19 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 V::map("Modal - Eigen"),
                 V::map("Modal - Ritz"),
                 V::map("Response Spectrum"),
-                // A nonlinear static case: a short-term cracked case, or the linear sum of its loads.
                 V::map("Nonlinear Static"),
-                V::drop(
-                    "Nonlinear Static Staged Construction",
-                    "case.nonlinear",
-                    "nonlinear cases are not analysed: the case and its combinations are left out",
-                ),
-                V::drop(
-                    "Nonlinear Staged Construction",
-                    "case.nonlinear",
-                    "nonlinear cases are not analysed: the case and its combinations are left out",
-                ),
-                V::drop(
-                    "Linear Modal History",
-                    "case.history",
-                    "time history cases are not analysed: the case and its combinations are left out",
-                ),
-                V::drop(
-                    "Linear Direct Integration History",
-                    "case.history",
-                    "time history cases are not analysed: the case and its combinations are left out",
-                ),
-                V::drop(
-                    "Buckling",
-                    "case.buckling",
-                    "buckling cases are not analysed: the case is left out",
-                ),
+                V::map("Nonlinear Static Staged Construction"),
+                V::map("Nonlinear Staged Construction"),
+                V::map("Linear Modal History"),
+                V::map("Buckling"),
+                V::map("Linear Direct Integration History"),
+                V::map("Nonlinear Direct Integration History"),
+                V::map("Nonlinear Modal History (FNA)"),
             ]),
+            // NONE and PRESET are reserved; another value names the preceding nonlinear case.
             text("INITCOND", "case.initial").with(&[V::map("NONE"), V::map("PRESET")]),
             text("LOADPAT", "case.loads"),
-            // A pattern's scale in a static case; an acceleration (length per s squared) in a response
-            // spectrum case, where the handler reads it so.
+            // Pattern scales are dimensionless. Ground acceleration scales are length per second squared.
             number("SF", "case.loads", D::None),
             // A Ritz starting acceleration (UX to RZ, global) or a response spectrum direction (U1, U2); in a
             // linear static case it is reported (`case.accel.static`). The vertical spectrum direction's
@@ -1714,23 +2293,19 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 V::map("RZ"),
                 V::map("U1"),
                 V::map("U2"),
-                // Vertical (measured 2026-11-20).
+                // Vertical.
                 V::map("U3"),
             ]),
-            // A spectrum load's angle about Z (`ANGLE a` after its SF, measured 2026-11-20).
+            // A spectrum load's angle about Z (`ANGLE a` after its SF).
             number("ANGLE", "case.spectrum", D::Angle),
             text("MASSSOURCE", "case.mass-source"),
-            // A nonlinear static case's geometric nonlinearity (measured 2026-11-27 in the program's text, study S1):
-            // OSAB has P-Delta for the whole model only, so one case's P-Delta is not done.
+            // The case's geometry.
             text("NLGEOMTYPE", "case.geometry").with(&[
                 V::map("None"),
-                V::drop(
-                    "PDelta",
-                    "case.pdelta",
-                    "P-Delta of one case: not done, the case runs linear",
-                ),
+                V::map("PDelta"),
+                V::map("LargeDispl"),
             ]),
-            // A nonlinear static case's cracked option (measured 2026-11-22 in the program's text).
+            // A nonlinear static case's cracked option.
             text("FLOORCRACKTYPE", "case.cracked").with(&[
                 V::map("Short Term"),
                 V::map("None"),
@@ -1746,23 +2321,82 @@ pub static KEYWORDS: &[KeywordRule] = &[
             ]),
             number("FLOORCRACKRELDISPLTOL", "case.cracked", D::None),
             number("FLOORCRACKMAXITER", "case.cracked", D::None),
-            K::ignore("LOADCONTROL", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("DISPLTYPE", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("MONITOREDDISPL", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
+            // The static case handler reads these as a group under displacement control.
+            K::ignore("LOADCONTROL", "case.nonlinear.solution", One, NONLINEAR_SOLUTION)
+                .with(&[V::map("Displacement")]),
+            K::ignore("DISPLTYPE", "case.nonlinear.solution", One, NONLINEAR_SOLUTION)
+                .with(&[V::map("Monitored"), V::map("Conjugate")]),
+            K::ignore("MONITOREDDISPL", "case.nonlinear.solution", One, NONLINEAR_SOLUTION)
+                .with(&[V::map("Joint")]),
             K::ignore("DISPLMAG", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("DOF", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
+            K::ignore("DOF", "case.nonlinear.solution", One, NONLINEAR_SOLUTION)
+                .with(&[V::map("U1"), V::map("U2"), V::map("U3")]),
             K::ignore("JOINT", "case.nonlinear.solution", Many, NONLINEAR_SOLUTION),
-            K::ignore("RESULTSSAVED", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
+            K::ignore("RESULTSSAVED", "case.nonlinear.saved-states", One, NONLINEAR_SOLUTION)
+                .with(&[V::map("Multiple")]),
             K::ignore("SOLUTIONSCHEME", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("MAXTOTALSTEPS", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("MAXNULLSTEPS", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
-            K::ignore("MAXEVENTSPERSTEP", "case.nonlinear.solution", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXTOTALSTEPS", "case.nonlinear.steps", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXNULLSTEPS", "case.nonlinear.steps", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXEVENTSPERSTEP", "case.nonlinear.events", One, NONLINEAR_SOLUTION),
+            K::ignore("EVENTLUMPTOL", "case.nonlinear.events", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXITERCS", "case.nonlinear.iterations", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXITERNR", "case.nonlinear.iterations", One, NONLINEAR_SOLUTION),
+            K::ignore("USELINESEARCH", "case.nonlinear.iterations", One, NONLINEAR_SOLUTION),
+            K::ignore(
+                "LINESEARCHMAXITER",
+                "case.nonlinear.iterations",
+                One,
+                NONLINEAR_SOLUTION,
+            ),
+            K::ignore(
+                "LINESEARCHTOL",
+                "case.nonlinear.iterations",
+                One,
+                NONLINEAR_SOLUTION,
+            ),
+            K::ignore(
+                "LINESEARCHSTEPFACT",
+                "case.nonlinear.iterations",
+                One,
+                NONLINEAR_SOLUTION,
+            ),
+            K::ignore("ITERCONVTOL", "case.nonlinear.tolerances", One, NONLINEAR_SOLUTION),
+            K::ignore("MINSAVED", "case.nonlinear.saved-states", One, NONLINEAR_SOLUTION),
+            K::ignore("MAXSAVED", "case.nonlinear.saved-states", One, NONLINEAR_SOLUTION),
+            K::ignore("POSITIVEONLY", "case.nonlinear.saved-states", One, NONLINEAR_SOLUTION),
+            // Staged construction records (`LOADCASE "x" STAGE "s" ...`).
+            text("STAGE", "case.staged"),
+            number("DURATION", "case.staged", D::None),
+            text("PROVIDEOUTPUT", "case.staged").with(&[V::map("Yes"), V::map("No")]),
+            K::ignore(
+                "USERCOMMENT",
+                "case.staged.comment",
+                One,
+                "a stage comment: no effect on the analysis",
+            ),
+            text("OPERATION", "case.staged"),
+            text("OBJECTTYPE", "case.staged"),
+            text("OBJECTNAME", "case.staged"),
+            number("AGE", "case.staged", D::None),
+            text("SECTIONTYPE", "case.staged"),
+            text("SECTIONNAME", "case.staged"),
+            text("LOADTYPE", "case.staged"),
+            text("LOADNAME", "case.staged"),
+            text("RESULTSSAVEDSTAGED", "case.staged").with(&[
+                V::map("FinalStageEnd"),
+                V::map("EachStageEnd"),
+                V::map("StartAndEndEachStage"),
+                V::map("TwoOrMoreTimesEachStage"),
+            ]),
+            number("MINSTEPSINSTANTANEOUS", "case.staged", D::None),
+            number("MAXSTEPSTIMEDEPENDENT", "case.staged", D::None),
+            text("TIMEDEPMATPROP", "case.staged").with(&[V::map("No"), V::map("Yes")]),
             number("MAXMODES", "case.modal", D::None),
             K::ignore(
                 "MINMODES",
                 "case.modal.min",
                 One,
-                "a lower bound on the modes: no effect measured (RITZ_PLAN), OSAB finds the modes asked for",
+                "a lower bound on the modes: no effect, OSAB finds the modes asked for",
             ),
             number("EIGENSHIFTFREQ", "case.modal", D::None),
             number("EIGENCUTOFF", "case.modal", D::None),
@@ -1777,14 +2411,19 @@ pub static KEYWORDS: &[KeywordRule] = &[
                 "TARGETPAR",
                 "case.ritz.target",
                 One,
-                "a target participation: it does not stop the vectors (measured, RITZ_PLAN)",
+                "a target participation: it does not stop the vectors",
+            ),
+            K::ignore(
+                "LINK",
+                "case.ritz.link",
+                Many,
+                "link starting vectors: not used in OSAB",
             ),
             text("MODALCASE", "case.spectrum"),
             text("FUNC", "case.spectrum"),
             // Missing: CQC.
             text("MODECOMBO", "case.spectrum").with(&[V::map("SRSS"), V::map("ABS")]),
-            // Missing: SRSS; `DIRSF` (missing: 1) is the factor of the absolute rule (measured 2026-11-21 in the
-            // program's text of b64).
+            // Missing: SRSS; `DIRSF` (missing: 1) is the factor of the absolute rule.
             text("DIRCOMBO", "case.spectrum.directions").with(&[
                 V::map("SRSS"),
                 V::map("ABS"),
@@ -1792,8 +2431,114 @@ pub static KEYWORDS: &[KeywordRule] = &[
             ]),
             number("DIRSF", "case.spectrum.directions", D::None),
             number("CONSTDAMP", "case.spectrum", D::None),
-            text("MODALDAMPTYPE", "case.spectrum").with(&[V::map("Constant")]),
+            text("MODALDAMPTYPE", "case.modal-damping").with(&[
+                V::map("None"),
+                V::map("Constant"),
+                V::map("InterpolatedPeriod"),
+                V::map("InterpolatedFrequency"),
+                V::map("ProportionalDirect"),
+                V::map("ProportionalPeriod"),
+                V::map("ProportionalFrequency"),
+            ]),
+            text("CONSIDERMAXMODALFREQ", "case.history.damping").with(&[
+                V::map("No"),
+                V::map("Yes"),
+            ]),
+            number("MAXCONSIDEREDMODALFREQ", "case.history.damping", D::None),
+            text("PRODAMPTYPE", "case.history.rayleigh").with(&[
+                V::map("Direct"),
+                V::map("Period"),
+                V::map("Frequency"),
+            ]),
+            text("SPECIFYBYRATIO", "case.history.rayleigh").with(&[
+                V::map("No"),
+                V::map("Yes"),
+            ]),
+            number("MODEFORRATIO", "case.history.rayleigh", D::None),
+            text("TIMEINTTYPE", "case.history.integration").with(&[
+                V::map("Newmark"),
+                V::map("HilberHughesTaylor"),
+                V::drop(
+                    "Wilson",
+                    "case.history.integration.other",
+                    "Wilson integration is not supported; Newmark average acceleration used",
+                )
+                .warn(),
+                V::drop(
+                    "Collocation",
+                    "case.history.integration.other",
+                    "Collocation integration is not supported; Newmark average acceleration used",
+                )
+                .warn(),
+                V::drop(
+                    "ChungHulbert",
+                    "case.history.integration.other",
+                    "Chung-Hulbert integration is not supported; Newmark average acceleration used",
+                )
+                .warn(),
+            ]),
+            number("GAMMA", "case.history.integration", D::None),
+            number("BETA", "case.history.integration", D::None),
+            number("ALPHA", "case.history.integration", D::None),
+            K::ignore(
+                "THETA",
+                "case.history.integration.other-param",
+                One,
+                "parameter of an unsupported integration scheme",
+            ),
+            K::ignore(
+                "ALPHAM",
+                "case.history.integration.other-param",
+                One,
+                "parameter of an unsupported integration scheme",
+            ),
+            number("MAXSUBSTEPSIZE", "case.history.substeps", D::None),
+            number("MINSUBSTEPSIZE", "case.history.substeps", D::None),
+            number("FORCECONVTOL", "case.history.substeps", D::None),
+            K::ignore(
+                "ENERGYCONVTOL",
+                "case.history.fast.iter",
+                One,
+                "OSAB checks the middle of each substep instead",
+            ),
+            K::ignore(
+                "MINFORCEITERS",
+                "case.history.fast.iter",
+                One,
+                "OSAB checks the middle of each substep instead",
+            ),
+            K::ignore(
+                "MAXFORCEITERS",
+                "case.history.fast.iter",
+                One,
+                "OSAB checks the middle of each substep instead",
+            ),
+            K::ignore(
+                "CONVFACT",
+                "case.history.fast.iter",
+                One,
+                "OSAB checks the middle of each substep instead",
+            ),
             number("ECCENRATIOTYPICAL", "case.spectrum", D::None),
+            number("TIMEFACT", "case.history.load", D::None),
+            number("ARRIVALTIME", "case.history.load", D::None),
+            text("MOTIONTYPE", "case.history.start").with(&[V::map("Periodic")]),
+            number("NUMBEROUTPUTSTEPS", "case.history.grid", D::None),
+            number("OUTPUTSTEPSIZE", "case.history.grid", D::None),
+            number("INTERPOLATEDPERIOD", "case.history.damping", D::None),
+            number("INTERPOLATEDFREQUENCY", "case.history.damping", D::None),
+            number("INTERPOLATEDDAMPING", "case.history.damping", D::None),
+            number("MASSCOEFF", "case.history.damping", D::None),
+            number("STIFFCOEFF", "case.history.damping", D::None),
+            number("T1", "case.history.damping", D::None),
+            number("T2", "case.history.damping", D::None),
+            number("F1", "case.history.damping", D::None),
+            number("F2", "case.history.damping", D::None),
+            number("DAMP1", "case.history.damping", D::None),
+            number("DAMP2", "case.history.damping", D::None),
+            number("MODALOVERRIDEMODE", "case.history.damping", D::None),
+            number("MODALOVERRIDEDAMPING", "case.history.damping", D::None),
+            number("NUMBUCKLINGMODES", "case.buckling", D::None),
         ],
     ),
     kw(
@@ -1819,7 +2564,7 @@ pub static KEYWORDS: &[KeywordRule] = &[
             ]),
             text("LOADCASE", "combo.items"),
             text("LOADCOMBO", "combo.items"),
-            // One mode of a modal case (`LOADCASE "MODAL" MODENUMBER 1`, measured 2026-11-20).
+            // One mode of a modal case (`LOADCASE "MODAL" MODENUMBER 1`).
             K::drop(
                 "MODENUMBER",
                 "combo.mode",
@@ -1830,6 +2575,26 @@ pub static KEYWORDS: &[KeywordRule] = &[
             // Design combinations: read by the cracked set-up (its designed bars), no effect on the analysis.
             K::ignore("DESIGN", "combo.design", One, "design combinations: read by the cracked set-up"),
             K::ignore("COMBOTYPE", "combo.design", One, "design combinations: read by the cracked set-up"),
+        ],
+    ),
+    kw(
+        "AUTO CONSTRUCTION SEQUENCE CASE",
+        "AUTOCONSTRUCTIONCASE",
+        "case.auto-construction",
+        Positional::Free,
+        &[
+            text("NAME", "case.auto-construction"),
+            text("NLGEOMTYPE", "case.auto-construction.geometry")
+                .with(&[V::map("None"), V::map("PDelta"), V::map("LargeDispl")]),
+            text("EXCLUDEDGROUP", "case.auto-construction.excluded"),
+            K::ignore(
+                "USEINDESIGNCOMBOS",
+                "case.auto-construction.combos",
+                One,
+                "the combinations of the text name the sequence already: no effect on the analysis",
+            ),
+            number("NUMBERSTORIES", "case.auto-construction", D::None),
+            K::map("LOADPAT", "case.auto-construction", Many, Some(D::None)),
         ],
     ),
 ];
@@ -1850,4 +2615,102 @@ pub fn keyword(section: &str, keyword: &str) -> Option<&'static KeywordRule> {
     KEYWORDS
         .iter()
         .find(|k| k.section == section && k.keyword == keyword)
+}
+
+pub const LINK_LAW_DIRECTION: (&str, &str) = (
+    "link-prop.law.direction",
+    "gap and hook laws are supported on U1 only: the links using this property are left out",
+);
+pub const MULTILINEAR_DIRECTION: (&str, &str) = (
+    "link-prop.multilinear.direction",
+    "only U1 can have a multilinear law: the links using it are left out",
+);
+pub const MULTILINEAR_CURVE: (&str, &str) = (
+    "link-prop.multilinear.curve",
+    "the U1 law needs an unfixed direction and a finite, ordered curve through (0, 0): the links using it are left out",
+);
+pub const RAYLEIGH_PERIOD_RATIO: (&str, &str) = (
+    "case.history.rayleigh.period-ratio",
+    "Rayleigh frequency ratios on direct histories and period/frequency ratios on modal histories are not converted",
+);
+pub const HISTORY_TOLERANCE_DEFAULT: (&str, &str) = (
+    "case.history.tolerance.default",
+    "ITERCONVTOL omitted: OSAB uses 1e-5",
+);
+pub const MODAL_DAMPING_MAX_FREQ: (&str, &str) = (
+    "case.history.damping.maxfreq",
+    "modal damping frequency cap is supported on direct histories only: modal damping applies to all computed modes",
+);
+pub const HINGE_OVERWRITE_CONFLICT: (&str, &str) = (
+    "hinge-overwrite.conflict",
+    "frames sharing a bending hinge property have different negative-stiffness overwrites: first frame's overwrite kept",
+);
+pub const HINGE_LIMITS_ASYMMETRIC: (&str, &str) = (
+    "hinge-prop.limits.asymmetric",
+    "negative deformation limits differ from positive limits: OSAB uses the positive-side limit symmetrically",
+);
+pub const HINGE_CD_POINT: (&str, &str) = (
+    "hinge-prop.cd-point",
+    "CD/-CD backbone point with CDPOINTSEXPOSED not Yes: the hinge keeps its B-C-D-E points only",
+);
+pub const HISTORY_LINE_SEARCH_STEP_FACTOR: (&str, &str) = (
+    "case.history.line-search.step-factor",
+    "line search step factor (e.g. 1.618): OSAB uses secant/bisection line search without a step-factor multiplier",
+);
+pub const FUNCTION_HISTORY_FILE: (&str, &str) = (
+    "function.history.file",
+    "external time-history record file is referenced by path; supply the file beside the model before running",
+);
+
+/// Handler-emitted and definition-level rules promoted to `report.warnings` on nonlinear models
+/// (in addition to any `KeyRule` or `ValueRule` flagged `.warn()` in `KEYWORDS`).
+pub const WARN_EXTRA_RULES: &[&str] = &[
+    "hinge-overwrite.conflict",
+    "hinge-prop.limits.asymmetric",
+    "hinge-prop.cd-point",
+    "hinge-prop.pivot.eta",
+    "hinge-prop.fiber.from-section.yes",
+    "hinge-prop.fiber-frame.no-section",
+    "hinge-prop.fiber-frame.no-curve",
+    "hinge-prop.fiber-frame.no-length",
+    "hinge-assign.unknown-prop",
+    "gauge-prop.acceptance",
+    "hinge-assign.no-distance",
+    "material.nonlinear",
+    "material.nonlinear.curve.unsupported",
+    "material.nonlinear.pivot.eta",
+    "link-prop.law.direction",
+    "link-prop.multilinear.direction",
+    "link-prop.multilinear.curve",
+    "link-prop.plastic.curve",
+    "link-prop.pivot.eta",
+    "link-prop.type.hook",
+    "link-prop.type.gap",
+    "link-prop.type.other",
+    "case.history.rayleigh.period-ratio",
+    "case.history.damping.maxfreq",
+    "case.history.damping",
+    "case.geometry.large-displacement",
+    "function.history.file",
+];
+
+/// Whether `rule_id` is promoted to `report.warnings` on nonlinear models.
+pub fn warns(rule_id: &str) -> bool {
+    if WARN_EXTRA_RULES.contains(&rule_id) {
+        return true;
+    }
+    for kw in KEYWORDS {
+        for key in kw.keys {
+            if key.warn && key.id == rule_id {
+                return true;
+            }
+            for v in key.values {
+                let id = if v.id.is_empty() { key.id } else { v.id };
+                if v.warn && id == rule_id {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

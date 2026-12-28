@@ -1,4 +1,4 @@
-// Stories and grid in one window (ROADMAP 19t): the grid as tables (name, ordinate or spacing, visible, bubble
+// Stories and grid in one window: the grid as tables (name, ordinate or spacing, visible, bubble
 // end), lines added, deleted and sorted, a preview; reference planes join the Plan list.
 
 import { expect, test } from "@playwright/test";

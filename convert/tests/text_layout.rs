@@ -1,12 +1,15 @@
 use std::fs;
 use std::path::Path;
 
+/// Whether a string has a gap of ten or more spaces inside its text. Spaces that open a string are the
+/// indentation of the file it writes.
 fn has_long_space_run(line: &str) -> bool {
     let bytes = line.as_bytes();
     let mut in_string = false;
     let mut escaped = false;
     let mut spaces = 0;
     let mut long_run = false;
+    let mut text = false;
     for (i, &byte) in bytes.iter().enumerate() {
         if in_string {
             if escaped {
@@ -21,9 +24,10 @@ fn has_long_space_run(line: &str) -> bool {
             }
             if byte == b' ' {
                 spaces += 1;
-                long_run |= spaces >= 10;
+                long_run |= text && spaces >= 10;
             } else {
                 spaces = 0;
+                text = true;
             }
         } else if byte == b'/' && bytes.get(i + 1) == Some(&b'/') {
             break;
@@ -32,6 +36,8 @@ fn has_long_space_run(line: &str) -> bool {
         {
             in_string = true;
             long_run = false;
+            text = false;
+            spaces = 0;
         }
     }
     false

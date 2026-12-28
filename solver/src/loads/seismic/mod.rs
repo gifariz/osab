@@ -1,4 +1,4 @@
-//! Automatic seismic loads by a building code (docs/phases/AUTO_LATERAL_STUDY.md): the equivalent lateral
+//! Automatic seismic loads by a building code: the equivalent lateral
 //! force procedure turned into joint loads.
 //!
 //! ASCE 7-16 (section 12.8): SDS = 2/3 Fa Ss, SD1 = 2/3 Fv S1 (Fa, Fv from Tables 11.4-1 and 11.4-2, linear
@@ -21,8 +21,8 @@
 //! diaphragm get no moment. An eccentricity overwrite of a story and diaphragm gives the distance itself
 //! instead of ratio times width (the same sign rule; no effect on a pattern without eccentricity).
 //!
-//! ASCE 7-22 (docs/phases/AUTO_SEISMIC_722_STUDY.md) and KDS 41 17 00:2022
-//! (docs/phases/AUTO_SEISMIC_KDS_STUDY.md): the same procedure from the design spectrum. Method 2 and KDS:
+//! ASCE 7-22 and KDS 41 17 00:2022
+//!: the same procedure from the design spectrum. Method 2 and KDS:
 //! SDS and SD1 given (KDS: or 2/3 x 2.5 Fa S and 2/3 Fv S from the zone's S and the site class's Fa, Fv), Cs
 //! as above without site class D's exception; Method 1: Cs = Sa(T) / (R / Ie) from a spectrum (linear in T,
 //! its peak below the peak's period), the same minimums with the given SDS. The period's upper limit Cu Ta
@@ -220,7 +220,7 @@ mod tests {
 
     /// ASCE 7-16 values from the code's tables.
     #[test]
-    fn site_coefficients_and_cs_match_the_reference() {
+    fn site_coefficients_and_cs_of_the_tables() {
         let cases = [
             ("C", 0.25, 0.1, 1.3, 1.5),
             ("D", 0.5, 0.2, 1.4, 2.2),
@@ -277,7 +277,7 @@ mod tests {
 
     /// ASCE 7-22 Method 2 and Method 1 against Cs values worked out from the code.
     #[test]
-    fn asce722_cs_matches_the_reference() {
+    fn asce722_cs_by_hand() {
         let m2 = |extra: &str| {
             spectrum_with(
                 r#"{"sds": 1.0, "sd1": 0.6, "s1": 0.5, "tl": 8, "r": 8, "ie": 1}"#,
@@ -349,7 +349,7 @@ mod tests {
         };
         let (sds, sd1) = k("{}").sds_sd1().unwrap();
         assert!((sds - 0.506).abs() < 1e-12 && (sd1 - 0.2024).abs() < 1e-12);
-        // A deep stiff site: Fv times 0.8 ( S2 zone I SD1 0.16192; S4 zone II 0.158293).
+        // A deep stiff site: Fv times 0.8 (S2 zone I SD1 0.16192; S4 zone II 0.158293).
         let (_, sd1) = k(r#"{"deep_stiff_site": true}"#).sds_sd1().unwrap();
         assert!((sd1 - 0.16192).abs() < 1e-12, "{sd1}");
         let (_, sd1) = k(r#"{"zone": "II", "site": "S4", "deep_stiff_site": true}"#)
@@ -378,8 +378,8 @@ mod tests {
         assert!((ta - 0.45249).abs() < 1e-5, "{ta}");
     }
 
-    /// The period's upper limit Cu Ta, Cu linear between the rows of Table 12.8-1 (study probe cu: the period
-    /// used over Ta at SD1 0.125 and 0.25, and at KDS's SD1 0.2024).
+    /// The period's upper limit Cu Ta, Cu linear between the rows of Table 12.8-1 (at SD1 0.125 and 0.25,
+    /// and at KDS's SD1 0.2024).
     #[test]
     fn cu_is_linear_between_the_table_rows() {
         assert!((cu(0.125) - 1.65).abs() < 1e-12);

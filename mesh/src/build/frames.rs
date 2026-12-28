@@ -7,14 +7,15 @@ use std::collections::{HashMap, HashSet};
 use osab_solver::axes;
 use osab_solver::model::{EndOffsets, Frame, Id, LinkKind, Model, Release, Releases};
 use osab_solver::results::{MeshElement, MeshJoint};
+use osab_solver::Error;
 
-use super::{body_of, joints, Build};
+use super::{body_of, hinges, joints, Build};
 use crate::boxes::{self, Boxes};
 use crate::geom;
 use crate::points::Points;
 
 /// Frames split into pieces, the pieces' offsets fitted to their lengths.
-pub(super) fn frames(build: &mut Build<'_>) {
+pub(super) fn frames(build: &mut Build<'_>) -> Result<(), Error> {
     let (obj, xyz, node_index, tol, join) = (
         build.obj,
         &build.xyz,
@@ -32,12 +33,6 @@ pub(super) fn frames(build: &mut Build<'_>) {
     let mut supported_body = std::mem::take(&mut build.supported_body);
     let mut used_ids = std::mem::take(&mut build.used_ids);
     let (next_joint, notes, clock) = (&mut build.next_joint, &mut build.notes, &mut build.clock);
-    let mut name_of =
-        |i: usize,
-         name: &mut Vec<Option<Id>>,
-         am: &mut Model,
-         mesh_joints: &mut Vec<MeshJoint>|
-         -> Id { joints::name_joint(i, name, am, mesh_joints, next_joint, taken, points) };
     let fresh = |base: &Id, k: usize, used: &mut HashSet<Id>| -> Id {
         joints::fresh_id(base, k, used, object_ids)
     };
@@ -67,6 +62,9 @@ pub(super) fn frames(build: &mut Build<'_>) {
     let mut frame_body: HashMap<usize, usize> = HashMap::new();
     let n_obj = obj.nodes.len();
     let mut frame_ties: Vec<(usize, usize)> = Vec::new();
+    let mut next_hinge: usize = 1;
+    let mut any_hinge = false;
+    let mut hinge_links: HashMap<(Id, usize), Id> = HashMap::new();
     for f in solid.iter().copied() {
         let (ia, ib) = (
             points.find(xyz[node_index[&f.nodes[0]]]).unwrap(),
@@ -129,6 +127,153 @@ pub(super) fn frames(build: &mut Build<'_>) {
             kept.push((t, i));
         }
         let on: Vec<(f64, usize)> = kept[1..kept.len() - 1].to_vec();
+        // Hinged frames: split at structural stops and backbone hinges on the clear length, with `~hingeN` links.
+        let has_backbone_hinge = f.hinges.iter().any(|h| {
+            obj.hinge_entry(&h.property).is_none_or(|e| {
+                !e.is_capacity() || e.kind() == osab_solver::model::HingeKind::FiberFrame
+            })
+        });
+        if has_backbone_hinge {
+            any_hinge = true;
+            let mut base_stops = Vec::with_capacity(on.len() + 2);
+            base_stops.push((
+                0.0,
+                joints::name_joint(
+                    ia,
+                    &mut name,
+                    &mut am,
+                    &mut mesh_joints,
+                    next_joint,
+                    taken,
+                    points,
+                ),
+                points.xyz[ia],
+            ));
+            for (t, pt) in on {
+                base_stops.push((
+                    t,
+                    joints::name_joint(
+                        pt,
+                        &mut name,
+                        &mut am,
+                        &mut mesh_joints,
+                        next_joint,
+                        taken,
+                        points,
+                    ),
+                    points.xyz[pt],
+                ));
+            }
+            base_stops.push((
+                1.0,
+                joints::name_joint(
+                    ib,
+                    &mut name,
+                    &mut am,
+                    &mut mesh_joints,
+                    next_joint,
+                    taken,
+                    points,
+                ),
+                points.xyz[ib],
+            ));
+            let mut hctx = hinges::HingeCtx {
+                obj,
+                object_offsets: &object_offsets,
+                tol,
+                join,
+                taken,
+                next_joint,
+                next_hinge: &mut next_hinge,
+                am: &mut am,
+                mesh_joints: &mut mesh_joints,
+                notes,
+                hinge_links: &mut hinge_links,
+            };
+            let segs = hinges::split_hinged_frame(f, &base_stops, &mut hctx)?;
+            const FIBER_RIGID_SCALE: f64 = 1e6;
+            let apply_seg_modifiers =
+                |base: osab_solver::model::FrameModifiers, seg: &hinges::Segment| {
+                    let mut m = base;
+                    if seg.rigid_axes[0] {
+                        m.A *= FIBER_RIGID_SCALE;
+                    }
+                    if seg.rigid_axes[1] {
+                        m.I22 *= FIBER_RIGID_SCALE;
+                        m.As3 *= FIBER_RIGID_SCALE;
+                    } else if (seg.shear_scale[1] - 1.0).abs() > 1e-12 {
+                        m.As3 *= seg.shear_scale[1];
+                    }
+                    if seg.rigid_axes[2] {
+                        m.I33 *= FIBER_RIGID_SCALE;
+                        m.As2 *= FIBER_RIGID_SCALE;
+                    } else if (seg.shear_scale[0] - 1.0).abs() > 1e-12 {
+                        m.As2 *= seg.shear_scale[0];
+                    }
+                    m
+                };
+            if segs.len() == 1 {
+                let seg = &segs[0];
+                let modifiers = apply_seg_modifiers(f.modifiers, seg);
+                am.frames.push(Frame {
+                    nodes: seg.nodes.clone(),
+                    modifiers,
+                    end_offsets: piece_offsets(&object_offsets, f, 0.0, len, len, [false; 2]),
+                    hinges: Vec::new(),
+                    ..f.clone()
+                });
+                piece_of.insert(f.id.clone(), vec![(f.id.clone(), 0.0, len)]);
+            } else {
+                let mut ids = Vec::new();
+                let mut list = Vec::new();
+                let last = segs.len() - 1;
+                for (k, seg) in segs.iter().enumerate() {
+                    let id = fresh(&f.id, k + 1, &mut used_ids);
+                    let releases = piece_releases(f, k, last);
+                    let modifiers = apply_seg_modifiers(f.modifiers, seg);
+                    am.frames.push(Frame {
+                        id: id.clone(),
+                        nodes: seg.nodes.clone(),
+                        releases,
+                        modifiers,
+                        end_offsets: piece_offsets(
+                            &object_offsets,
+                            f,
+                            seg.t0 * len,
+                            seg.t1 * len,
+                            len,
+                            [
+                                k == 0 && bending(&f.releases.i),
+                                k == last && bending(&f.releases.j),
+                            ],
+                        ),
+                        object: Some(f.id.clone()),
+                        insertion: f.insertion.map(|ins| ins.piece(seg.t0, seg.t1)),
+                        nonprismatic_part: nonprismatic_part(
+                            obj,
+                            &object_offsets,
+                            f,
+                            seg.t0 * len,
+                            seg.t1 * len,
+                            len,
+                        ),
+                        hinges: Vec::new(),
+                        ..f.clone()
+                    });
+                    frame_info.push(MeshElement {
+                        id: id.clone(),
+                        parent: f.id.clone(),
+                        nodes: seg.nodes.to_vec(),
+                    });
+                    list.push((id.clone(), seg.t0 * len, seg.t1 * len));
+                    ids.push(id);
+                }
+                piece_of.insert(f.id.clone(), list);
+                pieces.push((f.id.clone(), ids));
+                split_offsets.insert(f.id.clone(), object_offsets[&f.id]);
+            }
+            continue;
+        }
         // No stop between the ends: the frame stays one piece under its own id.
         if on.is_empty() {
             am.frames.push(Frame {
@@ -148,8 +293,24 @@ pub(super) fn frames(build: &mut Build<'_>) {
         for (k, w) in stops.windows(2).enumerate() {
             let id = fresh(&f.id, k + 1, &mut used_ids);
             let nodes = [
-                name_of(w[0].1, &mut name, &mut am, &mut mesh_joints),
-                name_of(w[1].1, &mut name, &mut am, &mut mesh_joints),
+                joints::name_joint(
+                    w[0].1,
+                    &mut name,
+                    &mut am,
+                    &mut mesh_joints,
+                    next_joint,
+                    taken,
+                    points,
+                ),
+                joints::name_joint(
+                    w[1].1,
+                    &mut name,
+                    &mut am,
+                    &mut mesh_joints,
+                    next_joint,
+                    taken,
+                    points,
+                ),
             ];
             // End releases stay at the object's own ends: end i on the first piece, end j on the last.
             let last = stops.len() - 2;
@@ -197,6 +358,13 @@ pub(super) fn frames(build: &mut Build<'_>) {
     // The joint pairs closer than the joining distance along a frame (found above) are tied rigidly, after
     // all the pieces are made, so the ties' new mesh joints are numbered after the pieces' ones.
     if !frame_ties.is_empty() {
+        let mut name_of = |i: usize,
+                           name: &mut Vec<Option<Id>>,
+                           am: &mut Model,
+                           mesh_joints: &mut Vec<MeshJoint>|
+         -> Id {
+            joints::name_joint(i, name, am, mesh_joints, next_joint, taken, points)
+        };
         let note = tie_close_joints(
             &frame_ties,
             ties,
@@ -207,6 +375,59 @@ pub(super) fn frames(build: &mut Build<'_>) {
             &mut mesh_joints,
         );
         notes.push(note);
+    }
+    am.strip_capacity_hinges();
+    if any_hinge {
+        // Check hinge property limits before `am.hinge_properties.clear()` hides them from the
+        // solver's check (and so `osab mesh` refuses them too).
+        if obj.hinge_properties.iter().any(|p| !p.limits.is_empty()) {
+            let mut limit_states: HashSet<&str> = HashSet::new();
+            for ls in &obj.limit_states {
+                if ls.id.0.is_empty() {
+                    return Err(Error::Invalid(
+                        "limit_states: a limit state needs a non-empty id".into(),
+                    ));
+                }
+                if !limit_states.insert(ls.id.0.as_str()) {
+                    return Err(Error::Invalid(format!(
+                        "duplicate limit state id {}",
+                        ls.id
+                    )));
+                }
+            }
+            for p in &obj.hinge_properties {
+                for (name, &v) in &p.limits {
+                    if !(v.is_finite() && v > 0.0) {
+                        return Err(Error::Invalid(format!(
+                            "hinge property {}: limit {name} must be a number above 0",
+                            p.id
+                        )));
+                    }
+                }
+            }
+            for p in &obj.hinge_properties {
+                for name in p.limits.keys() {
+                    if !limit_states.contains(name.as_str()) {
+                        return Err(Error::Invalid(format!(
+                            "hinge property {}: limit {name} names an unknown limit state",
+                            p.id
+                        )));
+                    }
+                }
+            }
+        }
+        am.hinge_properties.retain(|p| {
+            p.effective_kind() == osab_solver::model::HingeKind::FiberWall && !p.is_capacity()
+        });
+        for m in &mut am.monitors {
+            if let (Some(f_id), Some(h_idx)) = (&m.frame, m.hinge) {
+                if let Some(link_id) = hinge_links.get(&(f_id.clone(), h_idx)) {
+                    m.link = Some(link_id.clone());
+                    m.frame = None;
+                    m.hinge = None;
+                }
+            }
+        }
     }
     // Each piece's offsets fit its length between its joints: both are shortened in proportion when
     // they are longer, by rounding of where the piece is cut, or on an object shorter than its two
@@ -224,6 +445,8 @@ pub(super) fn frames(build: &mut Build<'_>) {
     build.frame_info = frame_info;
     build.piece_of = piece_of;
     build.split_offsets = split_offsets;
+    build.hinge_links = hinge_links.into_iter().map(|(k, v)| (v, k)).collect();
+    Ok(())
 }
 
 /// The part of a nonprismatic object's variation on its piece from s0 to s1; None for any other section.
@@ -350,6 +573,7 @@ fn tie_close_joints(
             nodes,
             property: None,
             angle: 0.0,
+            direction: None,
         });
     }
     pairs.sort();

@@ -8,7 +8,8 @@ import { drawnAreaInsertion } from "./insertion";
 import { angleLimitsOf } from "./objectTypes";
 import { readModifiers, withModifiers } from "./modifiers";
 import { AREA_NAME, EditError, addNode, checkModifiers, defaultDiaphragm, nextNumber, nodeById, oneElement, type LoadMode } from "./ops";
-import { AREA_MODIFIERS, type Area, type AreaLoad, type AreaMesh, type AreaModifier, type AreaSection, type Id, type LoadDir, type Model, type Vec3 } from "./types";
+import { renameAreaSectionInStages, stageAreaSectionUses } from "./stages";
+import { AREA_MODIFIERS, type Area, type AreaLoad, type AreaMesh, type AreaModifier, type AreaSection, type CreepReinforcement, type Id, type LoadDir, type Model, type Vec3 } from "./types";
 
 const clone = <T>(v: T): T => structuredClone(v);
 
@@ -198,7 +199,11 @@ export function divideAreas(m: Model, ids: Id[], n1: number, n2: number): { mode
  * flips the corner order (and so local 3), keeping the first corner. Openings keep no section (make
  * them areas first with `setOpening`).
  */
-export function assignArea(m: Model, ids: Id[], patch: { section?: Id; angle?: number; reverse?: boolean }): Model {
+export function assignArea(
+  m: Model,
+  ids: Id[],
+  patch: { section?: Id; angle?: number; reverse?: boolean; creep_reinforcement?: CreepReinforcement | null },
+): Model {
   if (patch.section && !m.area_sections.some((s) => s.id === patch.section)) {
     throw new EditError("err.defineAreaSection");
   }
@@ -211,13 +216,17 @@ export function assignArea(m: Model, ids: Id[], patch: { section?: Id; angle?: n
       if (patch.angle) a.angle = patch.angle;
       else delete a.angle;
     }
+    if (patch.creep_reinforcement !== undefined && !a.opening) {
+      if (patch.creep_reinforcement === null) delete a.creep_reinforcement;
+      else a.creep_reinforcement = clone(patch.creep_reinforcement);
+    }
     if (patch.reverse) a.nodes = [a.nodes[0], ...a.nodes.slice(1).reverse()];
   }
   return model;
 }
 
 /**
- * Sets property modifiers of area objects (Assign > Area > Property Modifiers): the given values
+ * Sets property modifiers of area objects (Assign > Area Assignments > Property Modifiers): the given values
  * replace theirs, undefined ones are kept. They multiply the area section's modifiers in the analysis.
  * Openings have no stiffness and get none.
  */
@@ -256,42 +265,79 @@ export function setAreaLoads(m: Model, patternId: Id, ids: Id[], spec: { dir: Lo
   return model;
 }
 
-/** Adds or edits an area section. Renaming updates the areas that use it. */
-export function upsertAreaSection(m: Model, oldId: Id | null, sec: AreaSection): Model {
+/** Mutates `model` in place to add or edit an area section. Renaming updates the areas that use it. */
+export function upsertAreaSectionInPlace(model: Model, oldId: Id | null, sec: AreaSection): void {
   const w = message("err.what.areaSection");
   if (!sec.id.trim()) throw new EditError("err.giveName", { what: w });
-  if (sec.id !== oldId && m.area_sections.some((x) => x.id === sec.id)) throw new EditError("err.nameExists", { what: w, id: sec.id });
-  if (!m.materials.some((x) => x.id === sec.material)) throw new EditError("err.areaSectionMaterial");
+  if (sec.id !== oldId && model.area_sections.some((x) => x.id === sec.id)) throw new EditError("err.nameExists", { what: w, id: sec.id });
+  if (!model.materials.some((x) => x.id === sec.material)) throw new EditError("err.areaSectionMaterial");
   const property = sec.property_type === "wall" || (sec.property_type === "deck" && sec.deck) ? sec.property_type : "slab";
   const deck = property === "deck" ? sec.deck : undefined;
   if (deck) {
-    if (!m.materials.some((x) => x.id === deck.steel)) throw new EditError("err.deckMaterial");
+    if (!model.materials.some((x) => x.id === deck.steel)) throw new EditError("err.deckMaterial");
     const problem = deckProblem(deck);
     if (problem) throw new EditError(problem);
   } else if (!(sec.thickness > 0)) throw new EditError("err.thicknessPositive");
-  const model = clone(m);
-  // A deck is always a one-way Membrane; its thickness is its total depth (for drawing).
+  const prev = oldId === null ? undefined : model.area_sections.find((x) => x.id === oldId);
+  // Start from the saved object so fields not shown by the form are kept; update only edited fields.
   const clean: AreaSection = deck
-    ? { id: sec.id, type: "membrane", material: sec.material, thickness: deckDepth(deck), property_type: property, one_way: true, deck: { ...deck } }
-    : { id: sec.id, type: sec.type, material: sec.material, thickness: sec.thickness, property_type: property };
+    ? { ...(prev ?? {}), ...sec, id: sec.id, type: "membrane", material: sec.material, thickness: deckDepth(deck), property_type: property, one_way: true, deck: { ...deck } }
+    : { ...(prev ?? {}), ...sec, id: sec.id, type: sec.type, material: sec.material, thickness: sec.thickness, property_type: property };
+  if (!deck) delete clean.deck;
   if (property === "slab" && sec.slab_type && sec.slab_type !== "slab") clean.slab_type = sec.slab_type;
-  if (!deck && sec.one_way && sec.type === "membrane") clean.one_way = true;
+  else delete clean.slab_type;
+  if (deck || (sec.one_way && sec.type === "membrane")) clean.one_way = true;
+  else delete clean.one_way;
   if (!deck && sec.stiff_zone) clean.stiff_zone = true;
+  else delete clean.stiff_zone;
+  if (property === "wall") {
+    if ("wall_reinforcement" in sec) {
+      if (sec.wall_reinforcement !== undefined) clean.wall_reinforcement = clone(sec.wall_reinforcement);
+      else delete clean.wall_reinforcement;
+    }
+    if ("creep_reinforcement" in sec) {
+      if (sec.creep_reinforcement !== undefined) clean.creep_reinforcement = clone(sec.creep_reinforcement);
+      else delete clean.creep_reinforcement;
+    }
+  } else {
+    delete clean.wall_reinforcement;
+    if ("creep_reinforcement" in sec) {
+      if (sec.creep_reinforcement !== undefined) clean.creep_reinforcement = clone(sec.creep_reinforcement);
+      else delete clean.creep_reinforcement;
+    }
+  }
   const mods = readModifiers(AREA_MODIFIERS, sec.modifiers);
   checkModifiers("area", mods);
   if (mods) clean.modifiers = mods;
+  else delete clean.modifiers;
   const i = oldId === null ? -1 : model.area_sections.findIndex((x) => x.id === oldId);
   if (i >= 0) model.area_sections[i] = clean;
   else model.area_sections.push(clean);
-  if (oldId !== null && oldId !== sec.id) for (const a of model.areas) if (a.section === oldId) a.section = sec.id;
+  if (oldId !== null && oldId !== sec.id) {
+    for (const a of model.areas) if (a.section === oldId) a.section = sec.id;
+    renameAreaSectionInStages(model, oldId, sec.id);
+  }
+}
+
+/** Adds or edits an area section. Renaming updates the areas that use it. */
+export function upsertAreaSection(m: Model, oldId: Id | null, sec: AreaSection): Model {
+  const model = clone(m);
+  upsertAreaSectionInPlace(model, oldId, sec);
   return model;
 }
 
-export function deleteAreaSection(m: Model, id: Id): Model {
-  const users = m.areas.filter((a) => a.section === id).length;
+/** Mutates `model` in place to delete an unused area section. */
+export function deleteAreaSectionInPlace(model: Model, id: Id): void {
+  const users = model.areas.filter((a) => a.section === id).length;
   if (users) throw new EditError("err.areaSectionUsed", { id, n: users });
-  const model = clone(m);
+  const stageUsers = stageAreaSectionUses(model, id);
+  if (stageUsers.length) throw new EditError("err.areaSectionInStage", { id, list: stageUsers.join(", ") });
   model.area_sections = model.area_sections.filter((x) => x.id !== id);
+}
+
+export function deleteAreaSection(m: Model, id: Id): Model {
+  const model = clone(m);
+  deleteAreaSectionInPlace(model, id);
   return model;
 }
 

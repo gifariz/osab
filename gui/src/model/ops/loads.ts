@@ -1,3 +1,4 @@
+import { modelUnits } from "../../units/display";
 import { FORCES } from "../types";
 import type { ForceName, FrameLoad, Id, LoadDir, LoadPattern, Model } from "../types";
 import { frameById, memberLength } from "./objects";
@@ -48,6 +49,20 @@ export type FrameLoadSpec =
   | { type: "point"; dir: LoadDir; p: number; at: number };
 
 /**
+ * The stretch of a distributed load on a frame of length `l`, as the model keeps it: distances from end i, an end of
+ * the load at the frame's own end left out. Null when it does not lie on the frame.
+ */
+export function stretchOnFrame(from: number | undefined, to: number | undefined, l: number): { from?: number; to?: number } | null {
+  const a = from ?? 0;
+  const b = to ?? l;
+  if (!(a >= 0 && b <= l * (1 + 1e-9) && a < b)) return null;
+  return { ...(a > 1e-12 ? { from: a } : {}), ...(b < l * (1 - 1e-12) ? { to: b } : {}) };
+}
+
+/** The distance of a point load from end i of a frame of length `l`; null when it does not lie on the frame. */
+export const pointOnFrame = (at: number, l: number): number | null => (at >= 0 && at <= l * (1 + 1e-9) ? Math.min(at, l) : null);
+
+/**
  * Member loads of one type (uniform, trapezoidal or point). "replace" and "delete" act on loads of the
  * same type on the same members in the same pattern. `relative` positions are fractions of the
  * length. A trapezoidal load varies linearly from w1 at `from` to w2 at `to` (one stretch of a trapezoidal load).
@@ -71,20 +86,19 @@ export function setFrameLoads(
     if (!e) continue;
     const l = memberLength(model, id);
     const at = (v: number) => (relative ? v * l : v);
+    const params = { id, length: relative ? "1" : lengthText(model, l) };
     let load: FrameLoad;
     if (spec.type === "uniform" || spec.type === "trapezoidal") {
-      load = spec.type === "uniform" ? { type: "uniform", frame: id, dir: spec.dir, w: spec.w } : { type: "trapezoidal", frame: id, dir: spec.dir, w1: spec.w1, w2: spec.w2 };
-      const from = spec.from === undefined ? 0 : at(spec.from);
-      const to = spec.to === undefined ? l : at(spec.to);
-      if (!(from >= 0 && to <= l * (1 + 1e-9) && from < to)) {
-        throw new EditError("err.loadRange", { id, length: fmtLen(l) });
-      }
-      if (from > 1e-12) load.from = from;
-      if (to < l * (1 - 1e-12)) load.to = to;
+      const place = stretchOnFrame(spec.from === undefined ? undefined : at(spec.from), spec.to === undefined ? undefined : at(spec.to), l);
+      if (!place) throw new EditError("err.loadRange", params);
+      load =
+        spec.type === "uniform"
+          ? { type: "uniform", frame: id, dir: spec.dir, w: spec.w, ...place }
+          : { type: "trapezoidal", frame: id, dir: spec.dir, w1: spec.w1, w2: spec.w2, ...place };
     } else {
-      const x = at(spec.at);
-      if (!(x >= 0 && x <= l * (1 + 1e-9))) throw new EditError("err.loadPoint", { id, length: fmtLen(l) });
-      load = { type: "point", frame: id, dir: spec.dir, p: spec.p, at: Math.min(x, l) };
+      const x = pointOnFrame(at(spec.at), l);
+      if (x === null) throw new EditError("err.loadPoint", params);
+      load = { type: "point", frame: id, dir: spec.dir, p: spec.p, at: x };
     }
     if (e.type === "truss") throw new EditError("err.trussLoad", { id });
     c.frame_loads.push(load);
@@ -92,4 +106,8 @@ export function setFrameLoads(
   return model;
 }
 
-const fmtLen = (l: number) => String(Math.round(l * 1e6) / 1e6);
+/** A frame's length in the units shown. */
+function lengthText(model: Model, l: number): string {
+  const U = modelUnits(model);
+  return `${Math.round(U.value(l, "distance") * 1e6) / 1e6} ${U.label("distance")}`;
+}

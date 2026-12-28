@@ -1,7 +1,7 @@
 import { convexCorners } from "../area";
 import { pos } from "../geometry";
 import { letters, makeGrid, round } from "../grid";
-import { DEFAULT_BUBBLE, updateGridStoryRanges } from "../gridSystems";
+import { DEFAULT_BUBBLE, mainUnused, updateGridStoryRanges } from "../gridSystems";
 import { DEFAULT_ANGLE_LIMITS } from "../objectTypes";
 import type { AngleLimits, Area, Cracking, Diaphragm, Dimension, Grid, GridLine, GridSystem, Id, MeshSettings, Model, ModelNode, OutputStations } from "../types";
 import { unitSystemOf, type UnitSystem } from "../../units/units";
@@ -43,7 +43,7 @@ export function setCracking(m: Model, c: Cracking | null): Model {
 }
 
 /**
- * Assign > Frame > Output Stations: the frames' output stations, a largest spacing (> 0) or a least number (a whole
+ * Assign > Frame Assignments > Output Stations: the frames' output stations, a largest spacing (> 0) or a least number (a whole
  * number, 1 or more); null clears them (the middle of the clear length, the default).
  */
 export function setFrameOutputStations(m: Model, frames: Id[], stations: OutputStations | null): Model {
@@ -60,31 +60,31 @@ export function setFrameOutputStations(m: Model, frames: Id[], stations: OutputS
 }
 
 /**
- * Assign > Frame > Beam Cracking: whether the frames are considered in cracked load cases when the cracking settings
- * let beams crack (`false` keeps them at their full stiffness there; considered is the default and is not written).
+ * Assign > Floor / Beam Cracking: whether the frames are considered in cracked load cases when the cracking settings
+ * let beams crack (`true`; not considered, keeping their full stiffness there, is the default and is not written).
  */
 export function setFrameCracking(m: Model, frames: Id[], consider: boolean): Model {
   const set = new Set(frames);
   const model = clone(m);
   for (const f of model.frames) {
     if (!set.has(f.id)) continue;
-    if (consider) delete f.cracking;
-    else f.cracking = false;
+    if (consider) f.cracking = true;
+    else delete f.cracking;
   }
   return model;
 }
 
 /**
- * Assign > Shell > Floor Cracking: whether the areas are considered in cracked load cases (`false` keeps them at
- * their full stiffness there; considered is the default and is not written). Openings are skipped.
+ * Assign > Floor / Beam Cracking: whether the areas are considered in cracked load cases (`true`; not considered,
+ * keeping their full stiffness there, is the default and is not written). Openings are skipped.
  */
 export function setAreaCracking(m: Model, areas: Id[], consider: boolean): Model {
   const set = new Set(areas);
   const model = clone(m);
   for (const a of model.areas) {
     if (!set.has(a.id) || a.opening) continue;
-    if (consider) delete a.cracking;
-    else a.cracking = false;
+    if (consider) a.cracking = true;
+    else delete a.cracking;
   }
   return model;
 }
@@ -215,6 +215,70 @@ export function setOnInstability(m: Model, v: "continue" | "stop"): Model {
   return model;
 }
 
+/**
+ * Analyze > Analysis Options: the frames' and areas' insertion offsets as each says (the default), or moving the
+ * drawing only (every element between its joints, whatever its own stiffness transform).
+ */
+export function setInsertionOffsets(m: Model, drawingOnly: boolean): Model {
+  const model = clone(m);
+  if (drawingOnly) model.insertion_offsets = "drawing-only";
+  else delete model.insertion_offsets;
+  return model;
+}
+
+/**
+ * Analyze > Analysis Options: shells with their drilling stiffness (the default), or without: no shell then resists
+ * a joint's turn about its normal (a beam framing into a wall in its plane acts as pinned there).
+ */
+export function setDrillingStiffness(m: Model, on: boolean): Model {
+  const model = clone(m);
+  if (on) delete model.drilling_stiffness;
+  else model.drilling_stiffness = "off";
+  return model;
+}
+
+/**
+ * Analyze > Analysis Options: edge constraints (the default), or none: a joint lying on an edge of a shell element
+ * is then left loose (listed in a warning when the model is meshed).
+ */
+export function setEdgeTies(m: Model, on: boolean): Model {
+  const model = clone(m);
+  if (on) delete model.edge_ties;
+  else model.edge_ties = "off";
+  return model;
+}
+
+/**
+ * Analyze > Analysis Options: walls with their material's Poisson coupling (the default), or without: every wall
+ * element then has no coupling between its two in-plane directions (the same moduli and shear modulus); floors keep it.
+ */
+export function setWallPoisson(m: Model, on: boolean): Model {
+  const model = clone(m);
+  if (on) delete model.wall_poisson;
+  else model.wall_poisson = "off";
+  return model;
+}
+
+/**
+ * Analyze > Other Options: simplified rectangular wall element (`"simplified"`) or the default shell (left out).
+ */
+export function setWallElement(m: Model, simplified: boolean): Model {
+  const model = clone(m);
+  if (simplified) model.wall_element = "simplified";
+  else delete model.wall_element;
+  return model;
+}
+
+/**
+ * Analyze > Other Options: simplified rectangular slab element (`"simplified"`) or the default shell (left out).
+ */
+export function setSlabElement(m: Model, simplified: boolean): Model {
+  const model = clone(m);
+  if (simplified) model.slab_element = "simplified";
+  else delete model.slab_element;
+  return model;
+}
+
 export function setDimension(m: Model, dimension: Dimension): Model {
   const model = clone(m);
   model.dimension = dimension;
@@ -282,17 +346,28 @@ export function deleteDiaphragm(m: Model, id: Id): Model {
   return model;
 }
 
+/** Mutates `model` in place to assign a diaphragm (or none) to joints and areas. */
+export function setDiaphragmInPlace(model: Model, nodes: Id[], areas: Id[], diaphragm: Id | null): void {
+  const disconnect = diaphragm === DISCONNECT;
+  if (diaphragm && !disconnect && !(model.diaphragms ?? []).some((d) => d.id === diaphragm)) throw new EditError("err.diaphragmUnknown", { id: diaphragm });
+  const [ns, as] = [new Set(nodes), new Set(disconnect ? [] : areas)];
+  // Disconnect is a joint's choice only; areas keep theirs.
+  for (const n of model.nodes) {
+    if (!ns.has(n.id)) continue;
+    if (diaphragm) n.diaphragm = diaphragm;
+    else delete n.diaphragm;
+  }
+  for (const a of model.areas) {
+    if (!as.has(a.id)) continue;
+    if (diaphragm) a.diaphragm = diaphragm;
+    else delete a.diaphragm;
+  }
+}
+
 /** Assigns a diaphragm (or none) to joints and areas (Assign > Diaphragm). */
 export function setDiaphragm(m: Model, nodes: Id[], areas: Id[], diaphragm: Id | null): Model {
-  const disconnect = diaphragm === DISCONNECT;
-  if (diaphragm && !disconnect && !(m.diaphragms ?? []).some((d) => d.id === diaphragm)) throw new EditError("err.diaphragmUnknown", { id: diaphragm });
-  const [ns, as] = [new Set(nodes), new Set(disconnect ? [] : areas)];
   const model = clone(m);
-  // Disconnect is a joint's choice only; areas keep theirs.
-  for (const o of [...model.nodes.filter((n) => ns.has(n.id)), ...model.areas.filter((a) => as.has(a.id))]) {
-    if (diaphragm) o.diaphragm = diaphragm;
-    else delete o.diaphragm;
-  }
+  setDiaphragmInPlace(model, nodes, areas, diaphragm);
   return model;
 }
 
@@ -386,7 +461,9 @@ export function gridTableOf(
   glue: boolean,
   main: { xs: GridLineOrigin[]; ys: GridLineOrigin[] },
 ): GridTableEdit | null {
-  const sysNames = sysList.map((x) => x.name);
+  // An unused main grid needs no name.
+  const [first, ...others] = sysList;
+  const sysNames = (mainUnused({ ...first, systems: others }) ? others : sysList).map((x) => x.name);
   if (sysNames.some((n) => !n)) throw new EditError("sg.noSystemName");
   const sameName = sysNames.find((n, i) => sysNames.indexOf(n) !== i);
   if (sameName) throw new EditError("sg.systemTwice", { id: sameName });
@@ -436,7 +513,7 @@ export function applyGridTable(out: Model, { next, glueX, glueY }: GridTableEdit
   const now = gridOf(out);
   const grid: Grid = { ...now, x, y };
   for (const k of ["name", "general", "systems", "planes", "bubble"] as const) delete grid[k];
-  if (next.name !== "G1") grid.name = next.name;
+  if (next.name && next.name !== "G1") grid.name = next.name;
   if (next.general?.length) grid.general = next.general;
   if (next.systems?.length) grid.systems = storyNames ? updateGridStoryRanges(next.systems, storyNames) : next.systems;
   if (next.planes?.length) grid.planes = next.planes;

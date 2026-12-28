@@ -1,4 +1,4 @@
-// Several grid systems (ROADMAP 19u): a second system with an origin, a rotation and a story range, general
+// Several grid systems: a second system with an origin, a rotation and a story range, general
 // lines, and grid bubbles sized in model length. A joint drawn in plan snaps to the turned system's crossing.
 
 import { expect, test } from "@playwright/test";
@@ -73,4 +73,31 @@ test("a turned grid system on some stories, a general line, bubbles in model len
   await dlg.getByRole("button", { name: "OK" }).click();
   await expect(dlg.getByText("Grid system name G1 is used twice.")).toBeVisible();
   await dlg.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("an imported model whose grid systems all have their own origin: the empty main grid is not listed", async ({ page }) => {
+  await openApp(page);
+  const g1 = { name: "G1", x0: 10, y0: 5, rotation: 30, x: [{ label: "A", coord: 0 }, { label: "B", coord: 6 }], y: [{ label: "1", coord: 0 }] };
+  await page.evaluate((g) => {
+    const stories = [{ label: "Base", z: 0 }, { label: "Story1", z: 3 }];
+    window.__osab!.open({ version: 5, nodes: [{ id: "1", x: 0, y: 0, z: 0 }], gui: { grid: { x: [], y: [], stories, systems: [g] } } }, "moved.osab.json");
+  }, g1);
+  const grid = () => page.evaluate(() => window.__osab!.state().model.gui!.grid!);
+
+  await menu(page, "Edit", "Edit Grid");
+  const dlg = page.getByRole("dialog", { name: "Stories and Grid" });
+  await expect(dlg.getByLabel("Grid system").locator("option")).toHaveText(["G1"]);
+  await expect(dlg.getByLabel("System name")).toHaveValue("G1");
+  await expect(dlg.getByLabel("Origin X")).toHaveValue("10");
+  await dlg.getByLabel("Bubble size").fill("2");
+  await dlg.getByRole("button", { name: "OK" }).click();
+  await expect(dlg).toHaveCount(0);
+  expect(await grid()).toMatchObject({ x: [], y: [], systems: [g1], bubble: 2 });
+  expect((await grid()).name).toBeUndefined();
+
+  // The last further system deleted: the main grid is there again, with its usual name.
+  await menu(page, "Edit", "Edit Grid");
+  await dlg.getByRole("button", { name: "Delete System" }).click();
+  await expect(dlg.getByLabel("Grid system").locator("option")).toHaveText(["G1"]);
+  await expect(dlg.getByText("The main grid: on the model's X and Y axes")).toBeVisible();
 });

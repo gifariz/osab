@@ -1,5 +1,5 @@
-//! The part store of the combinations with a maximum and a minimum (docs/phases/MEMORY_DESIGN.md,
-//! Part B). Each solved part's values (one result's numbers at one station layout) are kept until
+//! The part store of the combinations with a maximum and a minimum.
+//! Each solved part's values (one result's numbers at one station layout) are kept until
 //! the last combination that takes them has been worked out: in memory up to an allowance, beyond it in
 //! one temporary file as raw little-endian doubles, read back a piece at a time. The numbers read back
 //! are the numbers put in, so where a part is kept never changes a result.
@@ -180,6 +180,14 @@ impl Store {
         Ok(f(&self.piece))
     }
 
+    /// A part's values if they are kept in memory.
+    pub(crate) fn kept(&self, key: &Key) -> Option<&[f64]> {
+        match &self.entries.get(key)?.place {
+            Place::Memory(v) => Some(v),
+            Place::File { .. } => None,
+        }
+    }
+
     /// One combination has taken the part: forgotten after the last.
     pub(crate) fn used(&mut self, key: &Key) {
         let entry = self.entries.get_mut(key).expect("a part in the store");
@@ -195,6 +203,44 @@ impl Store {
                 }
             }
         }
+    }
+}
+
+/// Where a combination reads its parts' values: the store (from memory or its file), or the parts it keeps
+/// in memory only, read from several threads at once.
+pub(crate) trait Pieces {
+    /// Hands `f` the values `range` of a part.
+    fn with_piece<R>(
+        &mut self,
+        key: &Key,
+        range: Range<usize>,
+        f: impl FnOnce(&[f64]) -> R,
+    ) -> Result<R, Error>;
+}
+
+impl Pieces for Store {
+    fn with_piece<R>(
+        &mut self,
+        key: &Key,
+        range: Range<usize>,
+        f: impl FnOnce(&[f64]) -> R,
+    ) -> Result<R, Error> {
+        Store::with_piece(self, key, range, f)
+    }
+}
+
+/// The parts a store keeps in memory (every part read must be one of them).
+pub(crate) struct Kept<'a>(pub(crate) &'a Store);
+
+impl Pieces for Kept<'_> {
+    fn with_piece<R>(
+        &mut self,
+        key: &Key,
+        range: Range<usize>,
+        f: impl FnOnce(&[f64]) -> R,
+    ) -> Result<R, Error> {
+        let v = self.0.kept(key).expect("a part kept in memory");
+        Ok(f(&v[range]))
     }
 }
 

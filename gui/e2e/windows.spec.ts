@@ -1,4 +1,4 @@
-// Windows (ROADMAP 19d): menu windows are not modal; several stay open while the view is used, each moved by its
+// Windows: menu windows are not modal; several stay open while the view is used, each moved by its
 // title bar and resized by its corner, the one clicked in front; Esc closes the front one. A side panel pane goes
 // into a window of its own and back.
 

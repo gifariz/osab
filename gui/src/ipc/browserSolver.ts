@@ -2,8 +2,8 @@
 // stops a run by ending the worker (the next call starts a new one).
 
 import type { SolverError } from "../model/types";
-import type { SolverRequest, SolverResponse } from "./solver.worker";
-import type { Reply, SolverCommand } from "./wasm";
+import type { SolverRequest, SolverResponse, WorkerCommand } from "./solver.worker";
+import type { Reply } from "./wasm";
 
 /** What this needs from a Worker (a fake one in tests). */
 export interface WorkerLike {
@@ -21,7 +21,7 @@ export class BrowserSolver {
   constructor(private startWorker: () => WorkerLike) {}
 
   /** Runs one command in the worker; errors come back in the reply, as from the module itself. */
-  call<T>(command: SolverCommand | "kind" | "mode" | "delete", model: unknown, maxJoints: number): Promise<Reply<T>> {
+  call<T>(command: WorkerCommand, model: unknown, maxJoints: number): Promise<Reply<T>> {
     const worker = (this.worker ??= this.start());
     const id = this.nextId++;
     return new Promise((resolve) => {

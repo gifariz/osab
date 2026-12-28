@@ -1,11 +1,8 @@
-import {
-  assignAreaProperties, assignFrameProperties, assignFrameSection, assignFrameSpring,
-  assignJointRestraints, assignLinkProperty, assignObjectDiaphragm, assignObjectWallLabel,
-  assignShellLoadSet, assignShellSpring, setFloorCracking, setJointCoordinate, setObjectsInMesh, setSpecialJoints,
-} from "../../commands/properties";
+import { runCommand } from "../../commands/registry";
 import { t, type Key } from "../../i18n";
 import { areaOf } from "../../model/area";
 import { areaPoints } from "../../model/areaOps";
+import { effectiveAreaHinges, generatedNameFromReply, refusalFromReply, viewModelWithLibrary, type GeneratedHingesReply } from "../../model/hingeLibrary";
 import { objectTypes, typeName } from "../../model/objectTypes";
 import { PROPERTY_TYPE_KEYS } from "../../model/deck";
 import { endOffsets } from "../../model/offsets";
@@ -14,6 +11,7 @@ import { objectStories } from "../../model/stories";
 import { AREA_MODIFIERS, DOFS, FRAME_MODIFIERS, type Id, type Model } from "../../model/types";
 import { labelsOf, type WallKind } from "../../model/wallLabels";
 import { fmt } from "../../scene/format";
+import { useStore } from "../../state/store";
 import { modelUnits } from "../../units/format";
 import type { Quantity } from "../../units/units";
 import { commands } from "../commands";
@@ -196,7 +194,7 @@ function wallLabelProps(model: Model, o: { pier?: Id; spandrel?: Id }, objects: 
     edit: namesEdit(
       o[k],
       labelsOf(model, k).map((l) => l.id),
-      (v) => assignObjectWallLabel(k, v, objects),
+      (v) => runCommand("objects.wallLabel", { kind: k, label: v, ...objects }),
     ),
   }));
 }
@@ -205,7 +203,7 @@ function wallLabelProps(model: Model, o: { pier?: Id; spandrel?: Id }, objects: 
 /**
  * The properties of object `id`; edits apply to `ids` (the whole selection of this kind when several are shown).
  */
-export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [id]): PropGroup[] {
+export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [id], hingeLibrary?: GeneratedHingesReply): PropGroup[] {
   const U = modelUnits(model);
   const q = (v: number, quantity: Quantity) => `${U.fmt(v, quantity)} ${U.label(quantity)}`;
   const dist = (v: number) => q(v, "distance");
@@ -231,14 +229,14 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
       kind: "select",
       value: current ?? "",
       options: [{ value: "", label: t("dia.fromFloors") }, { value: "disconnect", label: t("dia.disconnect") }, ...list.map((v) => ({ value: v, label: v }))],
-      apply: (v) => assignObjectDiaphragm(nodes, [], v || null),
+      apply: (v) => runCommand("objects.diaphragm", { nodes, areas: [], diaphragm: v || null }),
     };
   };
   const diaphragmEdit = (current: string | undefined, nodes: Id[], areas: Id[]) =>
     namesEdit(
       current,
       (model.diaphragms ?? []).map((d) => d.id),
-      (v) => assignObjectDiaphragm(nodes, areas, v),
+      (v) => runCommand("objects.diaphragm", { nodes, areas, diaphragm: v }),
     );
 
   if (kind === "node") {
@@ -268,7 +266,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
       label: "XYZ"[axis],
       value: dist([n.x, n.y, n.z][axis]),
       edit: num([n.x, n.y, n.z][axis], "distance", (v) =>
-        setJointCoordinate(ids, axis, v),
+        runCommand("joints.coordinate", { joints: ids, axis, value: v }),
       ),
     });
     return [
@@ -290,7 +288,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
               options: [...named.map(({ value, label }) => ({ value, label })), ...(current ? [] : [{ value: "custom", label: restraintText(r) }])],
               apply: (v) => {
                 const flags = named.find((x) => x.value === v)?.flags;
-                if (flags) assignJointRestraints(ids, flags);
+                if (flags) runCommand("joints.restraints", { joints: ids, flags });
               },
             },
             more: run("restraints"),
@@ -311,12 +309,12 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
             label: t("prop.inMesh"),
             title: t("prop.inMeshLong"),
             value: yesNo(!!n.in_mesh),
-            edit: yesNoEdit(!!n.in_mesh, (v) => setObjectsInMesh(ids, [], v)),
+            edit: yesNoEdit(!!n.in_mesh, (v) => runCommand("objects.inMesh", { nodes: ids, frames: [], value: v })),
           },
           {
             label: t("prop.special"),
             value: yesNo(!!n.special),
-            edit: yesNoEdit(!!n.special, (v) => setSpecialJoints(ids, v)),
+            edit: yesNoEdit(!!n.special, (v) => runCommand("joints.special", { joints: ids, value: v })),
           },
         ],
       },
@@ -340,7 +338,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
               kind: "select",
               value: l.type === "rigid" ? "" : (l.property ?? ""),
               options: [{ value: "", label: t("lk.rigid") }, ...(model.link_properties ?? []).map((p) => ({ value: p.id, label: p.id }))],
-              apply: (v) => assignLinkProperty(ids, v || null),
+              apply: (v) => runCommand("links.property", { links: ids, property: v || null }),
             },
           },
           ...(l.type === "linear"
@@ -353,7 +351,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
                     text: String(l.angle ?? 0),
                     unit: "°",
                     read: (s: string) => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s)),
-                    apply: (v: number) => assignLinkProperty(ids, l.property!, v),
+                    apply: (v: number) => runCommand("links.property", { links: ids, property: l.property!, angle: v }),
                   },
                 },
               ]
@@ -396,7 +394,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
       edit: namesEdit(
         e.section || undefined,
         model.sections.map((s) => s.id),
-        (v) => assignFrameSection(ids, v, e.material),
+        (v) => runCommand("frames.section", { frames: ids, section: v, material: e.material }),
         t("obj.noSection"),
       ),
     };
@@ -404,7 +402,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
       label: t("prop.inMesh"),
       title: t("prop.inMeshLong"),
       value: yesNo(e.in_mesh !== false),
-      edit: yesNoEdit(e.in_mesh !== false, (v) => setObjectsInMesh([], ids, v)),
+      edit: yesNoEdit(e.in_mesh !== false, (v) => runCommand("objects.inMesh", { nodes: [], frames: ids, value: v })),
     };
     if (!e.section)
       return [
@@ -434,7 +432,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
                 value: x.id,
                 label: x.id,
               })),
-              apply: (v) => assignFrameProperties(ids, { material: v }),
+              apply: (v) => runCommand("frames.assign", { frames: ids, patch: { material: v } }),
             },
           },
           {
@@ -447,14 +445,14 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
                 { value: "frame", label: t("side.typeFrame") },
                 { value: "truss", label: t("side.typeTruss") },
               ],
-              apply: (v) => assignFrameProperties(ids, { type: v as "frame" | "truss" }),
+              apply: (v) => runCommand("frames.assign", { frames: ids, patch: { type: v as "frame" | "truss" } }),
             },
           },
           {
             label: t("prop.angle"),
             title: t("prop.angleLong"),
             value: `${fmt(e.angle ?? 0)}°`,
-            edit: degrees(e.angle ?? 0, (v) => assignFrameProperties(ids, { angle: v })),
+            edit: degrees(e.angle ?? 0, (v) => runCommand("frames.assign", { frames: ids, patch: { angle: v } })),
           },
           modifiersProp(FRAME_MODIFIERS, e.modifiers, run("frameModifiers")),
           {
@@ -526,8 +524,22 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
             edit: namesEdit(
               e.line_spring,
               (model.line_spring_props ?? []).map((p) => p.id),
-              (v) => assignFrameSpring(ids, v),
+              (v) => runCommand("frames.spring", { frames: ids, spring: v }),
             ),
+          },
+          {
+            label: t("df.hpTitle"),
+            value: e.hinges?.length
+              ? e.hinges.map((h) => (h.at !== undefined ? `${h.property} @ ${h.at}` : h.property)).join(", ")
+              : t("prop.none"),
+            rows: e.hinges?.length
+              ? e.hinges.map((h, idx) => ({
+                  label: `${t("col.hinge")} ${idx + 1}`,
+                  value: h.at !== undefined ? `${h.property} @ ${h.at}` : h.property,
+                  more: () => useStore.getState().openDialog("hingeInspect", `frame:${e.id}:${h.property}`),
+                }))
+              : undefined,
+            more: run("frameHinges"),
           },
           ...wallLabelProps(model, e, { frames: ids }),
           inMesh,
@@ -573,7 +585,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
           edit: namesEdit(
             a.section || undefined,
             model.area_sections.map((s) => s.id),
-            (v) => assignAreaProperties(ids, { section: v ?? "" }),
+            (v) => runCommand("areas.assign", { areas: ids, patch: { section: v ?? "" } }),
             t("obj.noSection"),
           ),
         }),
@@ -590,7 +602,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
           label: t("prop.angle"),
           title: t("prop.angleLong"),
           value: `${fmt(a.angle ?? 0)}°`,
-          edit: degrees(a.angle ?? 0, (v) => assignAreaProperties(ids, { angle: v })),
+          edit: degrees(a.angle ?? 0, (v) => runCommand("areas.assign", { areas: ids, patch: { angle: v } })),
         },
         ...(a.section ? [modifiersProp(AREA_MODIFIERS, a.modifiers, run("areaModifiers"))] : []),
         {
@@ -618,18 +630,50 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
                 edit: namesEdit(
                   a.area_spring,
                   (model.area_spring_props ?? []).map((p) => p.id),
-                  (v) => assignShellSpring(ids, v),
+                  (v) => runCommand("areas.spring", { areas: ids, spring: v }),
                 ),
               },
-              // Floors only: whether cracked load cases consider it (Assign > Shell > Floor Cracking).
+              (() => {
+                const libModel = viewModelWithLibrary(model, hingeLibrary);
+                const libArea = libModel.areas.find((x) => x.id === a.id) ?? a;
+                const libSec = libModel.area_sections.find((x) => x.id === a.section) ?? sec;
+                const eff = effectiveAreaHinges(libArea, libSec);
+                const labelOf = (propId: Id) => {
+                  const gn = generatedNameFromReply(hingeLibrary, a.id, propId);
+                  if (gn) return `${propId} → ${gn}`;
+                  const err = refusalFromReply(hingeLibrary, propId, a.id);
+                  if (err) return `${propId} (${t("df.hlRefused")}: ${err})`;
+                  return propId;
+                };
+                const loadErr = hingeLibrary?.loadError;
+                const val = eff.length ? eff.map((h) => labelOf(h.property)).join(", ") : t("prop.none");
+                return {
+                  label: t("df.hpTitle"),
+                  value: loadErr ? `${val} (${t("df.hlLoadError", { msg: loadErr })})` : val,
+                  ...(loadErr ? { title: t("df.hlLoadError", { msg: loadErr }) } : {}),
+                  rows: eff.length
+                    ? eff.map((h, idx) => {
+                        const err = refusalFromReply(hingeLibrary, h.property, a.id);
+                        return {
+                          label: `${t("col.hinge")} ${idx + 1}`,
+                          value: labelOf(h.property),
+                          ...(err ? { title: err } : {}),
+                          more: () => useStore.getState().openDialog("hingeInspect", `area:${a.id}:${h.property}`),
+                        };
+                      })
+                    : undefined,
+                  more: run("areaHinges"),
+                };
+              })(),
+              // Floors only: whether cracked load cases consider it (Assign > Floor / Beam Cracking).
               ...(["wall", "deck"].includes(model.area_sections.find((s) => s.id === a.section)?.property_type ?? "slab")
                 ? []
                 : [
                     {
                       label: t("prop.cracking"),
                       title: t("prop.crackingLong"),
-                      value: yesNo(a.cracking !== false),
-                      edit: yesNoEdit(a.cracking !== false, (v) => setFloorCracking(ids, v)),
+                      value: yesNo(a.cracking === true),
+                      edit: yesNoEdit(a.cracking === true, (v) => runCommand("areas.cracking", { areas: ids, value: v })),
                     },
                   ]),
               {
@@ -638,7 +682,7 @@ export function objectProps(model: Model, kind: Kind, id: string, ids: Id[] = [i
                 edit: namesEdit(
                   a.load_set,
                   (model.shell_load_sets ?? []).map((s) => s.id),
-                  (v) => assignShellLoadSet(ids, v),
+                  (v) => runCommand("areas.loadSet", { areas: ids, loadSet: v }),
                 ),
               },
               ...wallLabelProps(model, a, { areas: ids }),
@@ -687,8 +731,8 @@ function mergeRows(rows: Prop[][]): Prop[] {
 export const VARIES = "\u0000varies";
 
 /** The properties of several objects of one kind, merged (geometry that differs reads Varies). */
-export function multiProps(model: Model, kind: Kind, ids: Id[]): PropGroup[] {
-  const all = ids.map((id) => objectProps(model, kind, id, ids));
+export function multiProps(model: Model, kind: Kind, ids: Id[], hingeLibrary?: GeneratedHingesReply): PropGroup[] {
+  const all = ids.map((id) => objectProps(model, kind, id, ids, hingeLibrary));
   return all[0]
     .map((g) => {
       const groups = all.map((gs) => gs.find((x) => x.key === g.key));

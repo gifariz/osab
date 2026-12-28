@@ -6,10 +6,10 @@
 
 import { message } from "../model/messages";
 import { EditError } from "../model/ops/shared";
-import { DOFS, FORCES, RESULT_KINDS, SHELL_COMPONENTS, type CaseResult, type ElementResult, type Id, type ModeShape, type ResultKind, type Results, type ShellResult, type Station, type Vec3 } from "../model/types";
+import { DOFS, FORCES, RESULT_KINDS, SHELL_COMPONENTS, type CaseResult, type CaseSteps, type ElementResult, type EnvelopeKind, type Histories, type Id, type ModeShape, type ResultKind, type Results, type ShellResult, type Station, type StepTable, type Vec3 } from "../model/types";
 
 /** A case of the summary as it comes from the solver side: no values yet. */
-export type CaseHead = Pick<CaseResult, "id" | "combination" | "step" | "spectrum" | "equilibrium" | "base_reaction" | "lateral_loads" | "wind_response" | "has_shells" | "has_frames" | "has_links">;
+export type CaseHead = Pick<CaseResult, "id" | "combination" | "step" | "spectrum" | "envelopes" | "equilibrium" | "base_reaction" | "lateral_loads" | "wind_response" | "has_shells" | "has_frames" | "has_links" | "level" | "from_parts" | "saved" | "stopped" | "steps">;
 
 /**
  * The head of a case: everything but its values (story, pier and spandrel results are values of their kinds). The
@@ -20,8 +20,9 @@ export function headOf(c: CaseResult): CaseHead {
   return {
     id: c.id,
     ...(c.combination ? { combination: c.combination } : {}),
-    ...(c.step ? { step: c.step } : {}),
+    ...(c.step !== undefined ? { step: c.step } : {}),
     ...(c.spectrum ? { spectrum: c.spectrum } : {}),
+    ...(c.envelopes !== undefined ? { envelopes: c.envelopes } : {}),
     ...(c.equilibrium ? { equilibrium: c.equilibrium } : {}),
     ...(c.base_reaction ? { base_reaction: c.base_reaction } : {}),
     ...(c.lateral_loads?.length ? { lateral_loads: c.lateral_loads } : {}),
@@ -29,6 +30,11 @@ export function headOf(c: CaseResult): CaseHead {
     ...(c.shells?.length || c.has_shells ? { has_shells: true } : {}),
     ...(c.frames.length || c.has_frames ? { has_frames: true } : {}),
     ...(c.links?.length || c.has_links ? { has_links: true } : {}),
+    ...(c.level !== undefined ? { level: c.level } : {}),
+    ...(c.from_parts ? { from_parts: true } : {}),
+    ...(c.saved ? { saved: c.saved } : {}),
+    ...(c.stopped !== undefined ? { stopped: c.stopped } : {}),
+    ...(c.steps ? { steps: c.steps } : {}),
   };
 }
 
@@ -37,13 +43,48 @@ export type ResultsSummary = Omit<Results, "cases"> & { cases: CaseHead[]; geome
 
 /** The summary of full results (the browser worker sends this), with the run's flags of the tables. */
 export function summarize(r: Results): ResultsSummary {
+  // The steps' tables and histories stay with the full results (asked for by case: `stepTableOf`, `historiesOf`);
+  // each result of a case with steps carries how many steps it has.
+  const { case_steps, ...rest } = r;
+  const heads = (case_steps ?? []).length ? r.cases.map((c) => withStepsHead(c, case_steps)) : r.cases;
   return {
-    ...r,
+    ...rest,
     ...(r.cases.some((c) => c.story_drifts?.length || c.story_forces?.length || c.diaphragm_cm?.length) ? { has_stories: true } : {}),
     ...(r.cases.some((c) => c.pier_forces?.length) ? { has_piers: true } : {}),
     ...(r.cases.some((c) => c.spandrel_forces?.length) ? { has_spandrels: true } : {}),
-    cases: r.cases.map(headOf),
+    ...(r.cases.some((c) => c.components?.some((x) => !x.direction.startsWith("fiber."))) ? { has_components: true } : {}),
+    ...(r.cases.some((c) => c.fiber_walls?.length) ? { has_fiber_walls: true } : {}),
+    cases: heads.map(headOf),
   };
+}
+
+/** A result with its case's `steps` (count and coordinate) when its case has steps. */
+function withStepsHead(c: CaseResult, all: CaseSteps[] | undefined): CaseResult {
+  const s = c.saved && all?.find((x) => x.case === c.id);
+  return s ? { ...c, steps: { count: s.rows.length, coordinate: s.coordinate } } : c;
+}
+
+/** The step table of the result at `index` of full results (the browser's solver thread). */
+export function stepTableOf(r: Results, index: number): StepTable | null {
+  const c = r.cases[index];
+  const s = c && r.case_steps?.find((x) => x.case === c.id);
+  return s ? { coordinate: s.coordinate, rows: s.rows, ...(s.stages?.length ? { stages: s.stages } : {}) } : null;
+}
+
+/**
+ * The histories of the result at `index` of full results: the columns named (all when `monitors` is absent), in
+ * that order, and their values per saved step. Null when the case has no steps; an unknown monitor is an error.
+ */
+export function historiesOf(r: Results, index: number, monitors?: string[]): Histories | null {
+  const c = r.cases[index];
+  const s = c && r.case_steps?.find((x) => x.case === c.id);
+  if (!s) return null;
+  const at = (monitors ?? s.columns.map((x) => x.monitor)).map((m) => {
+    const i = s.columns.findIndex((x) => x.monitor === m);
+    if (i < 0) throw new Error(`case ${c.id} has no history of monitor ${m}`);
+    return i;
+  });
+  return { columns: at.map((i) => s.columns[i]), rows: s.history.map((row) => at.map((i) => row[i])) };
 }
 
 /** A case whose values are not here yet: empty tables until it is loaded. */
@@ -53,7 +94,7 @@ export function pendingCase(h: CaseHead): CaseResult {
 
 /** The fields of each kind. */
 export const KIND_FIELDS: Record<ResultKind, readonly (keyof CaseResult)[]> = {
-  primary: ["displacements", "reactions", "cracked", "cracked_beams"],
+  primary: ["displacements", "reactions", "cracked", "cracked_beams", "link_deformations", "soil_pressures", "components", "fiber_walls"],
   frames: ["frames", "links"],
   shells: ["shells"],
   stories: ["story_forces", "story_drifts", "joint_drifts", "diaphragm_cm", "diaphragm_accelerations"],
@@ -79,18 +120,19 @@ export function withKind(c: CaseResult, kind: ResultKind, part: Partial<CaseResu
 
 /** The kinds a case of these results has anything of (a kind it has nothing of is not asked for). */
 export function kindsOfCase(r: Results, c: CaseResult): ResultKind[] {
+  const keeps = (name: EnvelopeKind) => c.envelopes === undefined || c.envelopes.includes(name);
   return RESULT_KINDS.filter((k) => {
     switch (k) {
       case "primary":
-        return true;
+        return keeps("primary") || keeps("components");
       case "frames":
-        return c.has_frames !== false || c.has_links === true;
+        return keeps("frames") && (c.has_frames !== false || c.has_links === true);
       case "shells":
-        return !!c.has_shells;
+        return keeps("shells") && !!c.has_shells;
       case "stories":
-        return !!r.has_stories;
+        return keeps("stories") && !!r.has_stories;
       case "piers":
-        return !!(r.has_piers || r.has_spandrels);
+        return keeps("piers") && !!(r.has_piers || r.has_spandrels);
     }
   });
 }
@@ -98,8 +140,11 @@ export function kindsOfCase(r: Results, c: CaseResult): ResultKind[] {
 /** Results from a summary: every case pending, and every mode shape the summary leaves out. */
 export function fromSummary(s: ResultsSummary): Results {
   const { geometry: _, ...rest } = s;
-  const modal = s.modal && { ...s.modal, modes: s.modal.modes.map((m) => (m.shape ? m : { ...m, shape: [], pending: true })) };
-  return { ...rest, ...(modal ? { modal } : {}), cases: s.cases.map(pendingCase) };
+  const shapes = (mr: NonNullable<ResultsSummary["modal"]>) => ({ ...mr, modes: mr.modes.map((m) => (m.shape ? m : { ...m, shape: [], pending: true })) });
+  const modal = s.modal && shapes(s.modal);
+  const other = s.other_modal?.map(shapes);
+  const buckling = s.buckling?.map((b) => ({ ...b, modes: b.modes.map((m) => (m.shape?.length ? m : { ...m, shape: [], pending: true })) }));
+  return { ...rest, ...(modal ? { modal } : {}), ...(other ? { other_modal: other } : {}), ...(buckling ? { buckling } : {}), cases: s.cases.map(pendingCase) };
 }
 
 /** How many cases keep their values in the window at once (the rest are fetched again when shown). */
@@ -186,6 +231,8 @@ export function decodeShape(buf: ArrayBuffer, joints: Id[] | undefined): ModeSha
   if (magic === "OWJ1") return JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8))) as ModeShape;
   if (magic !== "OWB1" || !joints) throw new Error(`unknown mode data (${magic})`);
   const v = new Float64Array(buf, 8);
+  // Six values per joint of the list: another count is another list (never a shape with joints left out).
+  if (v.length !== 6 * joints.length) throw new Error(`the shape has ${v.length / 6} joints, the results ${joints.length}`);
   return joints.map((node, i) => new DispValues(node, v, 6 * i));
 }
 

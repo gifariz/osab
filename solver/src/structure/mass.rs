@@ -1,19 +1,21 @@
-//! Lumped joint masses for modal analysis (docs/phases/PHASE4_PLAN.md, probe findings
-//! 4):
+//! Lumped joint masses for modal analysis:
 //! - element mass: the structure's weight (material weight x A or t x mass modifiers) / g, lumped like
 //!   self-weight loads: half of a frame's mass to each end of the frame object (beams over their clear
 //!   length; a frame the mesh step split still gives its mass to the object's ends only), a
 //!   shell's to its corners like a uniform area load; no rotational inertia from elements;
+//! - with `frame_mass` `pieces`, each analysis piece of a split frame is a frame of its own here: half of
+//!   its element mass (and of its share of a case's self-weight) to each of its own ends, its loads by
+//!   simple-beam statics over the piece (a piece keeps the clear length and offsets the mesh step gave it);
 //! - added joint masses as given;
 //! - mass from load patterns (in files without patterns: load cases): downward load / g where it acts (an upward load takes mass off, other
 //!   directions do nothing), frame loads to the ends by simple-beam statics, the case's self-weight too
-//!   (a frame's half to each end, like element mass; probe 9);
-//!   a Membrane floor's loads at its elements' corners, not after the transfer to the beams (probe 8,
-//!   `LoadCase::mass_loads`);
+//!   (a frame's half to each end, like element mass);
+//!   a Membrane floor's loads at its elements' corners, not after the transfer to the beams
+//!   (`LoadCase::mass_loads`);
 //! - lateral only (the default): UX, UY and RZ keep their mass, UZ, RX and RY none;
 //! - lumped at story levels (the default): the lateral mass of a joint between two levels is split
 //!   between them linearly by height, each part to the nearest joint at that level (in plan, joined to it or not; of joints
-//!   equally near the first in node order; probe 10); above the top level
+//!   equally near the first in node order); above the top level
 //!   all of it goes to the top level. Vertical mass stays where it is.
 
 use std::collections::HashMap;
@@ -27,8 +29,29 @@ use crate::model::{coords, length, FrameLoad, Id, LoadCase, LoadDir, Model, Node
 /// `area_corners(area, qz)` gives the corner forces (Z) of a uniform Z load `qz` on area `area` (its
 /// index), as the analysis applies area loads.
 pub fn lumped(model: &Model, area_corners: &dyn Fn(usize, f64) -> Vec<f64>) -> Vec<[f64; 6]> {
+    lumped_with(model, &model.default_mass_source(), area_corners)
+}
+
+/// [`lumped`] with the mass source `src` instead of the model's default one (a modal case's own source).
+pub fn lumped_with(
+    model: &Model,
+    src: &crate::model::MassSource,
+    area_corners: &dyn Fn(usize, f64) -> Vec<f64>,
+) -> Vec<[f64; 6]> {
+    lumped_with_present(model, src, area_corners, None, None)
+}
+
+/// [`lumped_with`] restricted to the objects and joints present at the end of a staged case:
+/// `load_filter` filters each mass-source load case to present objects, and `present_joints`
+/// restricts story-level lumping (`lump`) to joints that are there.
+pub(crate) fn lumped_with_present(
+    model: &Model,
+    src: &crate::model::MassSource,
+    area_corners: &dyn Fn(usize, f64) -> Vec<f64>,
+    present_joints: Option<&[bool]>,
+    load_filter: Option<&dyn Fn(&LoadCase) -> LoadCase>,
+) -> Vec<[f64; 6]> {
     let n = model.nodes.len();
-    let src = model.mass_source.clone().unwrap_or_default();
     let g = model.units.gravity();
     let index: HashMap<&Id, usize> = model
         .nodes
@@ -38,8 +61,9 @@ pub fn lumped(model: &Model, area_corners: &dyn Fn(usize, f64) -> Vec<f64>) -> V
         .collect();
     let mut m = vec![[0.0f64; 6]; n];
     // Downward forces at the joints from a set of loads, / g, as translational mass.
+    let pieces = src.frame_mass == crate::model::FrameMass::Pieces;
     let mut add_loads = |c: &LoadCase, scale: f64, halves: bool| {
-        let down = downward(model, c, &index, area_corners, halves);
+        let down = downward(model, c, &index, area_corners, halves, pieces);
         for (k, f) in down.iter().enumerate() {
             for d in 0..3 {
                 m[k][d] += scale * f / g;
@@ -66,8 +90,16 @@ pub fn lumped(model: &Model, area_corners: &dyn Fn(usize, f64) -> Vec<f64>) -> V
         };
         if let Some(c) = c {
             let c = c.mass_loads.as_deref().unwrap_or(c);
-            add_loads(c, l.scale, false);
-            // The case's self-weight goes like element mass, half to each end (probe 9).
+            let filtered;
+            let c_use = match load_filter {
+                Some(f) => {
+                    filtered = f(c);
+                    &filtered
+                }
+                None => c,
+            };
+            add_loads(c_use, l.scale, false);
+            // The case's self-weight goes like element mass, half to each end.
             if c.self_weight != 0.0 {
                 add_loads(&gravity(c.self_weight, false), l.scale, true);
             }
@@ -89,19 +121,21 @@ pub fn lumped(model: &Model, area_corners: &dyn Fn(usize, f64) -> Vec<f64>) -> V
         }
     }
     if src.lump_at_stories && !model.stories.is_empty() {
-        lump(model, &mut m);
+        lump(model, &mut m, present_joints);
     }
     m
 }
 
 /// Downward force (positive down) at each joint from the loads of `c`: joint loads, frame loads by
-/// simple-beam statics, area loads like the analysis applies them. Only the Z parts count.
+/// simple-beam statics (over the frame object, or over each analysis piece with `pieces`), area loads like
+/// the analysis applies them. Only the Z parts count.
 fn downward(
     model: &Model,
     c: &LoadCase,
     index: &HashMap<&Id, usize>,
     area_corners: &dyn Fn(usize, f64) -> Vec<f64>,
     halves: bool,
+    pieces: bool,
 ) -> Vec<f64> {
     let mut f = vec![0.0; model.nodes.len()];
     for l in &c.node_loads {
@@ -115,7 +149,7 @@ fn downward(
         .collect();
     // Frame objects the mesh step split: their two end joints and the direction from the first.
     let mut chains: HashMap<&Id, Vec<usize>> = HashMap::new();
-    for e in &model.frames {
+    for e in model.frames.iter().filter(|_| !pieces) {
         if let Some(o) = &e.object {
             for n in &e.nodes {
                 chains.entry(o).or_default().push(index[n]);
@@ -130,7 +164,15 @@ fn downward(
                 .copied()
                 .filter(|&n| list.iter().filter(|&&m| m == n).count() == 1)
                 .collect();
-            (once.len() == 2).then(|| (o, (once[0], once[1])))
+            if once.len() == 2 {
+                Some((o, (once[0], once[1])))
+            } else if once.len() > 2 {
+                // Pieces split by an interior hinge have separate coincident joints at the cut; the
+                // pieces are ordered from end i to end j, so the first and last entries are the object's ends.
+                Some((o, (list[0], *list.last().expect("non-empty"))))
+            } else {
+                None
+            }
         })
         .collect();
     for ml in &c.frame_loads {
@@ -173,7 +215,7 @@ fn downward(
             }
             None => (a, b, moment, l),
         };
-        // Element mass: half to each end of the object (also when an offset at one end only
+        // Element mass: half to each end of the object, or of the piece with `pieces` (also when an offset at one end only
         // moves the clear length off centre; B54).
         let far = if halves { total / 2.0 } else { first / span };
         f[na] -= z * (total - far);
@@ -223,16 +265,18 @@ fn part(w1: f64, w2: f64, a: f64, b: f64) -> (f64, f64) {
 }
 
 /// Lumping of lateral mass at story levels (see the module notes).
-fn lump(model: &Model, m: &mut [[f64; 6]]) {
+fn lump(model: &Model, m: &mut [[f64; 6]], present_joints: Option<&[bool]>) {
     let tol = crate::diaphragm::tolerance(model);
     let levels: Vec<f64> = model.stories.iter().map(|s| s.z).collect();
     let at_level = |z: f64| levels.iter().any(|l| (l - z).abs() <= tol);
-    // The joints at each level.
+    // The joints at each level (restricted to present joints after stages).
     let on: Vec<Vec<usize>> = levels
         .iter()
         .map(|l| {
             (0..model.nodes.len())
-                .filter(|&k| (model.nodes[k].z - l).abs() <= tol)
+                .filter(|&k| {
+                    present_joints.is_none_or(|p| p[k]) && (model.nodes[k].z - l).abs() <= tol
+                })
                 .collect()
         })
         .collect();

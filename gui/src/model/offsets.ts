@@ -1,5 +1,5 @@
-// End length offsets (the solver's Model::end_offsets, docs/phases/PHASE4_PLAN.md probe
-// findings 2a): given lengths, or the automatic ones from the connected columns and beams. Used to draw
+// End length offsets (the solver's Model::end_offsets):
+// given lengths, or the automatic ones from the connected columns and beams. Used to draw
 // the offsets and list them in the tables; the analysis uses the solver's own copy of the rule.
 
 import { message, type Text } from "./messages";

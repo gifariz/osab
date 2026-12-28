@@ -1,13 +1,9 @@
-//! The structure, case list and station locations needed to plan a run.
-
-use std::collections::HashMap;
+//! The structure and case list needed to plan a run.
 
 use crate::cases::stiffness::Stiffness;
 use crate::combine;
-use crate::elements::LocalLoad;
 use crate::later::{Kind, Replay};
-use crate::loads::frames::resolve;
-use crate::model::{ComboType, FrameLoad, Id, LoadCase, Model};
+use crate::model::{ComboType, LoadCase, Model};
 use crate::structure::build::ReusedStructure;
 use crate::structure::Structure;
 use crate::timing::Clock;
@@ -20,7 +16,9 @@ pub(crate) struct Setup<'m> {
     pub(crate) stiffness: Stiffness,
     pub(crate) inactive: &'static [usize],
     pub(crate) linear: Vec<(LoadCase, Option<ComboType>)>,
-    pub(crate) points: HashMap<Id, Vec<(usize, f64)>>,
+    /// With P-Delta from loads and a nonlinear static case: the frames and shells before the preset
+    /// changed them (kept by `cases::pdelta::run` or `Structure::restore`).
+    pub(crate) first_order: Option<crate::cases::first_order::FirstOrder>,
 }
 
 impl<'m> Setup<'m> {
@@ -61,32 +59,8 @@ impl<'m> Setup<'m> {
                 linear.push((lc, Some(c.kind)));
             }
         }
-        // Where each case has point loads inside frames: a combination with a maximum and a minimum has
-        // stations at both sides of its parts' point loads.
-        let mut points: HashMap<Id, Vec<(usize, f64)>> = HashMap::new();
-        for (c, _) in &linear {
-            let mut at = Vec::new();
-            for ml in &c.frame_loads {
-                if !matches!(ml, FrameLoad::Point { .. }) {
-                    continue;
-                }
-                let ei = structure.element_index[ml.frame()];
-                let el = &structure.frames[ei];
-                let l = el.props.l;
-                let tol = 1e-9 * l;
-                for ld in resolve(ml, &el.geo, &el.axes, l, el.load_scale()).1 {
-                    match ld {
-                        LocalLoad::Point { at: x, .. } if x > tol && x < l - tol => {
-                            at.push((ei, x))
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if !at.is_empty() {
-                points.insert(c.id.clone(), at);
-            }
-        }
+        let mut structure = structure;
+        structure.stations = crate::recovery::stations::layouts(&structure);
         Ok(Self {
             at_run,
             n_nodes,
@@ -94,7 +68,7 @@ impl<'m> Setup<'m> {
             stiffness: Stiffness { blocks },
             inactive,
             linear,
-            points,
+            first_order: None,
         })
     }
 }

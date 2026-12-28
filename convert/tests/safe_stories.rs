@@ -1,4 +1,4 @@
-//! SAFE export of chosen stories (`--stories`; CONVERTER_PLAN section 5) and its walls: a three-story model,
+//! SAFE export of chosen stories (`--stories`) and its walls: a three-story model,
 //! one story or two chosen. Each chosen story's floors and beams, with the columns and walls directly below and
 //! above it, their far ends fixed; the rest not written and counted. Walls are chosen by their slope.
 
@@ -216,7 +216,7 @@ fn walls_by_their_slope_and_a_section_used_by_both() {
         .skip(1)
         .take_while(|l| !l.trim().is_empty())
         .collect();
-    // The program's own name field in this table (measured 2026-11-21).
+    // The program's own name field in this table.
     assert_eq!(wall_rows.len(), 1, "{}", e.text);
     assert!(
         wall_rows[0].trim_start().starts_with("UniqueName=W1"),

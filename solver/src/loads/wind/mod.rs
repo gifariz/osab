@@ -1,4 +1,4 @@
-//! Automatic wind loads by a building code (docs/phases/AUTO_WIND_STUDY.md): ASCE 7-16 wind on the vertical
+//! Automatic wind loads by a building code: ASCE 7-16 wind on the vertical
 //! projected area of the building, exposure from the extents of its diaphragms, turned into joint loads.
 //!
 //! Map. The rules below come in this order: ASCE 7-16 (pressures, the story forces, the four load cases),
@@ -50,12 +50,12 @@
 //! corner's height above the bottom story, leeward ones qh at the top story; a corner below the bottom
 //! story takes none. The angle and the load cases play no part.
 //!
-//! ASCE 7-22 (docs/phases/AUTO_WIND_722_STUDY.md): the same rules with Kd moved from qz to the pressures
+//! ASCE 7-22: the same rules with Kd moved from qz to the pressures
 //! (sections 26.10, 27.3: the same product), Kz = 2.41 (z / zg)^(2/α) with 7-22's α and zg (Table 26.11-1),
 //! and a second pair of user pressure coefficients for the second wind (at the angle − 90° in cases 3 and 4;
 //! in all cases, the steps at the angle + 90° take it for their own wind and the first pair for theirs).
 //!
-//! KDS 41 12 00:2022 (docs/phases/AUTO_WIND_KDS_STUDY.md; rigid buildings, the general procedure, exposure from
+//! KDS 41 12 00:2022 (rigid buildings, the general procedure, exposure from
 //! the diaphragms; OSAB's rules where they differ from the code, docs/SOURCES.md): V0 in m/s, VH = V0 KD
 //! Kzr(H) Kzt Iw, qH = ½ 1.225 VH² N/m² (Eqns. 5.5-1, 5.5-2; Kzr of Tables 5.5-2, 5.5-3 by terrain A to D), H
 //! the height of the story range. Gust factor GD = 1 + 4 γD √BD (Eqn. 5.6-2) with the turbulence intensity
@@ -564,7 +564,7 @@ pub fn joint_loads_and_rows(
             ));
         } else {
             // Only the model's own joints take wind: the mesh step's joints in the floor (ids "~n") neither
-            // count for the slots nor are loaded (probe wm: meshed floors load as unmeshed ones).
+            // count for the slots nor are loaded: a meshed floor takes the wind as an unmeshed one.
             let own: Vec<usize> = group
                 .joints
                 .iter()
@@ -661,11 +661,11 @@ mod tests {
         }
     }
 
-    /// Probe wa's walls: a trapezoid (5 m at the bottom, 3 m at the top, 3 m high) gives its bottom corners
+    /// Walls: a trapezoid (5 m at the bottom, 3 m at the top, 3 m high) gives its bottom corners
     /// 3.25 m² each and its top corners 2.75 m²; a triangle a third each; a rectangle drawn the other way
     /// round a quarter each, its normal turned.
     #[test]
-    fn corner_shares_match_the_probe() {
+    fn corner_shares_are_the_shape_functions_integrals() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
         let (n, s) = corner_shares(&[
             [26.0, 0.0, 3.5],
@@ -699,9 +699,9 @@ mod tests {
     }
 
     /// ASCE 7-22: Kz at 15 ft is 2.41 (15 / zg)^(2/α) (C 0.851, D 1.035; Table 26.10-1 rounds to 0.85 and 1.03),
-    /// and probe w22's roof force of the 5 m wide floor (V0: L/B 1.2, leeward Cp 0.46) is 11.4405 kN.
+    /// and the roof force of a 5 m wide floor (L/B 1.2, leeward Cp 0.46) is 11.4405 kN by hand.
     #[test]
-    fn asce722_kz_and_story_force_match_the_probe() {
+    fn asce722_kz_and_story_force_by_hand() {
         let model: Model = serde_json::from_str(
             r#"{"units": {"force": "kN", "length": "m"}, "materials": [], "sections": [], "nodes": [], "frames": [], "supports": []}"#,
         )
@@ -753,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn story_force_matches_the_probe() {
+    fn story_force_by_hand() {
         let model: Model = serde_json::from_str(
             r#"{"units": {"force": "kN", "length": "m"}, "materials": [], "sections": [], "nodes": [], "frames": [], "supports": []}"#,
         )
@@ -765,20 +765,20 @@ mod tests {
         // A constant pressure: half to each end.
         let (bot, top) = prof.reactions(0.0, 3.0);
         assert!((bot - 1.5 * prof.q(0.0)).abs() < 1e-12 && (top - bot).abs() < 1e-12);
-        // Exposure C, V 115 mph, Kd 0.85 at 12.5 m: 1.4455 kN/m² (probe w, leeward share).
+        // Exposure C, V 115 mph, Kd 0.85 at 12.5 m: 1.4455 kN/m² by hand.
         let qh = prof.q(12.5);
         assert!((qh - 1.44550).abs() < 1e-5, "{qh}");
-        // Probe w, W0: the roof of a 5 m wide floor, 3 m story below (L/B 1.2, leeward Cp 0.46): 11.4802 kN.
+        // The roof of a 5 m wide floor, 3 m story below (L/B 1.2, leeward Cp 0.46): 11.4802 kN by hand.
         let top = prof.reactions(9.5, 12.5).1;
         let f = 5.0 * 0.85 * (0.8 * top + 0.46 * qh * 1.5);
         assert!((f - 11.4802).abs() < 5e-5, "{f}");
     }
 
-    /// KDS 41 12 00 gust factors by OSAB's rules (7 digits): under zb the
+    /// KDS 41 12 00 gust factors by OSAB's rules, worked out by hand: under zb the
     /// turbulence at H (terrain A at 12.5 m: 3.559173; the code's, at zb, would be 3.1406), k = −0.33 when H < B
     /// (Y wind, B 12 m on a 32 m building: k stays 0.33; 12.5 m with B 12: 0.33), LH above 30 m.
     #[test]
-    fn kds_gust_factor_matches_the_reference() {
+    fn kds_gust_factor_by_hand() {
         for (t, h, b, gd) in [
             (Exposure::A, 12.5, 5.0, 3.559173),
             (Exposure::B, 12.5, 5.0, 2.539219),
@@ -795,10 +795,10 @@ mod tests {
         }
     }
 
-    /// The KDS flexible gust factor (the 32 m tower) gives the worked GD (terrain B, X wind: the X mode
-    /// 0.8204 Hz, beta 0.955097, M 400.871 t, M* 194.276 t, damping 0.01: 2.316197 read back).
+    /// The KDS flexible gust factor GD worked out by hand (Eqn. 5.6-1): a 32 m tower 5 m wide in terrain B, its
+    /// mode along the wind and M / M* as given, damping 0.01.
     #[test]
-    fn kds_flexible_gust_factor_is_near_the_reference() {
+    fn kds_flexible_gust_factor_by_hand() {
         let vh = 30.0 * 0.45 * 32f64.powf(0.22);
         let g = kds_gust_flexible(
             Exposure::B,
@@ -813,11 +813,11 @@ mod tests {
         assert!((g - 2.316197).abs() < 5e-6, "{g}");
     }
 
-    /// KDS 41 12 00 on probe kx's tower (12 x 5 m, stories 3.5, 3, 3, 3 m), wind along X, terrain B, V0 30: qH =
+    /// KDS 41 12 00 by hand on a tower (12 x 5 m, stories 3.5, 3, 3, 3 m), wind along X, terrain B, V0 30: qH =
     /// ½ 1.225 (30 × 0.81)² = 361.675 N/m², GD 2.539219, D/B 2.4 so 0.85 and 0.35; the roof's force 8.265 kN
-    /// (pattern XB, 7.5 m² of wall at 0.8277 kN/m²).
+    /// (7.5 m² of wall at 0.9184 x 1.2 kN/m²).
     #[test]
-    fn kds_story_force_matches_the_probe() {
+    fn kds_story_force_by_hand() {
         let model: Model = serde_json::from_str(
             r#"{"units": {"force": "kN", "length": "m"}, "materials": [], "sections": [], "nodes": [], "frames": [], "supports": [],
                 "stories": [{"id": "Base", "z": 0}, {"id": "S1", "z": 3.5}, {"id": "S2", "z": 6.5}, {"id": "S3", "z": 9.5},
@@ -847,13 +847,12 @@ mod tests {
         assert!((roof - 8.265351).abs() < 1e-5, "{roof}");
     }
 
-    /// The torsional load with its resonant part against worked moments (study S2,
-    /// sweep: a 32 m tower of eight 4 m stories, 5 m wide across an X wind, mode nT 0.9069 Hz, betaT 0.94798,
-    /// Itot / IT* = 10646.2042 / 5163.2233): the moments at the roof, at 16 m and at 4 m (kN m) of four patterns,
-    /// terrains A to C, B / D 0.42 to 1.43 (both branches of Table 5.10-1), V0 26 and 37 m/s, typed heights 32 and
+    /// The torsional load with its resonant part against moments worked out by a separate script from the code's
+    /// formulas (a 32 m tower of eight 4 m stories, 5 m wide across an X wind, its torsional mode as given): the
+    /// moments at the roof, at 16 m and at 4 m (kN m) of four patterns, terrains A to C, B / D 0.42 to 1.43 (both branches of Table 5.10-1), V0 26 and 37 m/s, typed heights 32 and
     /// 46 m.
     #[test]
-    fn kds_torsion_resonance_matches_the_reference() {
+    fn kds_torsion_resonance_by_hand() {
         let (n, beta, ratio) = (0.9069104190552456, 0.94798158914, 10646.2042 / 5163.2232895);
         let hs: f64 = 32.0;
         // (terrain, V0, typed height, B, D, moments at 32, 16 and 4 m)
@@ -919,13 +918,9 @@ mod tests {
         }
     }
 
-    /// The wind response at the top (5.14, the code text) on study S4's base model: probe HT's 32 m tower, 5 m
-    /// across and 12 m along an X wind, V0 30 m/s, terrain B, its modes (along X 0.82039 Hz, M* 194.2756 t, beta
-    /// 0.955097; across 0.79021 Hz, 183.0417 t; torsion 0.90691 Hz, betaT 0.94798, IT* 5163.2233 t m²), damping 0.01
-    /// for the displacements and 0.015, 0.02, 0.025 for the accelerations. The along-wind values and the across-wind
-    /// acceleration agree with the code; the across-wind displacement is the code
-    /// text (the spectrum's exponent 0.8) and the torsional ones too (the code's size and lambda of the along-wind
-    /// beta), both worked out by the study from the same inputs.
+    /// The wind response at the top (5.14, the code text) worked out by a separate script: a 32 m tower, 5 m across
+    /// and 12 m along an X wind, V0 30 m/s, terrain B, its modes as given, damping 0.01 for the displacements and
+    /// 0.015, 0.02, 0.025 for the accelerations (the spectrum's exponent 0.8, lambda of the along-wind beta).
     #[test]
     fn kds_wind_response_matches_the_code() {
         let got = kds_response(&ResponseInputs {

@@ -1,5 +1,4 @@
-// The desktop app's save of an exported file returns its whole path, so "Written to ..." says which folder
-// (walk-through item 12, 2026-11-29: it gave the name only).
+// The desktop app's save of an exported file returns its whole path, so "Written to ..." says which folder.
 
 import { describe, expect, it, vi } from "vitest";
 

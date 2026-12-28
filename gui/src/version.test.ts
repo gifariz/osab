@@ -8,9 +8,14 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 
 describe("the app's version", () => {
   it("is the same number in package.json, tauri.conf.json and the workspace Cargo.toml", () => {
-    expect(VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(VERSION).toMatch(/^\d+\.\d+\.\d+(-[ab]\d+)?$/);
     expect(JSON.parse(read("../src-tauri/tauri.conf.json")).version).toBe(VERSION);
     expect(read("../../Cargo.toml")).toMatch(new RegExp(`\\[workspace\\.package\\]\\s*\\nversion = "${VERSION.replace(/\./g, "\\.")}"`));
+  });
+
+  it("stands in About OSAB beside the kinds of analysis there are, nonlinear and time history too", () => {
+    expect(en["md2.aboutLine1"]).toMatch(/nonlinear.*time history/);
+    expect(id["md2.aboutLine1"]).toMatch(/nonlinier.*riwayat waktu/);
   });
 
   it("is shown in About OSAB (never a number written into the text)", () => {

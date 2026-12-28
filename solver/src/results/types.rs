@@ -32,7 +32,7 @@ pub struct Results {
     /// Messages worth knowing, e.g. DOFs that were restrained automatically.
     pub notes: Vec<String>,
     /// Directions in which the structure has no stiffness and a tiny stiffness was put in to go on
-    /// (see `on_instability` in the model): the results are not reliable at and near them.
+    /// (see `on_instability` in the model): the results of the whole structure can be wrong.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub instabilities: Vec<Instability>,
     /// Cases that could not be analysed while the others were (the modal case): they have no results,
@@ -47,6 +47,10 @@ pub struct Results {
     /// The modal case's results; missing when the model has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modal: Option<ModalResults>,
+    /// The modal cases after the first, in the order of the model's
+    /// `modal_cases`; `modal` stays the first one's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_modal: Vec<ModalResults>,
     /// Per story and diaphragm: masses, centres of mass and of rigidity (missing without diaphragms).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diaphragm_centers: Vec<DiaphragmCentre>,
@@ -61,6 +65,14 @@ pub struct Results {
     /// Beams with designed bars in cracked cases: each beam element's required top and bottom bars.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beam_design: Vec<DesignedBeam>,
+    /// Per case with steps: its step table and its histories, as the
+    /// results folder keeps them; none without such cases. Made by the engine from the steps' results.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub case_steps: Vec<CaseSteps>,
+    /// The buckling cases' factors and shapes, in the model's order; never
+    /// among the modal cases.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub buckling: Vec<BucklingResults>,
     /// With P-Delta from loads: what results worked out later need from the run (not written out).
     #[serde(skip)]
     pub run_state: Option<crate::later::RunState>,
@@ -70,7 +82,7 @@ pub struct Results {
     pub torques: Vec<(Id, Vec<f64>)>,
 }
 
-/// One row of the centres of mass and rigidity (docs/phases/DIAPHRAGM_CENTERS_PLAN.md): the lateral masses
+/// One row of the centres of mass and rigidity: the lateral masses
 /// of the diaphragm's joints at the story (after the mass source and lumping), the centre of mass (x
 /// weighted by the Y masses, y by the X masses), the same for the diaphragm at this story and every story
 /// above (cumulative), and the centre of rigidity: the point where a force on this diaphragm alone (the
@@ -169,6 +181,8 @@ pub struct Meshed {
     /// Joints left out of the analysis (nothing attached, *Include in mesh* = No): their loads
     /// went to the floor elements around them, and they stay put.
     pub left_out: Vec<Id>,
+    /// Mesh-made hinge links (`~hingeN`) mapped back to `(frame_id, hinge_index)` in the drawn model.
+    pub hinge_links: std::collections::BTreeMap<Id, (Id, usize)>,
 }
 
 /// Turns the drawn model into the analysis model and the map back to the drawn objects.
@@ -203,6 +217,9 @@ pub struct MeshInfo {
     pub frames: Vec<MeshElement>,
     /// Joints tied to an element's edge (edge constraints).
     pub edge_constraints: Vec<crate::model::EdgeConstraint>,
+    /// Mesh-made hinge links (`~hingeN`) mapped back to `(frame_id, hinge_index)` in the drawn model.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hinge_links: std::collections::BTreeMap<Id, (Id, usize)>,
 }
 
 /// A joint made by the mesh step, and where it is.
@@ -249,6 +266,14 @@ impl Serialize for Step {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct StageMark {
+    pub number: u32,
+    pub name: String,
+    pub substep: u32,
+    pub days: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct CaseResults {
     pub id: Id,
     /// Set for a load combination: its type.
@@ -257,6 +282,8 @@ pub struct CaseResults {
     /// Set when the combination has a maximum and a minimum: which of the two this is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<StageMark>,
     /// A response spectrum case: every value is a size (positive), combined over the modes and the
     /// directions on its own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -267,6 +294,18 @@ pub struct CaseResults {
     pub frames: Vec<ElementResults>,
     /// Forces in the links, same fields as `frames` (`element` holds the link id).
     pub links: Vec<ElementResults>,
+    /// The deformations of the links with a law (see [`LinkDeformation`]); none without such links.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub link_deformations: Vec<LinkDeformation>,
+    /// The soil pressure under one-sided area springs (see [`SoilPressure`]); none without them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub soil_pressures: Vec<SoilPressure>,
+    /// The link directions with a law with memory and the wall fibers (see [`ComponentValues`]); none without them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentValues>,
+    /// Section resultants and extreme strains on reinforced wall elements.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fiber_walls: Vec<FiberWallValues>,
     /// Shell element forces per corner (one element per area in Phase 3a).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<ShellResults>,
@@ -313,6 +352,205 @@ pub struct CaseResults {
     /// A cracked case with cracking beams: the factor on I33 its last analysis used, per beam element.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cracked_beams: Vec<CrackedBeam>,
+    /// A nonlinear static case: the load level its results are at (1: the whole load; less when it stopped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    /// A one-valued combination added from its parts' results (it names a nonlinear static case): made
+    /// again from its parts, never from its own displacements.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_parts: bool,
+    /// A result of a case with steps: one of its saved steps (`step` its number, 0 the start) or its maximum
+    /// or minimum over them (see [`Saved`]); none for every other case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<Saved>,
+    /// A case with steps that stopped before its end (its target or its whole load): why. Its saved steps
+    /// are those it reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// The head of a history case (`saved: History`): its step table, histories and modal coordinates, handed
+    /// on in one piece before its snapshots and its maximum and minimum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Box<HistoryRecord>>,
+}
+
+/// What a history case keeps of every output sample: the step table, the monitors' histories and the modal
+/// coordinates (q, its rate and its acceleration of each mode used).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HistoryRecord {
+    pub rows: Vec<StepRecord>,
+    pub columns: Vec<HistoryColumn>,
+    /// One row per sample, one value per column.
+    pub history: Vec<Vec<f64>>,
+    /// The modes used, by their numbers in the modal case.
+    pub modes: Vec<usize>,
+    /// Per sample, per mode used: q, its rate, its acceleration (samples x modes, sample by sample).
+    pub q: Vec<f64>,
+    pub rate: Vec<f64>,
+    pub acceleration: Vec<f64>,
+}
+
+/// What a result of a case with steps is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Saved {
+    /// A saved step; `snapshot`: its displacements and kinds are kept.
+    Step { snapshot: bool },
+    /// The case's maximum or minimum (by `step`) over its `count` saved steps.
+    Bounds { count: usize },
+    /// The head of a history case (see [`CaseResults::history`]).
+    History,
+}
+
+/// A case with steps in the in-memory results: its step table and its histories (the results folder's
+/// `steps.bin`, `hist.json` and `hist.bin`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CaseSteps {
+    pub case: Id,
+    /// What its step numbers stand for: "level" (a load level), "time", "stage".
+    pub coordinate: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<String>,
+    pub rows: Vec<StepRecord>,
+    /// One per monitor of the model, in its order.
+    pub columns: Vec<HistoryColumn>,
+    /// One row per saved step, one value per column.
+    pub history: Vec<Vec<f64>>,
+}
+
+/// A row of a case's step table.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct StepRecord {
+    pub number: u32,
+    /// Bit 0: a snapshot (its displacements and kinds are kept).
+    pub flags: u32,
+    pub level: f64,
+    pub time: f64,
+    /// 0: none; else 1-based in the case's stage names.
+    pub stage: u32,
+    pub substep: u32,
+}
+
+/// A column of a case's histories: the monitor it follows and its definition as the model gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct HistoryColumn {
+    pub monitor: String,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub definition: serde_json::Value,
+}
+
+/// A link with a law: its six deformations in its local axes, end j against end i (U1 U2 U3 R1 R2 R3; U1, the
+/// one its law reads, positive in tension).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LinkDeformation {
+    pub element: Id,
+    pub u: [f64; 6],
+}
+
+/// A link direction with a law with memory, as its memory says at the state (never worked out again from the
+/// displacements): its deformation, force, plastic deformation (the deformation less the force over its side's
+/// initial slope), the tangent and branch of the piece ahead in the way it last moved. In a case's maximum or
+/// minimum over its saved steps each value is the largest (smallest), and `steps` gives the saved step each of
+/// deformation, force, plastic deformation and tangent comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct ComponentValues {
+    pub element: Id,
+    pub direction: String,
+    pub deformation: f64,
+    pub force: f64,
+    pub plastic: f64,
+    pub tangent: f64,
+    pub branch: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<[usize; 4]>,
+}
+
+/// Governing fiber index (1-based, matching `fiber.<n>` in `components`) and horizontal position
+/// along the wall axis about wall centre, for one of the four extreme fiber strains.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
+pub struct FiberExtreme {
+    pub fiber: usize,
+    pub position: f64,
+}
+
+/// Tension positive. Moment is the sum of force times signed section position.
+/// The steps are ordered as the six values below, present only on envelopes.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct FiberWallValues {
+    pub element: Id,
+    pub axial: f64,
+    pub moment: f64,
+    pub concrete_compression: f64,
+    pub concrete_tension: f64,
+    pub steel_compression: f64,
+    pub steel_tension: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<[usize; 6]>,
+    /// Governing fiber for `[concrete_compression, concrete_tension, steel_compression, steel_tension]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing: Option<[Option<FiberExtreme>; 4]>,
+    /// True for a slot in `[concrete_compression, concrete_tension, steel_compression, steel_tension]`
+    /// when the extreme came from a committed substep between output samples (so `steps` does not name it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between_steps: Option<[bool; 4]>,
+}
+
+impl FiberWallValues {
+    pub(crate) fn values(&self) -> [f64; 6] {
+        [
+            self.axial,
+            self.moment,
+            self.concrete_compression,
+            self.concrete_tension,
+            self.steel_compression,
+            self.steel_tension,
+        ]
+    }
+
+    pub(crate) fn bound(bound: &mut Vec<Self>, sample: &[Self], k: usize, larger: bool) {
+        if sample.is_empty() {
+            return;
+        }
+        if bound.is_empty() {
+            bound.extend_from_slice(sample);
+            for w in bound {
+                w.steps = Some([k; 6]);
+            }
+            return;
+        }
+        for (w, s) in bound.iter_mut().zip(sample) {
+            let mut values = w.values();
+            let steps = w.steps.as_mut().expect("wall envelope");
+            let mut gov = w.governing.unwrap_or([None; 4]);
+            let s_gov = s.governing.unwrap_or([None; 4]);
+            for (i, x) in s.values().into_iter().enumerate() {
+                if if larger { x > values[i] } else { x < values[i] } {
+                    values[i] = x;
+                    steps[i] = k;
+                    if i >= 2 {
+                        gov[i - 2] = s_gov[i - 2];
+                    }
+                }
+            }
+            [
+                w.axial,
+                w.moment,
+                w.concrete_compression,
+                w.concrete_tension,
+                w.steel_compression,
+                w.steel_tension,
+            ] = values;
+            w.governing = gov.iter().any(Option::is_some).then_some(gov);
+        }
+    }
+}
+
+/// The soil pressure at a corner joint of a shell element on a one-sided area spring: k times the joint's
+/// displacement along the element's local 3 where the spring is engaged, 0 where it is not.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SoilPressure {
+    pub element: Id,
+    pub node: Id,
+    pub pressure: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -704,6 +942,15 @@ pub struct Equilibrium {
     /// a large amplification lets a larger lost load pass unseen there (a stiff part moving far, or a
     /// structure close to unstable); above `AMPLIFIED` the run says so on its own.
     pub amplification: f64,
+    /// Relative unbalance limit this sample or step is judged by, written only when above 1e-6
+    /// (`balance::STEPS_LIMIT`). Missing means the default limit (1e-6 in the app; `TOLERANCE` in
+    /// `is_ok`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    /// The force scale of the numbers above (the sizes of the loads and reactions summed), for the warning over
+    /// a case's saved steps (`balance::steps_warning`). Known while the case runs only: not written, 0 when read back.
+    #[serde(skip)]
+    pub scale: f64,
 }
 
 impl Equilibrium {
@@ -714,13 +961,13 @@ impl Equilibrium {
     pub const ROUNDOFF: f64 = 16.0 * f64::EPSILON;
     /// Amplification above which the round-off forgiven at a joint can reach a millionth of the case's
     /// scale (1e-6 / (16 eps), about 2.8e8): below it a lost millionth is always flagged, above it the run
-    /// says so. Real models reach 1.5e8 (02, 03), so they are not told; the number is stored for every case.
+    /// says so. Real models reach 1.5e8, so they are not told; the number is stored for every case.
     pub const AMPLIFIED: f64 = 1e-6 / Self::ROUNDOFF;
 
     /// Both checks pass, beyond round-off; NaN fails.
     pub fn is_ok(&self) -> bool {
-        self.error_beyond_roundoff <= Self::TOLERANCE
-            && self.residual_beyond_roundoff <= Self::TOLERANCE
+        let limit = self.limit.unwrap_or(Self::TOLERANCE);
+        self.error_beyond_roundoff <= limit && self.residual_beyond_roundoff <= limit
     }
 
     /// The internal forces reach so many times the loads that the round-off forgiven could hide a lost
@@ -748,6 +995,20 @@ impl Results {
     /// Mode `n` (1-based) of the modal case.
     pub fn mode(&self, n: usize) -> Option<&Mode> {
         self.modal.as_ref()?.modes.iter().find(|m| m.mode == n)
+    }
+
+    /// Every modal case's results: the first, then the others.
+    pub fn modal_cases(&self) -> impl Iterator<Item = &ModalResults> {
+        self.modal.iter().chain(&self.other_modal)
+    }
+
+    /// Mode `n` of modal case `case`.
+    pub fn mode_of(&self, case: &Id, n: usize) -> Option<&Mode> {
+        self.modal_cases()
+            .find(|m| &m.id == case)?
+            .modes
+            .iter()
+            .find(|m| m.mode == n)
     }
 }
 
@@ -802,11 +1063,16 @@ impl CaseResults {
             id,
             combination,
             step: None,
+            stage: None,
             displacements: Vec::new(),
             reactions: Vec::new(),
             frames: Vec::new(),
             shells: Vec::new(),
             links: Vec::new(),
+            link_deformations: Vec::new(),
+            soil_pressures: Vec::new(),
+            components: Vec::new(),
+            fiber_walls: Vec::new(),
             equilibrium: None,
             spectrum: false,
             base_reaction: None,
@@ -821,6 +1087,11 @@ impl CaseResults {
             spandrel_forces: Vec::new(),
             cracked: Vec::new(),
             cracked_beams: Vec::new(),
+            level: None,
+            from_parts: false,
+            saved: None,
+            stopped: None,
+            history: None,
         }
     }
 }
@@ -873,7 +1144,25 @@ pub struct JointDrift {
 }
 
 /// The largest joint drift of a story in one direction (by size) and its joint.
+/// A buckling case's factors, nearest zero first by size, and their shapes.
 #[derive(Debug, Clone, Serialize)]
+pub struct BucklingResults {
+    pub id: Id,
+    pub modes: Vec<BucklingMode>,
+}
+
+/// One buckling factor (the loads times it buckle the structure; negative: the loads reversed) and its shape,
+/// scaled to a largest translation of 1 (of rotations alone: a largest rotation of 1).
+#[derive(Debug, Clone, Serialize)]
+pub struct BucklingMode {
+    pub mode: usize,
+    pub factor: f64,
+    /// Left out of a results folder's summary (in `buckling/<k>.bin` there).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<NodeValues<Disp>>,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct StoryDrift {
     pub story: String,
     pub dir: String,

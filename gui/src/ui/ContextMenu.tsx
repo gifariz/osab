@@ -32,9 +32,10 @@ export function ContextMenu(props: { x: number; y: number; items: (MenuItem | "-
   }, [props]);
   // Keep the menu on screen.
   const left = Math.min(props.x, window.innerWidth - 230);
-  const top = Math.min(props.y, window.innerHeight - 30 - 26 * props.items.length);
+  // Kept inside the window: moved up to fit, never above its top edge; a list taller than the window scrolls.
+  const top = Math.max(4, Math.min(props.y, window.innerHeight - 30 - 26 * props.items.length));
   return (
-    <div className="menu-items context-menu" role="menu" ref={ref} style={{ left, top }}>
+    <div className="menu-items context-menu" role="menu" ref={ref} style={{ left, top, maxHeight: window.innerHeight - top - 8 }}>
       {props.items.map((item, i) =>
         item === "-" ? (
           <div key={i} className="menu-sep" />

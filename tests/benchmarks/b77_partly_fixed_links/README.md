@@ -8,7 +8,7 @@ ends changes its values by 5 to 10 %; RU2D's dj2 is at the link's middle, where 
 difference). Cases UAux ... UBrz: a unit force or moment at A or at B (the full flexibility of both link
 ends). Hand: each L's tip flexibility from closed-form cantilever flexibilities (shear deformation included)
 carried by statics, the fixed directions as rows of the link's deformation definitions, the forces they pass
-from the compatibility solve, reactions by statics (`checks/make_link_benchmarks.py`). For a U2 link with dj2
+from the compatibility solve, reactions by statics. For a U2 link with dj2
 = 0 between two straight cantilevers (length a, link length g) the shear passed is P (a^3/3) / (2a^3/3 + g a^2
 + g^2 a) for a load P at end j and P (a^3/3 + g a^2/2) / (2a^3/3 + g a^2 + g^2 a) for one at end i (end i also
 takes the moment of the shear). Link forces: a fixed direction reports the force its constraint carries (the

@@ -1,4 +1,4 @@
-// Define > Shell Load Sets (named downward pressures by load pattern) and Assign > Shell Load Set.
+// Define > Area Load Sets (named downward pressures by load pattern) and Assign > Area Assignments > Area Load Set.
 
 import { useState } from "react";
 

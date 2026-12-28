@@ -10,10 +10,25 @@ pub mod profile;
 pub mod shell;
 pub mod shell_thick;
 pub mod shell_tri;
+pub mod simplified_slab;
+pub mod simplified_wall;
 pub mod truss;
+pub mod turned;
 pub mod wall_joint;
 
 use crate::model::FrameKind;
+
+/// Which geometric stiffness formulation a frame element uses under its P-Delta axial force `pd`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FrameGeometric {
+    /// Consistent bending-shape geometric stiffness over the flexible length (rotation terms included).
+    #[default]
+    Consistent,
+    /// Chord over the flexible length only: pd / l_flex on transverse translations, rigid arms as bars.
+    ChordOnly,
+    /// Chord over the whole element (end zones included): pd / L on end joints' transverse translations.
+    ChordJointToJoint,
+}
 
 /// Everything an element formulation needs: material, section and length.
 #[derive(Debug, Clone)]
@@ -44,11 +59,14 @@ pub struct Props {
     /// Axial force of the P-Delta load (tension positive), 0 without P-Delta: its geometric stiffness
     /// is part of the member's stiffness (see `frame::local_stiffness`, `truss::local_stiffness`).
     pub pd: f64,
+    /// Which geometric stiffness formulation the member uses under `pd` (consistent over the flexible
+    /// length, flexible-length chord only, or joint-to-joint chord; see `frame::local_stiffness`).
+    pub geometric_stiffness: FrameGeometric,
     /// A nonprismatic member's rigidities along it ([`profile::Profile`], element coordinates from end i),
     /// and where this part of the member starts along them (`x0`: its flexible part or a piece of it
     /// starts past 0). The scalar properties above then hold the rigidities at the middle of the element
-    /// (E and G as given, the rest divided by them): its P-Delta geometric stiffness takes them (measured,
-    /// docs/SOURCES.md); a zero `a`, `j`, `as2` or `as3` still switches that part off.
+    /// (E and G as given, the rest divided by them): its P-Delta geometric stiffness takes them;
+    /// a zero `a`, `j`, `as2` or `as3` still switches that part off.
     pub profile: Option<std::sync::Arc<profile::Profile>>,
     pub x0: f64,
 }

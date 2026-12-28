@@ -5,18 +5,23 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { messageText, LANGUAGES, t, type Key, type Lang } from "../../i18n";
 
 import { deleteCaseResults, moveJoint, runAnalysis } from "../../actions";
-import { setRunFlags, setUnitSystem } from "../../commands/settings";
+import { isModal, modalOf } from "../../model/caseSet";
+import { runCommand } from "../../commands/registry";
+import { caseStatus } from "../../model/caseStatus";
+import { isTimeEffectsWarning } from "../../model/creep";
 import { checkModel } from "../../model/check";
 import { BackendError, backend, type MemoryEstimate } from "../../ipc/backend";
-import { addNode, combosNotRun, finishedCases, nodeById, runCaseIds, setDimension,
+import { addNode, combosNotRun, finishedCases, nodeById, runCaseIds, runsAnywayReasons, setDimension,
   setOnInstability } from "../../model/ops";
 import { refusedIssue, usableGb } from "../../model/runChecks";
+import { isStagedCase } from "../../model/stages";
 import type { Dimension, SolverError } from "../../model/types";
 import { DEFAULT_PREFS, SIZE_LIMITS, checkSizes, usePrefs, type ThemeChoice } from "../../state/prefs";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
 import { UNIT_SYSTEMS, unitSystemOf, type UnitSystem } from "../../units/units";
 import { VERSION } from "../../version";
+import { statusText } from "../caseStatus";
 import { Dialog, NumberField, parseNumber } from "../Dialog";
 
 const close = () => useStore.getState().openDialog(null);
@@ -177,11 +182,77 @@ export function CheckDialog() {
   );
 }
 
+/** Analyze > Analysis Messages: the last run's notes and warnings (warnings marked), or why there are none. */
+export function AnalysisMessagesDialog() {
+  const results = useStore((s) => s.results);
+  const messages = useStore((s) => s.messages);
+  return (
+    <Dialog title={t("am.title")} wide buttons={<button onClick={close}>{t("dlg.close")}</button>}>
+      {!results && !messages.length && <p className="hint note">{t("am.noRun")}</p>}
+      {results && !messages.length && <p className="hint">{t("am.none")}</p>}
+      {messages.length > 0 && (
+        <ul className="messages analysis-messages" aria-label={t("am.title")}>
+          {messages.map((m, i) => (
+            <li key={i} className={/^warning\b/i.test(m) || isTimeEffectsWarning(m) ? "warning" : undefined}>
+              {m}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Dialog>
+  );
+}
+
+/**
+ * Analyze > Run Log: the run log of the last run (its header, each phase and case as it ended, the notes and the
+ * conditioning section), shown while the run goes and kept after it; saved as a text file (the desktop app also
+ * writes it beside a saved model, as `<model>.log`).
+ */
+export function RunLogDialog() {
+  const lines = useStore((s) => s.runLog);
+  const dropped = useStore((s) => s.runLogDropped);
+  const running = useStore((s) => s.running);
+  const filePath = useStore((s) => s.filePath);
+  const name = `${(filePath ?? "model").replace(/^.*[\\/]/, "").replace(/\.(osab|json)$/i, "")}.log`;
+  const save = () => {
+    const bytes = new TextEncoder().encode(lines.join("\n") + "\n");
+    backend.saveFile(name, bytes, { name: t("rl.fileType"), extensions: ["log"] }).catch((e) => useStore.getState().notify(e instanceof Error ? e.message : String(e), "error"));
+  };
+  return (
+    <Dialog
+      title={t("rl.title")}
+      wide
+      buttons={
+        <>
+          <button onClick={save} disabled={!lines.length}>
+            {t("rl.save")}
+          </button>
+          <button onClick={close}>{t("dlg.close")}</button>
+        </>
+      }
+    >
+      {!lines.length && <p className="hint note">{running ? t("rl.waiting") : t("rl.none")}</p>}
+      {dropped > 0 && (
+        <p className="hint" data-testid="run-log-truncated">
+          {backend.kind === "desktop"
+            ? t("rl.truncatedDesktop", { shown: lines.length, dropped, file: name })
+            : t("rl.truncatedBrowser", { shown: lines.length, dropped })}
+        </p>
+      )}
+      {lines.length > 0 && (
+        <pre className="run-log" aria-label={t("rl.title")}>
+          {lines.join("\n")}
+        </pre>
+      )}
+      {backend.kind === "desktop" && dropped === 0 && <p className="hint">{t("rl.beside")}</p>}
+    </Dialog>
+  );
+}
+
 export function AboutDialog() {
   return (
     <Dialog title={t("md2.about")} buttons={<button onClick={close}>{t("dlg.close")}</button>}>
       <p>{t("md2.aboutLine1", { name: "OSAB", version: VERSION })}</p>
-      <p>{t("md2.aboutLine2")}</p>
       <p>{t("md2.aboutWarning")}</p>
       <p className="hint note">{t("md2.aboutLicense")}</p>
     </Dialog>
@@ -192,9 +263,21 @@ export function AnalysisOptionsDialog() {
   const model = useStore((s) => s.model);
   const [dim, setDim] = useState<Dimension>(model.dimension);
   const [stop, setStop] = useState(model.on_instability === "stop");
+  const savedRestart = usePrefs.getState().restartEveryMin;
+  const [restartText, setRestartText] = useState(savedRestart === null ? "" : String(savedRestart));
+  const [error, setError] = useState("");
   const ok = () => {
+    const trimmed = restartText.trim();
+    let restartEveryMin: number | null = null;
+    if (trimmed !== "") {
+      const n = parseNumber(trimmed);
+      if (n === null || !(n > 0)) return setError(t("md2.restartEveryError"));
+      restartEveryMin = n;
+    }
+    if (restartEveryMin !== savedRestart) usePrefs.getState().set({ restartEveryMin });
     if (dim === model.dimension && stop === (model.on_instability === "stop")) return close();
-    if (useStore.getState().edit((m) => setOnInstability(setDimension(m, dim), stop ? "stop" : "continue"))) close();
+    const edit = (m: typeof model) => setOnInstability(setDimension(m, dim), stop ? "stop" : "continue");
+    if (useStore.getState().edit(edit)) close();
   };
   return (
     <Dialog
@@ -234,6 +317,9 @@ export function AnalysisOptionsDialog() {
           <input type="radio" name="instability" checked={stop} onChange={() => setStop(true)} /> {t("md2.instabilityStop")}
         </label>
       </div>
+      <NumberField label={t("md2.restartEvery")} value={restartText} onChange={setRestartText} unit={t("md2.minutes")} width={90} />
+      <p className="hint">{backend.kind === "desktop" ? t("md2.restartEveryHint") : t("md2.restartEveryBrowser")}</p>
+      {error && <p className="error">{error}</p>}
     </Dialog>
   );
 }
@@ -251,8 +337,12 @@ export function RunCasesDialog() {
   const [off, setOff] = useState<string[]>(() => (model.not_run ?? []).filter((id) => ids.includes(id)));
   const [picked, setPicked] = useState<string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
-  const type = (id: string) =>
-    id === model.modal?.id ? t("lc.type.modal") : model.spectrum_cases?.some((c) => c.id === id) ? t("lc.type.spectrum") : t("lc.type.static");
+  const type = (id: string) => {
+    if (isModal(model, id)) return t("lc.type.modal");
+    if (model.spectrum_cases?.some((c) => c.id === id)) return t("lc.type.spectrum");
+    const lc = model.load_cases.find((c) => c.id === id);
+    return t(isStagedCase(lc) ? "lc.type.stages" : lc?.nonlinear ? "lc.type.nonlinear" : "lc.type.static");
+  };
   const toggle = (id: string, run: boolean) => setOff((o) => (run ? o.filter((x) => x !== id) : [...o, id]));
   /** All of `list` to run, or (when all of them run) none of them. */
   const flip = (list: string[]) => setOff((o) => (list.some((id) => o.includes(id)) ? o.filter((id) => !list.includes(id)) : [...new Set([...o, ...list])]));
@@ -266,10 +356,11 @@ export function RunCasesDialog() {
     setAnchor(id);
     setPicked((p) => (e.ctrlKey || e.metaKey ? (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]) : [id]));
   };
-  const spectrumRuns = (model.spectrum_cases ?? []).some((c) => !off.includes(c.id));
-  const modalAnyway = model.modal !== undefined && off.includes(model.modal.id) && spectrumRuns;
+  // Cases set not to run that still run because a running case needs them (modal, static start/stiffness, cracked).
+  const anyway = runsAnywayReasons(model, off);
+  const modalAnyway = [...new Set((model.spectrum_cases ?? []).filter((c) => !off.includes(c.id)).flatMap((c) => modalOf(model, c)?.id ?? []))].filter((id) => off.includes(id));
   const combos = combosNotRun(model, off);
-  const keep = () => setRunFlags(off);
+  const keep = () => runCommand("settings.notRun", { cases: off });
   const ok = () => {
     if (keep()) close();
   };
@@ -278,12 +369,18 @@ export function RunCasesDialog() {
     close();
     void runAnalysis();
   };
+  const runFromStart = () => {
+    if (!keep()) return;
+    close();
+    void runAnalysis(false, false, true);
+  };
   return (
     <Dialog
       title={t("rc.title")}
       buttons={
         <>
           <button onClick={runNow}>{t("rc.runNow")}</button>
+          <button onClick={runFromStart}>{t("rc.runFromStart")}</button>
           <button className="primary" onClick={ok}>
             {t("dlg.ok")}
           </button>
@@ -301,22 +398,26 @@ export function RunCasesDialog() {
           </tr>
         </thead>
         <tbody>
-          {ids.map((id) => (
-            <tr key={id} aria-selected={picked.includes(id)} className={picked.includes(id) ? "picked" : undefined} onClick={(e) => pick(id, e)}>
-              <td>{id}</td>
-              <td>{type(id)}</td>
-              <td>{done.has(id) ? t("rc.finished") : t("rc.notRun")}</td>
-              <td>
-                <input
-                  type="checkbox"
-                  aria-label={t("rc.runCase", { id })}
-                  checked={!off.includes(id)}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => toggle(id, e.target.checked)}
-                />
-              </td>
-            </tr>
-          ))}
+          {ids.map((id) => {
+            const neededBy = anyway.get(id);
+            return (
+              <tr key={id} aria-selected={picked.includes(id)} className={picked.includes(id) ? "picked" : undefined} onClick={(e) => pick(id, e)}>
+                <td>{id}</td>
+                <td>{type(id)}</td>
+                <td>{statusText(caseStatus(model, results, id))}</td>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={t("rc.runCase", { id })}
+                    checked={!off.includes(id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => toggle(id, e.target.checked)}
+                  />
+                  {neededBy && <span className="hint note"> {t("rc.runsAnywayFor", { list: neededBy.join(", ") })}</span>}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <div className="row">
@@ -332,7 +433,7 @@ export function RunCasesDialog() {
         </button>
       </div>
       <p className="hint">{t("rc.pickHint")}</p>
-      {modalAnyway && <p className="hint note">{t("rc.modalAnyway", { id: model.modal!.id })}</p>}
+      {modalAnyway.length > 0 && <p className="hint note">{t("rc.modalAnyway", { id: modalAnyway.join(", ") })}</p>}
       {combos.length > 0 && <p className="hint note">{t("rc.combos", { list: combos.join(", ") })}</p>}
     </Dialog>
   );
@@ -358,7 +459,7 @@ export function PreferencesDialog() {
     const L = SIZE_LIMITS;
     if (!drawSizes) return setError(t("md2.sizesError", { t0: L.text[0], t1: L.text[1], j0: L.joint[0], j1: L.joint[1], l0: L.line[0], l1: L.line[1], s0: L.symbol[0], s1: L.symbol[1] }));
     usePrefs.getState().set({ snapMm: v, lang, theme, sizes: drawSizes, storeDerived });
-    setUnitSystem(units);
+    runCommand("settings.units", { system: units });
     close();
   };
   return (

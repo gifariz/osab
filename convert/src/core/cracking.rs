@@ -1,7 +1,7 @@
 //! Shared cracking settings and the fallback for cases whose settings cannot be read.
 
 use osab_solver::cracked::{Bars, Cracking, InnerLayer};
-use osab_solver::Model;
+use osab_solver::{Id, Model};
 use serde_json::json;
 
 use crate::Report;
@@ -60,9 +60,16 @@ impl SlabPreferences {
     }
 }
 
-pub(crate) fn linear_cases(model: &mut Model, report: &mut Report, rule: &str, what: &str) {
+pub(crate) fn linear_cases(
+    model: &mut Model,
+    report: &mut Report,
+    rule: &str,
+    what: &str,
+) -> Vec<Id> {
+    let mut linear = Vec::new();
     for case in &mut model.load_cases {
         if case.cracked.take().is_some() {
+            linear.push(case.id.clone());
             report.drop(
                 rule,
                 what,
@@ -71,4 +78,14 @@ pub(crate) fn linear_cases(model: &mut Model, report: &mut Report, rule: &str, w
             );
         }
     }
+    for case in &mut model.load_cases {
+        if let Some(cracked) = (case.stiffness_from).take_if(|from| linear.contains(from)) {
+            report.note(on_the_models_stiffness(&case.id, &cracked));
+        }
+    }
+    linear
+}
+
+pub(crate) fn on_the_models_stiffness(case: &Id, cracked: &Id) -> String {
+    format!("case {case} starts from cracked case {cracked}, which is linear here: it is on the model's stiffness")
 }

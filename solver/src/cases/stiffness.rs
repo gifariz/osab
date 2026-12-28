@@ -36,6 +36,8 @@ pub(crate) struct Factorized {
 
 pub(crate) enum Change<'a> {
     Plate(&'a HashSet<usize>),
+    /// The geometric stiffness at a nonlinear case's end state (P-Delta from loads: each frame's axial force,
+    /// the displacements for the shells): the hand-over of its end tangent to the cases that follow.
     Geometric {
         axial: &'a [f64],
         u: &'a [f64],
@@ -79,6 +81,28 @@ impl Stiffness {
                     if assemble_blocks {
                         self.blocks[structure.frames.len() + i] =
                             Block::carried(&sh.nodes, sh.k_global.clone(), &structure.ties);
+                    }
+                }
+                let sw_base = structure.frames.len() + structure.shells.len();
+                for (i, sw) in structure.simplified_walls.iter_mut().enumerate() {
+                    let kg = sw.geometric(u);
+                    for (a, b) in sw.k_global.iter_mut().zip(kg) {
+                        *a += b;
+                    }
+                    if assemble_blocks {
+                        self.blocks[sw_base + i] =
+                            Block::carried(&sw.nodes, sw.k_global.clone(), &structure.ties);
+                    }
+                }
+                let ss_base = sw_base + structure.simplified_walls.len();
+                for (i, ss) in structure.simplified_slabs.iter_mut().enumerate() {
+                    let kg = ss.geometric(u);
+                    for (a, b) in ss.k_global.iter_mut().zip(kg) {
+                        *a += b;
+                    }
+                    if assemble_blocks {
+                        self.blocks[ss_base + i] =
+                            Block::carried(&ss.nodes, ss.k_global.clone(), &structure.ties);
                     }
                 }
             }
@@ -178,6 +202,16 @@ impl Stiffness {
         let k = match factorized {
             Err(eq) => {
                 let (node, d) = structure.map.locate(eq);
+                // With gaps or hooks the linear stiffness has their effective stiffness only: say so.
+                if structure.laws.is_some() {
+                    return Err(Error::Invalid(format!(
+                        "structure is unstable (a mechanism) at node {}, DOF {}: add supports or members; \
+                         the linear stiffness, which nonlinear static cases start from, has the gaps' and \
+                         hooks' effective stiffness only: give the gap or hook an effective stiffness, or let \
+                         the run continue when unstable",
+                        model.nodes[node].id, DOF_NAMES[d]
+                    )));
+                }
                 return Err(Error::Unstable {
                     node: model.nodes[node].id.clone(),
                     dof: DOF_NAMES[d],
@@ -213,13 +247,12 @@ impl Stiffness {
                         });
                     notes.push(format!(
                             "Ill-conditioned stiffness: about {:.0} of 16 digits lost at node {} {}{} \
-                             (a very stiff or very short element next to much softer ones); results near \
-                             it keep about {:.0} digits",
+                             (a very stiff or very short element next to much softer ones); results can be \
+                             off by several percent, also far from this node, so check them",
                             -cond.worst_ratio.log10(),
                             model.nodes[node].id,
                             DOF_NAMES[d],
-                            stiffest,
-                            16.0 + cond.worst_ratio.log10()
+                            stiffest
                         ));
                 }
                 k
@@ -235,6 +268,8 @@ impl Stiffness {
         })
     }
 
+    /// Factorizes the stiffness after a change that may make it indefinite: the end tangent of a nonlinear case
+    /// (P-Delta), on which every linear and modal case after it runs.
     pub(crate) fn factorize_indefinite(
         &self,
         structure: &Structure,
@@ -278,6 +313,16 @@ impl Stiffness {
 }
 
 impl Factorized {
+    /// The equations mended in the factor, with their pivots (for the run log).
+    pub(crate) fn mended(&self) -> &[Mended] {
+        &self.mended
+    }
+
+    /// The equations mended in the factor (a tiny stiffness put in each).
+    pub(crate) fn mended_equations(&self) -> Vec<usize> {
+        self.mended.iter().map(|m| m.equation).collect()
+    }
+
     pub(crate) fn instabilities(
         &self,
         structure: &Structure,
@@ -323,8 +368,8 @@ impl Factorized {
             }
             notes.push(format!(
             "Warning: the structure is unstable. It has no stiffness in {} direction(s) (a part that \
-             is not held, or a mechanism); a tiny stiffness was put in each to continue. Results at \
-             and near these joints are not reliable: {}",
+             is not held, or a mechanism); a tiny stiffness was put in each to continue. The \
+             results of the whole structure can be wrong and are not reliable: {}",
             instabilities.len(),
             list.join(", ")
         ));
@@ -339,6 +384,7 @@ impl Structure<'_> {
         stiffness: &mut Stiffness,
         later_state: Option<&RunState>,
         mass_springs: &mut Vec<[f64; NDF]>,
+        first_order: &mut Option<crate::cases::first_order::FirstOrder>,
         n_nodes: usize,
     ) -> Result<(), Error> {
         if let Some(state) = later_state.filter(|s| !s.plated.is_empty()) {
@@ -366,6 +412,7 @@ impl Structure<'_> {
                         "results of a P-Delta run: the P-Delta state is of another model".into(),
                     ));
                 }
+                *first_order = crate::cases::first_order::FirstOrder::keep(self, None);
                 stiffness.refresh(
                     self,
                     Change::Geometric {

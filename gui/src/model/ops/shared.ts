@@ -1,6 +1,6 @@
 import { message, type Key, type MessageParams } from "../messages";
 import { DOFS } from "../types";
-import type { CrackedCase, Cracking, CrackingBars, Dof, Id, Model } from "../types";
+import type { CrackedCase, Cracking, CrackingBars, Fix, Id, Model } from "../types";
 
 /** Two joints closer than this (model length units) are the same joint. */
 export const SAME_POINT = 1e-6;
@@ -61,11 +61,14 @@ function readCracking(raw: any): Cracking {
 
 /** Restrained DOFs of a joint, in the order ux, uy, uz, rx, ry, rz. */
 export function restraintsOf(m: Model, node: Id): boolean[] {
-  const s = m.supports.find((x) => x.node === node);
-  if (!s) return [false, false, false, false, false, false];
-  if (s.fix === "fixed") return [true, true, true, true, true, true];
-  if (s.fix === "pinned") return [true, true, true, false, false, false];
-  return DOFS.map((d) => (s.fix as Dof[]).includes(d));
+  return restraintFlags(m.supports.find((x) => x.node === node)?.fix ?? []);
+}
+
+/** The same of a support's `fix`. */
+export function restraintFlags(fix: Fix): boolean[] {
+  if (fix === "fixed") return [true, true, true, true, true, true];
+  if (fix === "pinned") return [true, true, true, false, false, false];
+  return DOFS.map((d) => fix.includes(d));
 }
 
 /** Joints joined by rigid links, one group per rigid body (only joints that have links). */
@@ -90,11 +93,52 @@ export function rigidBodies(m: Model): Id[][] {
   return [...groups.values()];
 }
 
-/** Joints of one rigid body that both have restraints (the solver allows one), or null. */
+/**
+ * Whether a rigid body's master restrained in `rm` (ux … rz) already holds a joint at `r` from it where `rs`
+ * restrains it: the joint follows the master as u = u_m + θ_m × r, θ = θ_m, so u_x = u_xm + θy r_z - θz r_y is
+ * held when the master's ux is and, for each term, the rotation is restrained or its arm is zero (within
+ * `tol`); u_y and u_z likewise; a rotation when the master's is. The analysis uses the same rule.
+ */
+export function masterHolds(rm: boolean[], r: number[], rs: boolean[], tol: number): boolean {
+  const zero = (a: number) => Math.abs(a) <= tol;
+  const [x, y, z] = r;
+  const held = [
+    rm[0] && (zero(z) || rm[4]) && (zero(y) || rm[5]),
+    rm[1] && (zero(x) || rm[5]) && (zero(z) || rm[3]),
+    rm[2] && (zero(y) || rm[3]) && (zero(x) || rm[4]),
+    rm[3],
+    rm[4],
+    rm[5],
+  ];
+  return rs.every((s, k) => !s || held[k]);
+}
+
+/**
+ * Two joints of one rigid body with restraints when no joint's restraints hold all the others' (the
+ * analysis allows restraints at one joint, or at more when one joint's hold them all, both fixed say), or
+ * null. The positions are compared within 1e-9 of the model's size, as in the analysis.
+ */
 export function bodyRestraintConflict(m: Model): [Id, Id] | null {
-  for (const g of rigidBodies(m)) {
+  const bodies = rigidBodies(m);
+  if (!bodies.length) return null;
+  const at = new Map(m.nodes.map((n) => [n.id, [n.x, n.y, n.z]] as const));
+  let size = 1;
+  let far = 0;
+  for (let k = 0; k < 3; k++) {
+    const v = m.nodes.map((n) => [n.x, n.y, n.z][k]);
+    size = Math.max(size, Math.max(...v) - Math.min(...v));
+    far = Math.max(far, ...v.map(Math.abs));
+  }
+  const tol = Math.max(1e-9 * size, 64 * Number.EPSILON * far);
+  for (const g of bodies) {
     const held = g.filter((n) => restraintsOf(m, n).some(Boolean));
-    if (held.length > 1) return [held[0], held[1]];
+    if (held.length < 2) continue;
+    const holdsAt = (a: Id, b: Id) => {
+      const [pa, pb] = [at.get(a)!, at.get(b)!];
+      return masterHolds(restraintsOf(m, a), [0, 1, 2].map((k) => pb[k] - pa[k]), restraintsOf(m, b), tol);
+    };
+    if (held.some((a) => held.every((b) => b === a || holdsAt(a, b)))) continue;
+    return [held[0], held.slice(1).find((b) => !holdsAt(held[0], b)) ?? held[1]];
   }
   return null;
 }
@@ -115,7 +159,7 @@ export function checkNewId(
   existing: Id[],
   oldId: Id | null,
   id: Id,
-  what: "material" | "section" | "areaSection" | "pattern" | "case" | "combo" | "diaphragm" | "lineSpring" | "areaSpring" | "spectrumFunction" | "group" | "pierLabel" | "spandrelLabel" | "linkProperty" | "loadSet",
+  what: "material" | "section" | "areaSection" | "pattern" | "case" | "combo" | "diaphragm" | "lineSpring" | "areaSpring" | "spectrumFunction" | "group" | "pierLabel" | "spandrelLabel" | "linkProperty" | "hingeProperty" | "hingeRule" | "loadSet" | "massSource" | "modal" | "monitor" | "timeFunction" | "groundMotion" | "recordSet",
 ) {
   const w = message(`err.what.${what}`);
   if (!id.trim()) throw new EditError("err.giveName", { what: w });

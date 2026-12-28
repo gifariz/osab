@@ -1,11 +1,11 @@
 //! Rigid diaphragms: the joints that belong to a diaphragm (named, or from the floors: see [`groups`]) form
 //! one constraint per story. Every joint of a constraint follows a master joint in UX, UY and RZ,
 //! u = u_m - θz (y - y_m), v = v_m + θz (x - x_m), θz = θz_m, and keeps its own UZ, RX and RY
-//! (docs/phases/PHASE4_PLAN.md, probe finding 5). The analysis applies it exactly with [`crate::rigid::Ties`].
+//!. The analysis applies it exactly with [`crate::rigid::Ties`].
 //! A semi-rigid diaphragm ties nothing; it groups the floor's joints per story for the centres of mass
 //! and user wind loads.
 //!
-//! Centres (docs/phases/DIAPHRAGM_CENTERS_PLAN.md, step 1 outcome): the masses of a diaphragm at a story
+//! Centres: the masses of a diaphragm at a story
 //! are the lateral masses of its joints there; the centre of mass has x weighted by the Y masses and y by
 //! the X masses; the cumulative values cover the same diaphragm at this story and every story above.
 //!
@@ -214,28 +214,69 @@ pub fn groups(model: &Model) -> Result<Vec<Level>, Error> {
             groups[g].mass_only.push(i);
         }
     }
-    // The master: the joint restrained in UX, UY or RZ, else the first.
-    let mut held = vec![false; model.nodes.len()];
+    // The master: the joint restrained in UX, UY or RZ, else the first. Other joints of the level may be
+    // restrained in those directions too when the master's restraints already hold them there (both
+    // restrained in UX, UY and RZ, say): the first restrained joint whose restraints hold every other's
+    // is the master.
+    let mut held = vec![[false; 3]; model.nodes.len()];
     for s in &model.supports {
         if let (Some(&i), Ok(r)) = (index.get(&s.node), s.restraints()) {
-            held[i] |= r[0] || r[1] || r[5];
+            for (h, d) in held[i].iter_mut().zip([0, 1, 5]) {
+                *h |= r[d];
+            }
         }
     }
     for g in groups.iter_mut().filter(|g| !g.semi_rigid) {
-        let h: Vec<usize> = g.joints.iter().copied().filter(|&i| held[i]).collect();
-        if h.len() > 1 {
-            return bad(format!(
-                "diaphragm {} at {}: joints {} and {} are both restrained in UX, UY or RZ; a diaphragm \
-                 level can have such restraints at one joint only",
-                g.diaphragm, g.story, model.nodes[h[0]].id, model.nodes[h[1]].id
-            ));
-        }
-        if let Some(&m) = h.first() {
+        let h: Vec<usize> = g
+            .joints
+            .iter()
+            .copied()
+            .filter(|&i| held[i].iter().any(|r| *r))
+            .collect();
+        // Whether joint m's restraints hold joint s's.
+        let holds_at = |m: usize, s: usize| {
+            let (a, b) = (&model.nodes[m], &model.nodes[s]);
+            holds([a.x, a.y], held[m], [b.x, b.y], held[s], tol)
+        };
+        let holds_all = |m: usize| h.iter().all(|&s| s == m || holds_at(m, s));
+        let master = match h.iter().copied().find(|&m| holds_all(m)) {
+            Some(m) => Some(m),
+            None if h.is_empty() => None,
+            None => {
+                let other = h[1..]
+                    .iter()
+                    .copied()
+                    .find(|&s| !holds_at(h[0], s))
+                    .unwrap_or(h[1]);
+                return bad(format!(
+                    "diaphragm {} at {}: joints {} and {} are both restrained in UX, UY or RZ, and no \
+                     joint's restraints there hold all the others'; a diaphragm level can have such \
+                     restraints at one joint only, or at more joints when one joint's restraints already hold \
+                     them all (for example every one restrained in UX, UY and RZ)",
+                    g.diaphragm,
+                    g.story,
+                    model.nodes[h[0]].id,
+                    model.nodes[other].id
+                ));
+            }
+        };
+        if let Some(m) = master {
             g.joints.retain(|&i| i != m);
             g.joints.insert(0, m);
         }
     }
     Ok(groups)
+}
+
+/// Whether a rigid diaphragm whose master at `m` (x, y) is restrained in `rm` (UX, UY, RZ) already holds the
+/// joint at `s` where `rs` restrains it: a joint follows the master as u = u_m - θz (y - y_m), v = v_m + θz (x - x_m),
+/// θz = θz_m, so UX is held when u_m is and θz is or the joint lies on the master's line along X (within
+/// `tol`), UY likewise along Y, and RZ when θz is.
+fn holds(m: [f64; 2], rm: [bool; 3], s: [f64; 2], rs: [bool; 3], tol: f64) -> bool {
+    let [ux, uy, rz] = rm;
+    let ux_held = ux && (rz || (s[1] - m[1]).abs() <= tol);
+    let uy_held = uy && (rz || (s[0] - m[0]).abs() <= tol);
+    (!rs[0] || ux_held) && (!rs[1] || uy_held) && (!rs[2] || rz)
 }
 
 /// For each joint that is no corner of an area with a diaphragm and has no diaphragm of its own (a wall's

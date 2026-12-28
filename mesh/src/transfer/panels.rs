@@ -1,4 +1,4 @@
-//! Membrane floors (probe findings 2d): the floor is cut into panels at its beams and walls,
+//! Membrane floors: the floor is cut into panels at its beams and walls,
 //! each panel is one element, and its vertical load goes to the panel's edges by 45-degree tributary
 //! areas (the straight skeleton): to the beams along an edge as trapezoidal loads, and where an edge has
 //! no beam, to the joints along it (a wall's joints, or the edge's two ends). With one-way load
@@ -173,7 +173,7 @@ pub struct Piece {
 /// of the area it carries along it; the depths add up to the element's area. A quad (or more corners)
 /// splits at 45 degrees: each point goes to the edge whose line is nearest (the straight skeleton of a
 /// convex polygon). A triangle gives each edge the triangle between it and the centroid, a third of the
-/// area each (probes m_tri and m_tri_b).
+/// area each.
 pub fn tributary(poly: &[P2]) -> Vec<Vec<Piece>> {
     let n = poly.len();
     if n == 3 {
@@ -260,8 +260,7 @@ pub fn tributary(poly: &[P2]) -> Vec<Vec<Piece>> {
         .collect()
 }
 
-/// One-way load distribution of a convex counterclockwise element (an option, probe 11,
-/// docs/elements/ONE_WAY_LOAD.md): strips along local axis 1 (x in the plane), each giving half its
+/// One-way load distribution of a convex counterclockwise element (an option): strips along local axis 1 (x in the plane), each giving half its
 /// load to each end. Along edge k the depth is l / 2 x |sin a|, l the strip's length through the point
 /// and a the angle between the edge and axis 1; an edge along axis 1 carries nothing. The depths add up
 /// to the element's area.
@@ -363,8 +362,7 @@ pub fn moments(pieces: &[Piece], c: f64, d: f64) -> (f64, f64) {
 }
 
 /// Shares of the profile's load on `c..d` at joints `js` along it (positions, sorted, `c` and `d`
-/// included): each stretch between two joints gives half its load to each of them (probe m_L:
-/// also when the load on the stretch is not symmetric).
+/// included): each stretch between two joints gives half its load to each of them.
 pub fn joint_shares(pieces: &[Piece], js: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; js.len()];
     for k in 0..js.len().saturating_sub(1) {
@@ -423,15 +421,14 @@ pub struct Site<'a> {
     pub tol: f64,
 }
 
-/// Load transfer of Membrane floor elements (probe findings 2d and step 6d). Each element's
+/// Load transfer of Membrane floor elements. Each element's
 /// tributary areas (`tributary`) go to its edges; where a beam lies along an edge, that stretch's load
 /// becomes a trapezoidal load on the beam; along a wall, it goes to the wall's joints. The rest (edges
 /// with nothing under them) depends on how many of the element's corners are held up:
 /// - three or more: each stretch between two joints gives half its load to each of them, and a half
-///   that lands on a joint nothing holds up moves on to the nearest held joint of that stretch
-///   (probes m_free, m_L, m_cant);
+///   that lands on a joint nothing holds up moves on to the nearest held joint of that stretch;
 /// - fewer (all held corners on one line, like a panel hanging from one beam): the rest is spread evenly
-///   along the element's beams and walls (probes m_cant2, m_tri, m_hole).
+///   along the element's beams and walls.
 pub fn plan(site: &Site, elements: &[Vec<Vec3>]) -> Result<Plan, String> {
     let tol = site.tol;
     let mut out = Plan::default();
@@ -655,8 +652,8 @@ mod tests {
             .collect()
     }
 
-    /// Along a wall a joint that nothing holds up (a joint on the wall's line that is not one of the wall's: real
-    /// model 02) takes no share: it passes it on to the nearest held joint of the stretch, the total kept.
+    /// Along a wall a joint that nothing holds up (a joint on the wall's line that is not one of the
+    /// wall's) takes no share: it passes it on to the nearest held joint of the stretch, the total kept.
     #[test]
     fn a_joint_on_a_walls_line_that_nothing_holds_takes_no_share() {
         let plane = geom::Plane::flat(
@@ -694,7 +691,7 @@ mod tests {
 
     #[test]
     fn rectangle_gives_trapezoids_and_triangles() {
-        // Probe m_beams: 6 x 4 m at 5 kPa puts 40 kN on each 6 m beam and 20 kN on each 4 m beam.
+        // By statics, 6 x 4 m at 5 kPa puts 40 kN on each 6 m beam and 20 kN on each 4 m beam.
         let poly = [[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]];
         let a = shares(&poly);
         for (got, want) in a.iter().zip([8.0, 4.0, 8.0, 4.0]) {
@@ -762,7 +759,7 @@ mod tests {
 
     #[test]
     fn one_way_spans_along_axis_1() {
-        // Probe 11: 8 x 4 m, axis 1 along the 8 m side: all to the 4 m edges, 16 m2 each, uniform
+        // 8 x 4 m, axis 1 along the 8 m side: all to the 4 m edges, 16 m2 each, uniform
         // 4 m deep; the edges along axis 1 carry nothing.
         let t = one_way_tributary(&[[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [0.0, 4.0]]);
         assert!(t[0].is_empty() && t[2].is_empty(), "{t:?}");
@@ -773,8 +770,8 @@ mod tests {
                 "{t:?}"
             );
         }
-        // Probe 11 F (trapezoid, 37.5 m2: half to each of the two sloping/vertical edges) and H
-        // (triangle: 8 m2 to each edge across axis 1).
+        // A trapezoid (37.5 m2: half to each of the two sloping/vertical edges) and a triangle (8 m2 to
+        // each edge across axis 1).
         for (poly, want) in [
             (
                 vec![[0.0, 0.0], [8.0, 0.0], [7.0, 5.0], [0.0, 5.0]],
@@ -793,7 +790,7 @@ mod tests {
                 assert!((g - w).abs() < 1e-9, "{got:?}");
             }
         }
-        // Turned 30 degrees (probe 11 E in the floor's own axes): the depths add up to the area, and
+        // Turned 30 degrees (in the floor's own axes): the depths add up to the area, and
         // next to a corner of the edge across axis 1 the depth is l / 2 x |sin a|.
         let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
         let rot = |p: [f64; 2]| [c * p[0] + s * p[1], -s * p[0] + c * p[1]];
@@ -813,7 +810,7 @@ mod tests {
 
     #[test]
     fn trapezoid_splits_into_strips() {
-        // Probe m_trap at 5 kPa: 34.38, 20.62, 24.38, 20.62 kN.
+        // By statics at 5 kPa: 34.375, 20.625, 24.375, 20.625 kN.
         let poly = [[0.0, 0.0], [6.0, 0.0], [5.0, 4.0], [1.0, 4.0]];
         let a: Vec<f64> = shares(&poly).iter().map(|x| 5.0 * x).collect();
         for (got, want) in a.iter().zip([34.38, 20.62, 24.38, 20.62]) {
@@ -824,7 +821,7 @@ mod tests {
 
     #[test]
     fn triangle_edges_carry_a_third_each() {
-        // Probe m_tri_b: 20 kN on each of the three beams at 60 kN; m_tri: the peak under the centroid.
+        // 20 kN on each of the three beams at 60 kN; the peak under the centroid.
         let a = shares(&[[0.0, 0.0], [6.0, 0.0], [2.0, 4.0]]);
         for got in &a {
             assert!((got - 4.0).abs() < 1e-12, "{a:?}");
@@ -843,7 +840,7 @@ mod tests {
 
     #[test]
     fn free_edge_goes_half_to_each_end() {
-        // Probe m_L: also when the load on the stretch is not symmetric.
+        // Also when the load on the stretch is not symmetric.
         let p = [Piece {
             s0: 0.0,
             s1: 6.0,

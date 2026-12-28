@@ -7,7 +7,7 @@ const plain = { applied: [], reactions: [], relative_error: 2e-6, residual: 1e-1
 describe("the equilibrium check as the app shows it", () => {
   it("judges the numbers beyond round-off when the results have them", () => {
     const e = judged({ ...plain, error_beyond_roundoff: 1e-13, residual_beyond_roundoff: 1e-14, amplification: 1e5 });
-    expect(e).toEqual({ error: 1e-13, residual: 1e-14, ok: true, amplified: null });
+    expect(e).toEqual({ error: 1e-13, residual: 1e-14, limit: 1e-6, ok: true, amplified: null });
   });
 
   it("judges the plain numbers of results written before the round-off rule", () => {
@@ -25,5 +25,12 @@ describe("the equilibrium check as the app shows it", () => {
     expect(AMPLIFIED).toBeCloseTo(2.8e8, -7);
     expect(at(1.5e8)).toBeNull();
     expect(at(1e9)).toBe(1e9);
+  });
+
+  it("judges against equilibrium.limit when present and falls back to 1e-6 when missing", () => {
+    expect(judged({ ...plain, relative_error: 1.5e-6, residual: 1e-10 }).ok).toBe(false);
+    expect(judged({ ...plain, relative_error: 1.5e-6, residual: 1e-10, limit: 1e-5 }).ok).toBe(true);
+    expect(judged({ ...plain, error_beyond_roundoff: 1.5e-6, residual_beyond_roundoff: 1e-10 }).ok).toBe(false);
+    expect(judged({ ...plain, error_beyond_roundoff: 1.5e-6, residual_beyond_roundoff: 1e-10, limit: 1e-5 }).ok).toBe(true);
   });
 });

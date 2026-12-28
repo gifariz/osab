@@ -1,0 +1,39 @@
+{
+ "version": 5,
+ "title": "Fiber wall under compression and bending",
+ "units": {"force": "kN", "length": "m"},
+ "mesh": "off",
+ "drilling_stiffness": "off",
+ "materials": [
+  {"id": "C", "E": 30000000.0, "nu": 0.2, "nonlinear": {"hysteresis": "concrete", "energy_factor": 0, "points": [[-0.02, -30000.0], [-0.001, -30000.0], [0, 0], [0.001, 0.0], [0.02, 0.0]]}},
+  {"id": "R", "E": 200000000.0, "nu": 0.3, "nonlinear": {"hysteresis": "kinematic", "points": [[-0.05, -400000.0], [-0.002, -400000.0], [0, 0], [0.002, 400000.0], [0.05, 400000.0]]}}
+ ],
+ "sections": [],
+ "area_sections": [
+  {"id": "W", "type": "shell-thin", "material": "C", "thickness": 0.25, "property_type": "wall", "wall_reinforcement": {"vertical": 0.01, "concrete": "C", "steel": "R", "fibers": {"concrete": 7, "steel": 6}, "bars_out_of_concrete": true}}
+ ],
+ "nodes": [
+  {"id": "1", "x": -1.0, "y": 0.0, "z": 0.0},
+  {"id": "2", "x": 1.0, "y": 0.0, "z": 0.0},
+  {"id": "3", "x": 1.0, "y": 0.0, "z": 3.0},
+  {"id": "4", "x": -1.0, "y": 0.0, "z": 3.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"},
+  {"node": "2", "fix": "fixed"},
+  {"node": "3", "fix": ["uy", "rx", "rz"]},
+  {"node": "4", "fix": ["uy", "rx", "rz"]}
+ ],
+ "frames": [],
+ "areas": [
+  {"id": "W", "nodes": ["1", "2", "3", "4"], "section": "W"}
+ ],
+ "load_patterns": [
+  {"id": "N", "node_loads": [{"node": "3", "fz": -750.0}, {"node": "4", "fz": -750.0}]},
+  {"id": "M", "node_loads": [{"node": "3", "fz": -0.5}, {"node": "4", "fz": 0.5}]}
+ ],
+ "load_cases": [
+  {"id": "COMPRESS", "loads": [{"pattern": "N"}], "nonlinear": {}},
+  {"id": "BEND", "loads": [{"pattern": "M"}], "nonlinear": {"continue_from": "COMPRESS", "control": {"type": "displacement", "joint": "4", "dof": "UZ", "target": 0.02}, "events": "on", "tolerance": 1e-09, "save": {"min_steps": 40, "max_steps": 200}}}
+ ]
+}

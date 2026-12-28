@@ -1,5 +1,5 @@
-//! A check before factorizing that the analysis will fit in memory (docs/phases/MEMORY_DESIGN.md,
-//! Part C). The factor's size is known exactly once the equations are ordered; the rest is estimated
+//! A check before factorizing that the analysis will fit in memory.
+//! The factor's size is known exactly once the equations are ordered; the rest is estimated
 //! from the model's sizes. When the total is more than the free memory less a reserve, the analysis
 //! stops with a message instead of filling the memory until the computer stops answering.
 //!
@@ -26,6 +26,9 @@ pub struct MemoryOptions {
     pub fold_piece: Setting<usize>,
     /// Directory of the first spill, or the system temporary directory.
     pub spill_dir: Setting<Option<PathBuf>>,
+    /// Case results the caller still holds while the next are made (the command line writes and frees each
+    /// case on another thread: one); none unless given.
+    pub results_held: Setting<usize>,
 }
 
 impl MemoryOptions {
@@ -117,6 +120,11 @@ pub(crate) fn replay_allowance(memory: &MemoryOptions, resources: Resources) -> 
     })
 }
 
+/// Bytes a case's recovery holds besides its results: a block of
+/// elements at a time, what is worked out for each before it is summed or kept (an element's row sizes and
+/// story terms, its results before they join the case's list), at most 2 kB an element, whatever the threads.
+pub(crate) const RECOVERY_WORK: usize = crate::parallel::BLOCK * 2048;
+
 /// The model's sizes the estimate is made from.
 #[derive(Debug, Clone)]
 pub struct Sizes {
@@ -143,6 +151,69 @@ pub struct Sizes {
     pub parts: usize,
     /// Entries of the stiffness matrix's lower triangle.
     pub matrix_entries: usize,
+    /// Nonlinear static cases (0: none).
+    pub nonlinear: usize,
+    /// Distinct static ends retained for cases after construction stages.
+    pub stage_ends: usize,
+    /// Largest combined allocation of creep histories and retained step results.
+    pub timed: Option<TimeStorage>,
+    /// Whether the run keeps a second copy of the frames and shells for its nonlinear static cases (the
+    /// first-order ones with P-Delta from loads; those with a case's own geometric stiffness).
+    pub first_order: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TimeStorage {
+    pub case: String,
+    pub frame_events: u64,
+    pub saved: u64,
+    /// Bytes of the elements' copies at their present modulus, with strength gain.
+    pub copies: u64,
+}
+impl TimeStorage {
+    pub(crate) fn bytes(&self, values: u64) -> u64 {
+        self.frame_events
+            .saturating_mul(48)
+            .saturating_add(self.saved.saturating_mul(values).saturating_mul(80))
+            .saturating_add(self.copies)
+    }
+
+    /// The end of a refusal's words, when a tenth or more of what the run needs is this memory.
+    fn words(&self, values: u64, needed: u64) -> String {
+        let bytes = self.bytes(values);
+        if bytes < needed / 10 {
+            return String::new();
+        }
+        let (case, gb) = (&self.case, bytes as f64 / GB);
+        match self.saved {
+            0 => format!(
+                ". Staged case {case} takes {gb:.1} GB of it for its time steps: fewer time_steps take less"
+            ),
+            n => format!(
+                ". Staged case {case} takes {gb:.1} GB of it for {n} saved step{}: use save_stages last to \
+                 keep only its end",
+                if n == 1 { "" } else { "s" }
+            ),
+        }
+    }
+}
+impl Sizes {
+    pub(crate) fn result_values(&self) -> usize {
+        6 * self.joints + 9 * self.stations * self.frames + 8 * self.corners
+    }
+}
+
+/// The most expensive stretch of independent direct histories.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Histories {
+    pub at_once: usize,
+    pub per_case: u64,
+}
+
+impl Histories {
+    pub(crate) fn bytes(self) -> u64 {
+        self.per_case.saturating_mul(self.at_once as u64)
+    }
 }
 
 /// The memory an analysis still needs when its equations are ordered, by part, in bytes.
@@ -154,6 +225,7 @@ pub struct Need {
     pub factor: u64,
     pub work: u64,
     pub cases: u64,
+    pub histories: Histories,
     pub modal: u64,
     /// Working out the combinations with a maximum and a minimum: the frame of their results, a
     /// result's maximum and minimum, the pieces being worked on.
@@ -161,6 +233,10 @@ pub struct Need {
     /// Their parts' values, all kept (the store keeps in memory what [`Need::part_allowance`] allows
     /// and writes the rest to a temporary file).
     pub parts: u64,
+    /// A nonlinear static case besides the base and its factor: a tangent's factor and the work of making
+    /// it, the tangent assembled for it, the case's vectors, the frames and shells kept first order (0
+    /// without such cases).
+    pub nonlinear: u64,
 }
 
 impl Need {
@@ -170,7 +246,7 @@ impl Need {
 
     fn of_with(s: &Sizes, memory: &MemoryOptions) -> Need {
         // Values in one case's results: displacements, frame stations, shell corner forces.
-        let values = 6 * s.joints + 9 * s.stations * s.frames + 8 * s.corners;
+        let values = s.result_values();
         // A case's loads and right-hand side; the results on their way, as structures (about ten
         // times their numbers; two at a time: one being worked out, one being handed on).
         let loaded = 8 * s.equations + 48 * s.joints + 96 * s.frames + 216 * s.shells;
@@ -186,7 +262,12 @@ impl Need {
                 as u64,
             factor: 8 * s.factor_entries as u64,
             work: s.work as u64,
-            cases: (s.batch * loaded + 160 * values) as u64,
+            // ... and those the caller still holds (being freed while the next is made).
+            cases: (s.batch * loaded
+                + 160 * values
+                + 80 * values * memory.results_held.or_else(|| 0)
+                + RECOVERY_WORK) as u64,
+            histories: Histories::default(),
             // The iteration's blocks of vectors, and the shapes kept.
             modal: (8 * s.equations * 7 * vectors + 80 * s.modes * s.joints) as u64,
             // The frame of the results of each layout, a combination's maximum and minimum, its two
@@ -198,6 +279,25 @@ impl Need {
                     + 32 * memory.fold_piece().min(values) * s.levels) as u64
             },
             parts: (8 * values * s.parts) as u64,
+            nonlinear: if s.nonlinear == 0 {
+                0
+            } else {
+                let ordinary = (8 * s.factor_entries
+                    + s.work
+                    + 16 * s.matrix_entries
+                    + 8 * 8 * 6 * s.joints
+                    // One additional factor and one view per retained end. Allow for
+                    // both offsets, changed elements and the loads already in place.
+                    + s.stage_ends * (8 * s.factor_entries + loaded + 2 * 48 * s.joints
+                        + 3_500 * s.frames + 16_000 * s.shells)
+                    + if s.first_order {
+                        // A frame's two 12 x 12 matrices and its block, a shell's matrices and block.
+                        3_500 * s.frames + 16_000 * s.shells
+                    } else {
+                        0
+                    }) as u64;
+                ordinary.saturating_add(s.timed.as_ref().map_or(0, |t| t.bytes(values as u64)))
+            },
         }
     }
 
@@ -216,10 +316,22 @@ impl Need {
         }
     }
 
+    /// A nonlinear static case: the base, the base factor and the tangent's factor with its work and the
+    /// tangent, one case's results on their way, the combinations being worked out (0 without such cases).
+    pub fn nonlinear_phase(&self) -> u64 {
+        if self.nonlinear == 0 {
+            0
+        } else {
+            (self.base + self.factor + self.cases + self.combinations)
+                .saturating_add(self.nonlinear)
+        }
+    }
+
     /// The load cases: the base, the factor, the cases loaded together and the results on their way,
     /// the combinations being worked out; the parts' values come on top ([`Need::total`]).
     pub fn cases_phase(&self) -> u64 {
-        self.base + self.factor + self.cases + self.combinations
+        (self.base + self.factor + self.cases + self.combinations)
+            .saturating_add(self.histories.bytes())
     }
 
     /// The most memory of a phase besides the parts' values (they are held during the cases only).
@@ -227,6 +339,7 @@ impl Need {
         self.factorizing()
             .max(self.modal_phase())
             .max(self.cases_phase())
+            .max(self.nonlinear_phase())
     }
 
     /// Bytes of the parts' values kept in memory: as given ([`set_part_store`]), else what may be used
@@ -255,7 +368,7 @@ impl Need {
 
     fn peak(&self, allowance: u64) -> u64 {
         self.fixed()
-            .max(self.cases_phase() + self.parts.min(allowance))
+            .max(self.cases_phase().saturating_add(self.parts.min(allowance)))
     }
 
     /// One line for the timing report.
@@ -266,11 +379,19 @@ impl Need {
     fn describe_with(&self, free: Option<u64>, memory: &MemoryOptions) -> String {
         let gb = |b: u64| b as f64 / GB;
         let kept = self.parts.min(self.allowance(free, memory));
+        let histories = if self.histories.at_once == 0 {
+            String::new()
+        } else {
+            format!(
+                "\n  direct histories at peak: {} at once, {} bytes per case",
+                self.histories.at_once, self.histories.per_case
+            )
+        };
         format!(
             "memory needed, GB: held before the factor {:.2}, factor {:.2}, factorizing work {:.2}, \
              cases {:.2}, modal {:.2}, combinations {:.2}, their parts {:.2} ({:.2} of it in memory, \
              the rest in a file)\n  by phase, GB: factorizing {:.2}, modal {:.2}, cases {:.2}; \
-             {:.2} at most, {} free",
+             {:.2} at most, {} free{histories}",
             gb(self.base),
             gb(self.factor),
             gb(self.work),
@@ -281,7 +402,7 @@ impl Need {
             gb(kept),
             gb(self.factorizing()),
             gb(self.modal_phase()),
-            gb(self.cases_phase() + kept),
+            gb(self.cases_phase().saturating_add(kept)),
             gb(self.peak(self.allowance(free, memory))),
             free.map_or("unknown".to_string(), |f| format!("{:.2}", gb(f)))
         )
@@ -296,6 +417,9 @@ pub struct Plan {
     pub threads: usize,
     pub batch: usize,
     pub part_allowance: u64,
+    /// Preserve the serial damping budget even when the histories reduce the combination store.
+    pub(crate) woodbury_limit: usize,
+    pub(crate) history_limit: usize,
 }
 
 /// The plan chosen for a run, what it needs, and what would have been fastest.
@@ -335,6 +459,7 @@ pub fn plan(
         equations,
         available(),
         &MemoryOptions::default(),
+        |_, _| Histories::default(),
     )
 }
 
@@ -354,6 +479,7 @@ pub(crate) fn plan_with(
     equations: usize,
     free: Option<u64>,
     memory: &MemoryOptions,
+    histories: impl Fn(usize, u64) -> Histories,
 ) -> Result<Estimate, Error> {
     let threads = threads.max(1);
     let given = memory.batch.or_else(|| BATCH.load(Relaxed));
@@ -375,16 +501,29 @@ pub(crate) fn plan_with(
         .into_iter()
         .flat_map(|t| batches.iter().map(move |&b| (t, b)))
         .collect();
+    let damping = |need: Need| {
+        let serial = Need {
+            histories: Histories::default(),
+            ..need
+        };
+        usize::try_from(serial.allowance(free, memory))
+            .unwrap_or(usize::MAX)
+            .max(64 << 20)
+    };
     let need_of = |&(t, b): &(usize, usize)| {
         let mut s = sizes.clone();
         s.work = work(t);
         s.batch = b;
-        Need::of_with(&s, memory)
+        let mut need = Need::of_with(&s, memory);
+        need.histories = histories(damping(need), need.cases_phase());
+        need
     };
     let made = |(t, b): (usize, usize), need: Need| Plan {
         threads: t,
         batch: b,
         part_allowance: need.allowance(free, memory),
+        woodbury_limit: damping(need),
+        history_limit: need.histories.at_once,
     };
     let first = need_of(&tries[0]);
     let fastest = made(tries[0], first);
@@ -412,6 +551,9 @@ pub(crate) fn plan_with(
         return Ok(estimate(smallest, need));
     }
     Err(Error::TooBigForMemory {
+        stages: sizes.timed.as_ref().map_or_else(String::new, |t| {
+            t.words(sizes.result_values() as u64, need.fixed())
+        }),
         needed: need.fixed() as f64 / GB,
         free: free as f64 / GB,
         factor: need.factor as f64 / GB,
@@ -505,6 +647,10 @@ mod tests {
             layouts: 1,
             parts: 85,
             matrix_entries: 7_000_000,
+            nonlinear: 0,
+            stage_ends: 0,
+            timed: None,
+            first_order: false,
         }
     }
 
@@ -533,6 +679,7 @@ mod tests {
                 600_000,
                 Some(free),
                 &MemoryOptions::default(),
+                |_, _| Histories::default(),
             )
         };
         let free = |bytes: u64| bytes + (bytes / 9).max(1 << 30) + 1;
@@ -567,7 +714,17 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // Free memory not known: the fastest plan.
-        let e = plan_with(&s, work, 8, 32, 600_000, None, &MemoryOptions::default()).unwrap();
+        let e = plan_with(
+            &s,
+            work,
+            8,
+            32,
+            600_000,
+            None,
+            &MemoryOptions::default(),
+            |_, _| Histories::default(),
+        )
+        .unwrap();
         assert_eq!((e.plan.threads, e.plan.batch), (8, 32));
     }
 
@@ -592,6 +749,20 @@ mod tests {
             n.cases_phase(),
             n.base + n.factor + n.cases + n.combinations
         );
+        // The recovery's block of elements: 32 MB, the same on any number of threads.
+        assert_eq!(RECOVERY_WORK, 16_384 * 2048);
+        let without_cases = Need::of(&Sizes {
+            batch: 0,
+            ..s.clone()
+        })
+        .cases;
+        assert_eq!(without_cases, 160 * 4_790_000 + RECOVERY_WORK as u64);
+        // A case the caller still holds while the next is made: one more result as structures.
+        let held = MemoryOptions {
+            results_held: Setting::Value(1),
+            ..MemoryOptions::default()
+        };
+        assert_eq!(Need::of_with(&s, &held).cases, n.cases + 80 * 4_790_000);
         assert_eq!(
             n.fixed(),
             n.factorizing().max(n.modal_phase()).max(n.cases_phase())
@@ -609,5 +780,62 @@ mod tests {
         assert_eq!(n.total(), n.fixed().max(n.cases_phase() + n.parts));
         set_part_store(None);
         assert!(n.describe(Some(17 << 30)).contains("17.00 free"));
+        assert_eq!(n.nonlinear_phase(), 0);
+    }
+
+    #[test]
+    fn retained_stage_ends_each_hold_a_view_and_factor() {
+        let s = Sizes {
+            nonlinear: 1,
+            ..sizes()
+        };
+        let base = Need::of(&s).nonlinear;
+        let extra = |stage_ends| {
+            Need::of(&Sizes {
+                stage_ends,
+                ..s.clone()
+            })
+            .nonlinear
+                - base
+        };
+        assert!(extra(1) > 8 * s.factor_entries as u64);
+        assert_eq!(extra(2), 2 * extra(1));
+    }
+
+    #[test]
+    fn a_nonlinear_case_holds_a_tangent_factor_beside_the_base() {
+        let s = Sizes {
+            work: 2 << 30,
+            batch: 32,
+            nonlinear: 3,
+            ..sizes()
+        };
+        let n = Need::of(&s);
+        // The tangent's factor, its work, the tangent assembled, the case's vectors.
+        assert_eq!(
+            n.nonlinear,
+            4_800_000_000 + (2 << 30) + 16 * 7_000_000 + 8 * 8 * 6 * 100_000
+        );
+        assert_eq!(
+            n.nonlinear_phase(),
+            n.base + n.factor + n.nonlinear + n.cases + n.combinations
+        );
+        assert_eq!(n.fixed(), n.nonlinear_phase());
+        // Without nonlinear cases the plan's need is as before.
+        let without = Need::of(&Sizes {
+            nonlinear: 0,
+            ..s.clone()
+        });
+        assert_eq!(without.nonlinear, 0);
+        assert!(without.fixed() < n.fixed());
+        // With P-Delta from loads the frames and shells are kept a second time, first order.
+        let first = Need::of(&Sizes {
+            first_order: true,
+            ..s
+        });
+        assert_eq!(
+            first.nonlinear,
+            n.nonlinear + 3_500 * 10_000 + 16_000 * 100_000
+        );
     }
 }

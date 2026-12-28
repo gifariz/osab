@@ -7,7 +7,6 @@ of end sections with I33 x 0.5 (their modifiers count). N3: a fixed-fixed beam 8
 m at both ends (EI33 cubic), R2 between. Cases: tip forces and moments in every direction, a uniform and a
 point load, self weight; the modal case (half of each frame's mass at its tip: 21 periods). Hand: closed-form
 flexibility integrals of the manual's variation ((EI)^(1/n) linear, A, shear areas and J linear), the
-flexibility method for the fixed beam, reactions by statics (`checks/make_nonprismatic_benchmarks.py`).
-Reference: the nonprismatic probe's sub-models (`checks/probe_data/nonprismatic`).
+flexibility method for the fixed beam, reactions by statics.
 
 Reference files: `hand.json` (675 values).

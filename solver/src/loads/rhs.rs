@@ -14,6 +14,21 @@ pub(crate) struct CarriedForces {
     pub(crate) total: Vec<f64>,
 }
 
+/// A member's fixed-end forces `fef` as its joints get them, in global axes. Released end forces are zero: the
+/// element passes the condensed ones on.
+pub(crate) fn at_joints(el: &Elem, fef: &[f64; 12]) -> [f64; 12] {
+    let fef = if el.rel.contains(&true) && !frame::hinged_inside(&el.props, &el.rel) {
+        frame::condense(&el.k_full, fef, &el.rel).1
+    } else {
+        *fef
+    };
+    let mut g = axes::vec12_to_global(&el.axes, &fef);
+    if let Some(arms) = &el.arms {
+        crate::arms::to_joints(&mut g, arms);
+    }
+    g
+}
+
 pub(crate) fn carried_forces(
     elems: &[Elem],
     ties: &Ties,
@@ -34,16 +49,7 @@ pub(crate) fn carried_forces(
     }
     let joint = total.clone();
     for (el, fef) in elems.iter().zip(&loaded.fixed) {
-        // Released end forces are zero: the element passes the condensed fixed-end forces on.
-        let fef = if el.rel.contains(&true) && !frame::hinged_inside(&el.props, &el.rel) {
-            frame::condense(&el.k_full, fef, &el.rel).1
-        } else {
-            *fef
-        };
-        let mut g = axes::vec12_to_global(&el.axes, &fef);
-        if let Some(arms) = &el.arms {
-            crate::arms::to_joints(&mut g, arms);
-        }
+        let g = at_joints(el, fef);
         for (s, &n) in el.nodes.iter().enumerate() {
             for (c, fc) in ties.carried(n, &g[s * NDF..s * NDF + NDF]) {
                 for (d, v) in fc.iter().enumerate() {

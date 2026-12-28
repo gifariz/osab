@@ -85,3 +85,28 @@ fn membrane_walls_stay_one_element_tied_by_edge_constraints() {
     assert_eq!(m.model.edge_constraints.len(), 3);
     assert!(m.model.edge_constraints.iter().all(|e| e.area.0 == "W1"));
 }
+
+#[test]
+fn edge_constraints_off_leave_the_joints_loose_and_list_them() {
+    let mut model = floor_on_wall("membrane");
+    model.edge_ties = osab_solver::model::EdgeTies::Off;
+    let m = osab_mesh::mesh(&model).unwrap();
+    assert!(m.model.edge_constraints.is_empty());
+    let warning = m
+        .notes
+        .iter()
+        .find(|n| n.starts_with("Warning: edge constraints are off"))
+        .expect("the loose joints are listed");
+    assert!(warning.contains(": 3 joints"), "{warning}");
+    // The load still reaches the supports, through the floor's corners and the columns.
+    let r = osab_engine::run(&model).unwrap();
+    let fz: f64 = r.cases[0].reactions.iter().map(|x| x.values.fz).sum();
+    assert!((fz - 160.0).abs() < 1e-8, "{fz}");
+    let on = osab_engine::run(&floor_on_wall("membrane")).unwrap();
+    let mid = |r: &osab_solver::results::Results| {
+        let d = &r.cases[0].displacements;
+        d.iter().map(|x| x.values.uz).fold(0.0f64, f64::min)
+    };
+    // Loose, the floor's edge over the wall sags more.
+    assert!(mid(&r) < mid(&on), "{} {}", mid(&r), mid(&on));
+}

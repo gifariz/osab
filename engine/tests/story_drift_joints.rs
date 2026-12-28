@@ -1,11 +1,11 @@
-//! Which joints the story drifts are taken over (real models 09 and 10):
+//! Which joints the story drifts are taken over (real models):
 //! - a joint that nothing reaches stands still, so it is left out on either side: above a moving joint its
 //!   drift would be only that joint's motion over the height (09: one loose joint gave each case's largest
 //!   drift, up to 41 times the other joints' largest), and under one, likewise;
 //! - a frame going down from a joint gives it a joint below only when its lower end is at the level below or
 //!   lower: a ramp's foot partway down the story is no joint below (10: the displacements give
 //!   that pair 18 times its story's drift);
-//! - a joint with nothing else but a rigid diaphragm moves with it and keeps its drift (not measured).
+//! - a joint with nothing else but a rigid diaphragm moves with it and keeps its drift.
 
 use osab_solver::Model;
 use serde_json::{json, Value};

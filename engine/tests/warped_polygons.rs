@@ -189,7 +189,7 @@ fn a_warped_opening_is_refused() {
 }
 
 /// A quad off its plane by no more than the joining distance (1 mm) is meshed as if flat
-/// (docs/phases/WARPED_SHELL_STUDY.md); more than that, it stays one warped element.
+///; more than that, it stays one warped element.
 #[test]
 fn a_quad_warped_by_a_hair_is_meshed() {
     let quad = |lift: f64| -> Model {

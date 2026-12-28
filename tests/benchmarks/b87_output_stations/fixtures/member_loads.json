@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "title": "ST member loads",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "MAT",
+      "E": 24000000,
+      "nu": 0.25,
+      "weight": 0
+    }
+  ],
+  "sections": [
+    {
+      "id": "ST_RECT",
+      "A": 0.12,
+      "I22": 0.0008999999999999999,
+      "I33": 0.0016000000000000005,
+      "J": 0.0019438505859374995,
+      "depth": 0.4,
+      "width": 0.3,
+      "As2": 0.09999999999999999,
+      "As3": 0.09999999999999999
+    }
+  ],
+  "nodes": [
+    {
+      "id": "1",
+      "x": 0.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "2",
+      "x": 8.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "3",
+      "x": 0.0,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "4",
+      "x": 8.0,
+      "y": 2.2,
+      "z": 3.0
+    },
+    {
+      "id": "5",
+      "x": 0.0,
+      "y": 3.3,
+      "z": 3.0
+    },
+    {
+      "id": "6",
+      "x": 8.0,
+      "y": 3.3,
+      "z": 3.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "1",
+      "fix": "fixed"
+    },
+    {
+      "node": "3",
+      "fix": "fixed"
+    },
+    {
+      "node": "5",
+      "fix": "fixed"
+    }
+  ],
+  "frames": [
+    {
+      "id": "B1",
+      "type": "frame",
+      "nodes": [
+        "1",
+        "2"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 3
+      }
+    },
+    {
+      "id": "B2",
+      "type": "frame",
+      "nodes": [
+        "3",
+        "4"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 3
+      }
+    },
+    {
+      "id": "B3",
+      "type": "frame",
+      "nodes": [
+        "5",
+        "6"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 3
+      }
+    }
+  ],
+  "load_patterns": [
+    {
+      "id": "A",
+      "type": "other",
+      "node_loads": [
+        {
+          "node": "2",
+          "fx": 6.0,
+          "fz": -3.0
+        },
+        {
+          "node": "4",
+          "fx": 6.0,
+          "fz": -3.0
+        },
+        {
+          "node": "6",
+          "fx": 6.0,
+          "fz": -3.0
+        }
+      ],
+      "frame_loads": [
+        {
+          "frame": "B1",
+          "dir": "Z",
+          "type": "point",
+          "p": -17.0,
+          "at": 2.1
+        },
+        {
+          "frame": "B2",
+          "dir": "Z",
+          "type": "uniform",
+          "w": -4,
+          "from": 1.2,
+          "to": 5.8
+        },
+        {
+          "frame": "B3",
+          "dir": "Z",
+          "type": "point",
+          "p": -17.0,
+          "at": 4.0
+        }
+      ],
+      "self_weight": 0
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "A",
+      "loads": [
+        {
+          "pattern": "A",
+          "scale": 1
+        }
+      ]
+    }
+  ],
+  "mesh": "off",
+  "on_instability": "stop"
+}

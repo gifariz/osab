@@ -1,7 +1,9 @@
 // Response spectrum functions and cases: reading them from a file and the Define dialogs' edits. The
 // analysis itself (and a code function's points) is the solver's.
 
+import { isModal, modalCases } from "./caseSet";
 import { EditError, caseAndComboIds, checkNewId, combosUsing, renameNotRun } from "./ops";
+import { asWritten, listAsWritten } from "./readBack";
 import {
   ASCE722_SITE_CLASSES,
   DIRECTIONAL_COMBINATIONS,
@@ -87,6 +89,7 @@ export function readSpectrumCase(raw: Record<string, unknown>): SpectrumCase {
   if (dc) c.directional_combination = dc;
   if (raw.abs_factor !== undefined && raw.abs_factor !== null) c.abs_factor = num(raw.abs_factor);
   if (num(raw.eccentricity)) c.eccentricity = num(raw.eccentricity);
+  if (raw.modal !== undefined && raw.modal !== null) c.modal = String(raw.modal);
   return c;
 }
 
@@ -166,12 +169,13 @@ export function setSpectrumFunction(m: Model, oldId: Id | null, f: SpectrumFunct
   if (i >= 0) list[i] = clean;
   else list.push(clean);
   if (oldId !== null && oldId !== id) for (const c of model.spectrum_cases ?? []) for (const l of c.loads) if (l.function === oldId) l.function = id;
+  if (oldId !== null && oldId !== id) for (const s of model.record_sets ?? []) if (s.target.function === oldId) s.target.function = id;
   return model;
 }
 
 /** Deletes a spectrum function; refused while a spectrum case uses it. */
 export function deleteSpectrumFunction(m: Model, id: Id): Model {
-  const users = casesUsingFunction(m, id);
+  const users = [...casesUsingFunction(m, id), ...(m.record_sets ?? []).filter((s) => s.target.function === id).map((s) => s.id)];
   if (users.length) throw new EditError("err.functionInCase", { id, list: users.join(", ") });
   const model = structuredClone(m);
   model.spectrum_functions = functionsOf(model).filter((f) => f.id !== id);
@@ -190,6 +194,7 @@ function cleanCase(c: SpectrumCase): SpectrumCase {
   if (c.directional_combination && c.directional_combination !== "srss") out.directional_combination = c.directional_combination;
   if (out.directional_combination === "absolute") out.abs_factor = c.abs_factor ?? 1;
   if (c.eccentricity) out.eccentricity = c.eccentricity;
+  if (c.modal !== undefined) out.modal = c.modal;
   return out;
 }
 
@@ -200,7 +205,15 @@ function cleanCase(c: SpectrumCase): SpectrumCase {
 export function setSpectrumCase(m: Model, oldId: Id | null, c: SpectrumCase): Model {
   const id = c.id.trim();
   checkNewId(caseAndComboIds(m), oldId, id, "case");
-  if (m.modal?.id === id) throw new EditError("err.modalName", { id });
+  if (isModal(m, id)) throw new EditError("err.modalName", { id });
+  if (c.modal !== undefined && !isModal(m, c.modal)) throw new EditError("err.unknownModal", { id: c.modal });
+  const mc = c.modal !== undefined ? modalCases(m).find((x) => x.id === c.modal) : modalCases(m)[0];
+  if (mc?.stiffness_from !== undefined) {
+    const target = m.load_cases.find((x) => x.id === mc.stiffness_from);
+    if (target?.nonlinear) {
+      throw new EditError("err.spectrumModalNl", { id, mc: mc.id, named: target.id });
+    }
+  }
   if (!c.loads.length) throw new EditError("err.spectrumNoLoads");
   for (const l of c.loads) {
     if (!functionsOf(m).some((f) => f.id === l.function)) throw new EditError("err.unknownFunction", { id: l.function });
@@ -220,11 +233,14 @@ export function setSpectrumCase(m: Model, oldId: Id | null, c: SpectrumCase): Mo
   const list = (model.spectrum_cases ??= []);
   const clean = cleanCase({ ...c, id });
   const i = oldId === null ? -1 : list.findIndex((x) => x.id === oldId);
-  if (i >= 0) list[i] = clean;
+  if (i >= 0) {
+    clean.loads = listAsWritten(list[i].loads, clean.loads, { angle: 0 });
+    list[i] = asWritten(list[i], clean, { damping: 0.05, modal_combination: "cqc", directional_combination: "srss", abs_factor: 1, eccentricity: 0 });
+  }
   else list.push(clean);
   if (oldId !== null && oldId !== id) for (const k of model.load_combinations) for (const it of k.items) if (it.case === oldId) it.case = id;
   if (oldId !== null && oldId !== id) renameNotRun(model, oldId, id);
-  if (!model.modal) model.modal = { id: "Modal", modes: DEFAULT_MODES };
+  if (!modalCases(model).length) model.modal = { id: "Modal", modes: DEFAULT_MODES };
   return model;
 }
 

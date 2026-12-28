@@ -36,14 +36,25 @@ pub fn make_with_mesher(
     if todo.is_empty() {
         return Ok(0);
     }
+    if let Some(&k) = todo.iter().find(|&&k| {
+        let entry = &stored.cases()[k];
+        !(entry.keeps(kind_name(kind)) || (kind == Kind::Primary && entry.keeps("components")))
+    }) {
+        return Err(format!(
+            "case {}: {} was not selected in output.envelopes",
+            stored.cases()[k].name(),
+            kind_name(kind)
+        ));
+    }
     // A cracked case's kinds are made by its run (with its cracked stiffness) and all stored: one missing was
     // lost (its block cut short or its index line gone), and its displacements with the model's stiffness would
     // give other numbers.
-    if let Some(&k) = todo.iter().find(|&&k| stored.cases()[k].cracked) {
+    if let Some(&k) = todo.iter().find(|&&k| stored.cases()[k].made_by_run()) {
         return Err(format!(
-            "case {}: its stored {} are missing (the folder is damaged); a cracked case's results are made by its run only: run the analysis again",
+            "case {}: its stored {} are missing (the folder is damaged); {}: run the analysis again",
             stored.cases()[k].name(),
-            kind_name(kind)
+            kind_name(kind),
+            stored.cases()[k].made_by_run_only()
         ));
     }
     if todo
@@ -89,6 +100,7 @@ fn replay_kind(mesher: &dyn Mesher, stored: &mut Stored, kind: Kind) -> Result<u
     let model = stored.run_model()?;
     let pdelta = stored.run_state()?;
     let modes = stored.mode_states()?;
+    let other_modes = stored.other_mode_states()?;
     let torques = stored.torques()?;
     // A second reader for the displacements while the first stores.
     let reader = Stored::open(stored.dir())?;
@@ -100,36 +112,45 @@ fn replay_kind(mesher: &dyn Mesher, stored: &mut Stored, kind: Kind) -> Result<u
         .map(|(i, c)| (c.run_id().0, i))
         .collect();
     let displacements = |id: &osab_solver::Id| -> Result<Vec<f64>, osab_solver::Error> {
-        let k = numbers
-            .get(&id.0)
-            .ok_or_else(|| osab_solver::Error::Invalid(format!("{id}: no stored displacements")))?;
-        reader
-            .displacements(*k)
-            .map_err(osab_solver::Error::Invalid)
+        match numbers.get(&id.0) {
+            Some(&k) => reader.displacements(k),
+            // Its own results are its run's; a replay asks for its end for the cases that continue it.
+            None if end_entry(&reader, &id.0).is_some() => reader.end_displacements(&id.0),
+            None => Err(format!("{id}: no stored displacements")),
+        }
+        .map_err(osab_solver::Error::Invalid)
     };
     let replay = Replay {
         kind,
         state: pdelta.as_ref(),
         modes: &modes,
+        other_modes: &other_modes,
         torques: &torques,
         displacements: &displacements,
     };
-    let mut next = 0;
+    // Each entry by its case and step: a folder a run added to lists its kept cases first, then the cases
+    // run then, so the replay's order (the run's) need not be the folder's.
+    let places: HashMap<(String, Option<Value>), usize> = stored
+        .cases()
+        .iter()
+        .enumerate()
+        .map(|(k, c)| ((c.id.clone(), c.step.clone()), k))
+        .collect();
     let mut made = 0;
     crate::replay_with(mesher, &model, replay, &mut |c| {
-        let k = next;
-        next += 1;
-        let entry = stored.cases().get(k).ok_or_else(|| {
-            osab_solver::Error::Invalid("the replay made more cases than the run".into())
-        })?;
-        if entry.id != c.id.0 || entry.step != c.step.map(|s| json!(s)) {
+        let Some(&k) = places.get(&(c.id.0.clone(), c.step.map(|s| json!(s)))) else {
+            // A case with steps comes as one result here; its maximum and minimum are its run's.
+            if end_entry(&reader, &c.id.0).is_some() {
+                return Ok(());
+            }
             return Err(osab_solver::Error::Invalid(format!(
-                "the replay made {} where the run made {}",
-                c.id, entry.id
+                "the replay made {}, which the run did not make",
+                c.id
             )));
-        }
+        };
+        let entry = &stored.cases()[k];
         // A cracked case's kinds are its run's (with its cracked stiffness), never the replay's.
-        if !entry.cracked && !stored.stored(k, kind) {
+        if !entry.made_by_run() && !stored.stored(k, kind) {
             stored
                 .put(k, kind, &c)
                 .map_err(osab_solver::Error::Invalid)?;
@@ -139,6 +160,12 @@ fn replay_kind(mesher: &dyn Mesher, stored: &mut Stored, kind: Kind) -> Result<u
     })
     .map_err(|e| e.to_string())?;
     Ok(made)
+}
+
+/// The first entry of a case with steps.
+fn end_entry(reader: &Stored, id: &str) -> Option<usize> {
+    let of = |c: &super::CaseEntry| c.id == id && c.steps.is_some();
+    reader.cases().iter().position(of)
 }
 
 /// A kind of a case: stored, or worked out, stored and returned. With `primary`, the displacements are
@@ -165,7 +192,7 @@ pub fn get_with_mesher(
                 .ok_or_else(|| format!("{}: not stored", kind_name(kind)))?
         }
     };
-    if kind == Kind::Primary {
+    if kind == Kind::Primary && stored.cases()[case].keeps("primary") {
         let u = stored.displacements(case)?;
         let ids = stored.joint_ids()?;
         let d: Vec<Value> = ids

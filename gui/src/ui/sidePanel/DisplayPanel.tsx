@@ -1,35 +1,60 @@
 import { useState } from "react";
 
-import { t, type Key } from "../../i18n";
+import { t, tn, type Key } from "../../i18n";
 import { COMPONENTS, SHELL_VIEWS, type Component, type ShellView } from "../../model/types";
-import { caseOf, crackedBars } from "../../scene/buildResultsScene";
+import { modalResultsFor, modalResultsOf } from "../../model/caseSet";
+import { caseOf, crackedBars, isLargeDisplacementCase, swingable } from "../../scene/buildResultsScene";
 import { fmt } from "../../scene/format";
 import { frameQuantity, shellQuantity } from "../../units/format";
 import type { Quantity } from "../../units/units";
 import { useUnits } from "../../units/useUnits";
 import { useStore, type DisplayMode } from "../../state/store";
+import { isDeformedMode, type HingeBandSource } from "../../state/slices/display";
+import { usePrefs } from "../../state/prefs";
 import { judged } from "../../model/equilibrium";
+import { caseStatus } from "../../model/caseStatus";
+import { statusText } from "../caseStatus";
 import { ResultCasePicker } from "../ResultCasePicker";
+import { playable } from "../../model/historyPlayback";
+import { HistoryPlayback } from "./HistoryPlayback";
+import { accStatusLabel } from "../../scene/acceptanceWords";
 
 export function DisplayPanel() {
+  const model = useStore((s) => s.model);
   const results = useStore((s) => s.results);
   const display = useStore((s) => s.display);
   const setDisplay = useStore((s) => s.setDisplay);
+  const acceptance = useStore((s) => s.acceptance);
   const messages = useStore((s) => s.messages);
+  const showUndeformed = usePrefs((p) => p.showUndeformed);
+  const cubicCurve = usePrefs((p) => p.cubicCurve);
   const U = useUnits();
   const c = results ? caseOf(results, display.caseId) : undefined;
+  const largeDeformed = display.mode === "deformed" && isLargeDisplacementCase(model, c?.id ?? display.caseId);
+  // Show values: the view's, and the choice kept for new windows.
+  const showValues = (on: boolean) => {
+    setDisplay({ showValues: on });
+    usePrefs.getState().set({ showValues: on });
+  };
   const hasShells = !!results?.cases.some((rc) => rc.shells?.length || rc.has_shells);
+  const hasHingesOrBands =
+    model.frames.some((f) => !!f.hinges?.length) ||
+    (model.link_properties ?? []).some((p) => p.nonlinear && Object.values(p.nonlinear).some((l) => "limits" in l && !!l.limits && Object.keys(l.limits).length > 0)) ||
+    model.materials.some((mat) => mat.nonlinear?.limits && Object.keys(mat.nonlinear.limits).length > 0) ||
+    !!acceptance?.bands?.length;
   const modes: [DisplayMode, Key][] = [
     ["model", "side.modeModel"],
     ["deformed", "side.modeDeformed"],
     ["forces", "side.modeForces"],
     ...(hasShells ? ([["shells", "side.modeShells"]] as [DisplayMode, Key][]) : []),
-    ...((hasShells || !!useStore.getState().model.cracking?.crack_beams) && useStore.getState().model.load_cases.some((lc) => lc.cracked)
+    ...((hasShells || !!model.cracking?.crack_beams) && model.load_cases.some((lc) => lc.cracked)
       ? ([["cracked", "side.modeCracked"]] as [DisplayMode, Key][])
       : []),
     ["reactions", "side.modeReactions"],
+    ...(hasHingesOrBands ? ([["hinges", "side.modeHinges"]] as [DisplayMode, Key][]) : []),
     ...(results?.cases.some((rc) => rc.lateral_loads?.length) ? ([["lateral", "side.modeLateral"]] as [DisplayMode, Key][]) : []),
     ...(results?.modal ? ([["modes", "side.modeModes"]] as [DisplayMode, Key][]) : []),
+    ...(results?.buckling?.length ? ([["buckling", "side.modeBuckling"]] as [DisplayMode, Key][]) : []),
   ];
   const shellUnit = (v: ShellView) => U.label(shellQuantity(v));
   const unit = (comp: Component) => U.label(frameQuantity(comp));
@@ -37,7 +62,7 @@ export function DisplayPanel() {
     <>
       {results && (
         <section className="panel">
-          {display.mode !== "modes" && <ResultCasePicker results={results} />}
+          {display.mode !== "modes" && display.mode !== "buckling" && <ResultCasePicker results={results} />}
           <div className="radio-list">
             {modes.map(([m, label]) => (
               <label key={m}>
@@ -45,6 +70,47 @@ export function DisplayPanel() {
               </label>
             ))}
           </div>
+          {display.mode === "hinges" && !!acceptance?.bands?.length && (
+            <label className="row">
+              <span>{t("side.hingeSource")}</span>
+              <select
+                aria-label={t("side.hingeSource")}
+                data-testid="hinge-band-select"
+                value={display.hingeBand ? JSON.stringify(display.hingeBand) : ""}
+                onChange={(e) => setDisplay({ hingeBand: e.target.value ? (JSON.parse(e.target.value) as HingeBandSource) : null })}
+              >
+                <option value="">{t("hinge.sourceCase")}</option>
+                {acceptance.bands.flatMap((rs) => {
+                  if (rs.status !== "ok") {
+                    const val = JSON.stringify({ over: rs.over, stat: "mean" } satisfies HingeBandSource);
+                    return [<option key={val} value={val}>{`${rs.over} (${accStatusLabel(rs.status)})`}</option>];
+                  }
+                  const stats: ("mean" | "max")[] = [];
+                  const recs: string[] = [];
+                  for (const cb of rs.components ?? []) {
+                    for (const sb of cb.set) {
+                      if (!stats.includes(sb.statistic)) stats.push(sb.statistic);
+                    }
+                    for (const rb of cb.records) {
+                      if (!recs.includes(rb.case)) recs.push(rb.case);
+                    }
+                  }
+                  const statOpts = (["mean", "max"] as const)
+                    .filter((s) => stats.includes(s))
+                    .map((s) => {
+                      const val = JSON.stringify({ over: rs.over, stat: s } satisfies HingeBandSource);
+                      const label = `${rs.over} — ${t(s === "mean" ? "acc.stat.mean" : "acc.stat.max")}`;
+                      return <option key={val} value={val}>{label}</option>;
+                    });
+                  const recOpts = recs.map((rid) => {
+                    const val = JSON.stringify({ over: rs.over, record: rid } satisfies HingeBandSource);
+                    return <option key={val} value={val}>{`${rs.over} — ${rid}`}</option>;
+                  });
+                  return [...statOpts, ...recOpts];
+                })}
+              </select>
+            </label>
+          )}
           {display.mode === "forces" && (
             <>
               <label className="row">
@@ -58,7 +124,7 @@ export function DisplayPanel() {
                 </select>
               </label>
               <label className="check">
-                <input type="checkbox" checked={display.showValues} onChange={(e) => setDisplay({ showValues: e.target.checked })} /> {t("side.showValues")}
+                <input type="checkbox" checked={display.showValues} onChange={(e) => showValues(e.target.checked)} /> {t("side.showValues")}
               </label>
               <p className="hint note">{t("side.units", { unit: unit(display.component) })}</p>
               <p className="hint">{t("side.forcesHint")}</p>
@@ -80,7 +146,7 @@ export function DisplayPanel() {
                 <input type="checkbox" checked={display.averaged} onChange={(e) => setDisplay({ averaged: e.target.checked })} /> {t("side.averaged")}
               </label>
               <label className="check">
-                <input type="checkbox" checked={display.showValues} onChange={(e) => setDisplay({ showValues: e.target.checked })} /> {t("side.showValues")}
+                <input type="checkbox" checked={display.showValues} onChange={(e) => showValues(e.target.checked)} /> {t("side.showValues")}
               </label>
               <ContourRangeField key={display.shellComponent} quantity={shellQuantity(display.shellComponent)} range={display.contourRange} onChange={(contourRange) => setDisplay({ contourRange })} />
               <p className="hint note">{t("side.units", { unit: shellUnit(display.shellComponent) })}</p>
@@ -135,10 +201,25 @@ export function DisplayPanel() {
           )}
           {display.mode === "modes" && results?.modal && (
             <>
+              {modalResultsOf(results).length > 1 && (
+                <label className="row">
+                  <span>{t("side.modeCase")}</span>
+                  <select aria-label={t("side.modeCase")} value={modalResultsFor(results, display.modeCase)?.id} onChange={(e) => setDisplay({ modeCase: e.target.value === results.modal!.id ? null : e.target.value, modeNumber: 1 })}>
+                    {modalResultsOf(results).map((mr) => {
+                      const s = caseStatus(model, results, mr.id);
+                      return (
+                        <option key={mr.id} value={mr.id}>
+                          {s.kind === "finished" ? mr.id : `${mr.id} (${statusText(s)})`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              )}
               <label className="row">
                 <span>{t("side.mode")}</span>
                 <select aria-label={t("side.modeSelect")} value={display.modeNumber} onChange={(e) => setDisplay({ modeNumber: Number(e.target.value) })}>
-                  {results.modal.modes.map((md) => (
+                  {(modalResultsFor(results, display.modeCase) ?? results.modal).modes.map((md) => (
                     <option key={md.mode} value={md.mode}>
                       {md.static_mode ? t("side.modeStatic", { n: md.mode }) : t("side.modeOption", { n: md.mode, T: fmt(md.period, 0, 4) })}
                     </option>
@@ -150,7 +231,39 @@ export function DisplayPanel() {
               </label>
             </>
           )}
-          {display.mode === "deformed" && useStore.getState().model.areas.length > 0 && (
+          {display.mode === "buckling" && results.buckling?.length && (
+            <>
+              <label className="row">
+                <span>{t("side.bucklingCase")}</span>
+                <select aria-label={t("side.bucklingCase")} value={display.bucklingCase ?? results.buckling[0].id} onChange={(e) => setDisplay({ bucklingCase: e.target.value, bucklingMode: 1 })}>
+                  {results.buckling.map((b) => {
+                    const s = caseStatus(model, results, b.id);
+                    return (
+                      <option key={b.id} value={b.id}>
+                        {s.kind === "finished" ? b.id : `${b.id} (${statusText(s)})`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+              <label className="row">
+                <span>{t("side.mode")}</span>
+                <select aria-label={t("side.bucklingMode")} value={display.bucklingMode} onChange={(e) => setDisplay({ bucklingMode: Number(e.target.value) })}>
+                  {(results.buckling.find((b) => b.id === display.bucklingCase) ?? results.buckling[0]).modes.map((md) => (
+                    <option key={md.mode} value={md.mode}>
+                      {t("side.bucklingOption", { n: md.mode, f: fmt(md.factor, 0, 4) })}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={display.animate} onChange={(e) => setDisplay({ animate: e.target.checked })} /> {t("side.animate")}
+              </label>
+              <p className="hint">{t("side.bucklingHint")}</p>
+            </>
+          )}
+          {/* Area contours: a deformed shape's displacements, or a mode's or buckled shape's own values. */}
+          {(display.mode === "deformed" || display.mode === "modes" || display.mode === "buckling") && useStore.getState().model.areas.length > 0 && (
             <>
               <label className="row">
                 <span>{t("side.deformedContour")}</span>
@@ -164,13 +277,44 @@ export function DisplayPanel() {
                 </select>
               </label>
               {display.deformedContour !== "none" && (
-                <ContourRangeField key={display.deformedContour} quantity="displacement" range={display.contourRange} onChange={(contourRange) => setDisplay({ contourRange })} />
+                <ContourRangeField key={`${display.mode}|${display.deformedContour}`} quantity={display.mode === "deformed" ? "displacement" : null} range={display.contourRange} onChange={(contourRange) => setDisplay({ contourRange })} />
               )}
+              {display.deformedContour !== "none" && display.mode !== "deformed" && <p className="hint">{t("side.shapeContourHint")}</p>}
             </>
           )}
-          {(display.mode === "deformed" || display.mode === "forces" || display.mode === "modes") && (
+          {(display.mode === "deformed" || display.mode === "forces" || display.mode === "modes" || display.mode === "buckling") && (
             <ScaleField scale={display.scale} onChange={(scale) => setDisplay({ scale })} />
           )}
+          {isDeformedMode(display.mode) && (
+            <label className="check">
+              <input type="checkbox" checked={showUndeformed} onChange={(e) => usePrefs.getState().set({ showUndeformed: e.target.checked })} /> {t("side.showUndeformed")}
+            </label>
+          )}
+          {isDeformedMode(display.mode) && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!largeDeformed && cubicCurve}
+                disabled={largeDeformed}
+                onChange={(e) => usePrefs.getState().set({ cubicCurve: e.target.checked })}
+              />{" "}
+              {t("side.cubicCurve")}
+            </label>
+          )}
+          {isDeformedMode(display.mode) && largeDeformed && <p className="hint">{t("side.cubicCurveLargeHint")}</p>}
+          {isDeformedMode(display.mode) && !largeDeformed && cubicCurve && <p className="hint">{t("side.cubicCurveHint")}</p>}
+          {/* A deformed shape swings as a mode shape does, when it is one shape; a history case plays its steps. */}
+          {display.mode === "deformed" &&
+            (swingable(c) || playable(c) ? (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={display.animateDeformed} onChange={(e) => setDisplay({ animateDeformed: e.target.checked })} /> {t("side.animate")}
+                </label>
+                {playable(c) && display.animateDeformed && <HistoryPlayback />}
+              </>
+            ) : (
+              c && <p className="hint note">{t("side.noAnimate")}</p>
+            ))}
           {display.mode === "reactions" && (
             <div className="reaction-components" role="group" aria-label={t("side.reactionComponents")}>
               <span>{t("side.reactionComponents")}</span>
@@ -202,6 +346,7 @@ export function DisplayPanel() {
                     {t(eq.ok ? "side.equilibriumOk" : "side.equilibriumBad", {
                       error: eq.error.toExponential(1),
                       residual: eq.residual.toExponential(1),
+                      limit: eq.limit.toExponential(),
                     })}
                   </p>
                   {eq.amplified !== null && <p className="hint note">{t("side.equilibriumAmplified", { times: eq.amplified.toExponential(1) })}</p>}
@@ -210,14 +355,13 @@ export function DisplayPanel() {
             })()}
         </section>
       )}
+      {/* The run's messages are in their own window (Analyze > Analysis Messages); here only how many. */}
       {messages.length > 0 && (
         <section className="panel">
-          <h3>{t("side.messages")}</h3>
-          <ul className="messages">
-            {messages.map((m, i) => (
-              <li key={i}>{m}</li>
-            ))}
-          </ul>
+          <p className="hint note">
+            {tn("side.messagesCount", messages.length)}{" "}
+            <button onClick={() => useStore.getState().openDialog("analysisMessages")}>{t("side.showMessages")}</button>
+          </p>
         </section>
       )}
     </>
@@ -258,8 +402,10 @@ function ScaleField({ scale, onChange }: { scale: number; onChange(v: number): v
 }
 
 /** The colour range of contours: Auto (the values shown), or a minimum and a maximum in display units. */
-function ContourRangeField({ quantity, range, onChange }: { quantity: Quantity; range: { min: number; max: number } | null; onChange(v: { min: number; max: number } | null): void }) {
+function ContourRangeField({ quantity: q, range, onChange }: { quantity: Quantity | null; range: { min: number; max: number } | null; onChange(v: { min: number; max: number } | null): void }) {
   const U = useUnits();
+  // No quantity: plain numbers (a mode's shape values), read and shown as they are (a ratio's unit has factor 1).
+  const quantity: Quantity = q ?? "strain";
   const [auto, setAuto] = useState(range === null);
   const bound = (value: number | null, text = U.show(value ?? undefined, quantity)) =>
     ({ value, text, system: U.system });

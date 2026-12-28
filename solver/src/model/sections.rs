@@ -47,7 +47,7 @@ pub struct Section {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_weight: Option<f64>,
     /// The shape the section was made from (`osab_mesh::section::Shape`); the mesh step fills in the
-    /// numbers above from it. The solver itself reads only the numbers.
+    /// numbers above from it. The solver reads the shape only for the notional size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<serde_json::Value>,
     /// *Include automatic stiff zone* (column sections): the mesh step adds a Stiff area in the floor at
@@ -62,9 +62,16 @@ pub struct Section {
     /// A nonprismatic section: its segments (it then has no A, I, J or shear areas of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonprismatic: Option<Nonprismatic>,
+    /// Twice the concrete area over the perimeter in contact with the air, for creep and shrinkage; missing = from
+    /// a rectangular or round `shape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notional_size: Option<f64>,
+    /// The bars that hold back the creep and shrinkage of a column or an inclined member along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinforcement: Option<Reinforcement>,
 }
 
-/// A nonprismatic frame section (docs/phases/NONPRISMATIC_SECTIONS_NOTE.md): segments along the clear
+/// A nonprismatic frame section: segments along the clear
 /// length, each from a start section (nearer joint i) to an end section, both ordinary sections. It has
 /// no properties of its own (its own modifiers have no effect; the start and end sections' do).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,7 +200,7 @@ impl FrameModifiers {
 /// Shell property modifiers (*Assign > Shell > Property Modifiers*, and on area sections):
 /// factors on the membrane (f11, f22, f12), bending (m11, m22, m12) and transverse shear (v13, v23)
 /// stiffness, mass and weight; missing = 1. An area uses its section's modifiers times its own. How they
-/// act inside the shell element (docs/phases/PHASE4_PLAN.md, probe findings 1b): each scales its
+/// act inside the shell element: each scales its
 /// own term of the constitutive matrix, the Poisson coupling gets the square root of the two direct
 /// factors (sqrt(f11 f22), sqrt(m11 m22)), and f12 also scales the membrane's drilling stiffness.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -292,5 +299,36 @@ impl AreaModifiers {
     pub fn stiffness(&self) -> [f64; 8] {
         let a = self.as_array();
         std::array::from_fn(|k| a[k])
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Reinforcement {
+    /// All bars together; missing = 1 % of the section's area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// The bars' modulus; missing = 29,000 ksi.
+    #[serde(rename = "E", default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<f64>,
+    /// Fields that are not known: refused by the checks.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
+}
+impl Section {
+    /// Twice the gross area divided by the exposed perimeter.
+    pub fn notional(&self) -> Option<f64> {
+        if self.notional_size.is_some() {
+            return self.notional_size;
+        }
+        let shape = self.shape.as_ref()?;
+        let dim = |k: &str| shape.get(k)?.as_f64().filter(|x| *x > 0.);
+        match shape.get("type")?.as_str()? {
+            "rectangle" => {
+                let (d, w) = (dim("depth")?, dim("width")?);
+                Some(d * w / (d + w))
+            }
+            "circle" => Some(dim("diameter")? / 2.),
+            _ => None,
+        }
     }
 }

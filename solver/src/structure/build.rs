@@ -19,10 +19,13 @@ use super::element::Elements;
 use super::floors::Floors;
 use super::frame_el::{frame_element, Elem};
 use super::hidden::{edge_ties, wall_joints, EdgeTie, WallJoint};
+use super::laws::Laws;
 use super::numbering;
 use super::plating::plate_at;
 use super::restraints::{diagonals, own_part, Restraints, ZERO_STIFFNESS};
 use super::shell_el::{shell_element, ShellEl};
+use super::simplified_slab_el::{simplified_slab_element, SimplifiedSlabEl};
+use super::simplified_wall_el::{simplified_wall_element, SimplifiedWallEl};
 use super::springs::JointSprings;
 use super::{with_added_notes, Structure};
 
@@ -39,8 +42,12 @@ struct InitialBuild {
     offsets: Vec<[f64; 2]>,
     /// One element per frame, in the model's order.
     frames: Vec<Elem>,
-    /// One element per area, in the model's order.
+    /// Shell elements (all areas when `wall_element` is `shell`, floors only when `simplified`).
     shells: Vec<ShellEl>,
+    /// Simplified wall elements (wall areas when `wall_element` is `simplified`; empty otherwise).
+    simplified_walls: Vec<SimplifiedWallEl>,
+    /// Simplified slab elements (floor areas when `slab_element` is `simplified`; empty otherwise).
+    simplified_slabs: Vec<SimplifiedSlabEl>,
     /// Joints tied to an area's edge (`Structure::edge_ties`).
     edges: Vec<EdgeTie>,
     /// Rotational springs at the wall corners frames meet (`Structure::wall_joints`).
@@ -77,10 +84,50 @@ impl InitialBuild {
             .map(|(e, off)| frame_element(model, e, off, node_index))
             .collect();
 
-        // Areas: one shell element each (Phase 3a has no hidden mesh).
-        // Each shell's stiffness on its own: worked out on several threads, in the areas' order.
-        let shells: Vec<ShellEl> =
-            resources.map(&model.areas, |a| shell_element(model, a, node_index));
+        // Areas: shells, simplified walls (wall areas when `wall_element` is `simplified`), and
+        // simplified slabs (floor areas when `slab_element` is `simplified`).
+        let simp_wall = model.wall_element == crate::model::WallElement::Simplified;
+        let simp_slab = model.slab_element == crate::model::SlabElement::Simplified;
+        let (shells, simplified_walls, simplified_slabs) = if simp_wall || simp_slab {
+            let slope = model.wall_slope();
+            let mut shell_idx = Vec::new();
+            let mut wall_idx = Vec::new();
+            let mut slab_idx = Vec::new();
+            for (i, a) in model.areas.iter().enumerate() {
+                let pts: Vec<[f64; 3]> = a
+                    .nodes
+                    .iter()
+                    .map(|id| coords(&model.nodes[node_index[id]]))
+                    .collect();
+                if crate::area::is_wall_area(&pts, slope) {
+                    if simp_wall {
+                        wall_idx.push(i);
+                    } else {
+                        shell_idx.push(i);
+                    }
+                } else if simp_slab {
+                    slab_idx.push(i);
+                } else {
+                    shell_idx.push(i);
+                }
+            }
+            let shells = resources.map(&shell_idx, |&i| {
+                shell_element(model, i, &model.areas[i], node_index)
+            });
+            let simplified_walls = resources.map(&wall_idx, |&i| {
+                simplified_wall_element(model, i, &model.areas[i], node_index)
+            });
+            let simplified_slabs = resources.map(&slab_idx, |&i| {
+                simplified_slab_element(model, i, &model.areas[i], node_index)
+            });
+            (shells, simplified_walls, simplified_slabs)
+        } else {
+            let idx: Vec<usize> = (0..model.areas.len()).collect();
+            let shells = resources.map(&idx, |&i| {
+                shell_element(model, i, &model.areas[i], node_index)
+            });
+            (shells, Vec::new(), Vec::new())
+        };
         let edges = edge_ties(model, node_index);
         if !edges.is_empty() {
             notes.push(format!(
@@ -88,7 +135,27 @@ impl InitialBuild {
                 edges.len()
             ));
         }
-        let wall_springs = wall_joints(model, &frames, &shells, &edges);
+        let wall_springs = wall_joints(model, &frames, &shells, &simplified_walls, &edges);
+        for spring in &wall_springs {
+            let a = &model.areas[spring.area];
+            if model
+                .area_section(&a.section)
+                .is_some_and(|s| model.area_has_fiber_wall(a, s))
+            {
+                let node = &model.nodes[spring.nodes[0]].id;
+                for frame in &model.frames {
+                    if frame.nodes.contains(node)
+                        && frame.nodes.iter().filter(|n| a.nodes.contains(n)).count() == 1
+                    {
+                        notes.push(format!(
+                            "Fiber wall {}: frame {} meets joint {node} at a corner spring",
+                            a.id, frame.id
+                        ));
+                    }
+                }
+            }
+        }
+        notes.extend(model.wall_thickness_mismatch_notes());
         if !wall_springs.is_empty() {
             notes.push(format!(
                 "Frame-to-wall joints: {} rotational springs",
@@ -136,9 +203,10 @@ impl InitialBuild {
             for (li, l) in linear_links.iter().enumerate() {
                 // The rotations at end i come first as the dependent DOF; that decides only how the masses
                 // are passed on (`Ties::carry_mass`), except for a link fixed in all six directions: a rigid
-                // body, its masses carried in full.
+                // body, its masses carried in full. So are those at a member's hinge, where both ends are the
+                // same point: without the coupling a hinged beam would change the masses of a rigid diaphragm.
                 let i = l.nodes[0] * NDF;
-                let lump = l.fixed != [true; 6];
+                let lump = l.fixed != [true; 6] && !model.links[l.index].id.0.starts_with("~hinge");
                 for (d, eq) in l.constraints() {
                     match ties.constrain(&eq, &[i + 3, i + 4, i + 5], lump, |k| held[k]) {
                         Some(_) => fixed_order.push((li, d, ties.taken.len() - 1)),
@@ -177,12 +245,16 @@ impl InitialBuild {
             node_index,
             &frames,
             &shells,
+            &simplified_walls,
+            &simplified_slabs,
             &restraints.user_restrained,
             notes,
         );
         let elements = Elements {
             frames: &frames,
             shells: &shells,
+            simplified_walls: &simplified_walls,
+            simplified_slabs: &simplified_slabs,
             edges: &edges,
             walls: &wall_springs,
             links: &linear_links,
@@ -194,6 +266,8 @@ impl InitialBuild {
                 offsets,
                 frames,
                 shells,
+                simplified_walls,
+                simplified_slabs,
                 edges,
                 wall_springs,
                 bodies,
@@ -234,19 +308,57 @@ impl InitialBuild {
         // same order) and the pairs to make again picked with their area index; then made again, the list cut
         // into pieces for several threads when it is long (one row per pair). Each pair is made on its own,
         // so the result does not depend on the threads.
+        let n_frames = self.frames.len();
+        let n_shells = self.shells.len();
+        let (shell_blocks, rest_blocks) = self.blocks[n_frames..].split_at_mut(n_shells);
         let mut changed: Vec<_> = self
             .shells
             .iter_mut()
-            .zip(&mut self.blocks[self.frames.len()..])
-            .enumerate()
-            .filter(|(i, (shell, _))| {
-                cache.had_geometric_stiffness || shell.plated || cache.changed_areas.contains(i)
+            .zip(shell_blocks)
+            .filter(|(shell, _)| {
+                cache.had_geometric_stiffness
+                    || shell.plated
+                    || cache.changed_areas.contains(&shell.area)
             })
             .collect();
         resources.rows(&mut changed, 1, |_, changed| {
-            for (i, (shell, block)) in changed {
-                **shell = shell_element(model, &model.areas[*i], node_index);
+            for (shell, block) in changed {
+                let ai = shell.area;
+                **shell = shell_element(model, ai, &model.areas[ai], node_index);
                 **block = carried_element(*shell, ties);
+            }
+        });
+        let n_walls = self.simplified_walls.len();
+        let (wall_blocks, rest_blocks) = rest_blocks.split_at_mut(n_walls);
+        let mut changed_walls: Vec<_> = self
+            .simplified_walls
+            .iter_mut()
+            .zip(wall_blocks)
+            .filter(|(wall, _)| {
+                cache.had_geometric_stiffness || cache.changed_areas.contains(&wall.area)
+            })
+            .collect();
+        resources.rows(&mut changed_walls, 1, |_, changed_walls| {
+            for (wall, block) in changed_walls {
+                let ai = wall.area;
+                **wall = simplified_wall_element(model, ai, &model.areas[ai], node_index);
+                **block = carried_element(*wall, ties);
+            }
+        });
+        let n_slabs = self.simplified_slabs.len();
+        let mut changed_slabs: Vec<_> = self
+            .simplified_slabs
+            .iter_mut()
+            .zip(&mut rest_blocks[..n_slabs])
+            .filter(|(slab, _)| {
+                cache.had_geometric_stiffness || cache.changed_areas.contains(&slab.area)
+            })
+            .collect();
+        resources.rows(&mut changed_slabs, 1, |_, changed_slabs| {
+            for (slab, block) in changed_slabs {
+                let ai = slab.area;
+                **slab = simplified_slab_element(model, ai, &model.areas[ai], node_index);
+                **block = carried_element(*slab, ties);
             }
         });
     }
@@ -268,6 +380,8 @@ impl MassBuild {
         model: &Model,
         node_index: &HashMap<&Id, usize>,
         shells: &[ShellEl],
+        simplified_walls: &[SimplifiedWallEl],
+        simplified_slabs: &[SimplifiedSlabEl],
         pd_method: PDeltaMethod,
         notes: &mut Vec<String>,
     ) -> Result<Self, Error> {
@@ -282,19 +396,59 @@ impl MassBuild {
                 skipped.join("; ")
             ));
         }
+        let [overwrites, widths] = crate::loads::left_over_rows(model);
+        if !overwrites.is_empty() {
+            notes.push(format!(
+                "Warning: eccentricity overwrites left out, the model has no such story or diaphragm: {}",
+                overwrites.join("; ")
+            ));
+        }
+        if !widths.is_empty() {
+            notes.push(format!(
+                "Warning: exposure widths left out, the model has no such story or diaphragm (a floor without a width \
+                 in the pattern gets no wind from it): {}",
+                widths.join("; ")
+            ));
+        }
         let seismic = model.load_cases.iter().any(|c| !c.seismic_loads.is_empty());
-        let masses = if model.modal.is_some()
+        let masses = if model.has_modal()
+            || !model.history_cases.is_empty()
             || !groups.is_empty()
             || pd_method == PDeltaMethod::Mass
             || seismic
         {
+            let mut by_area: Vec<(u8, usize)> = vec![(0, 0); model.areas.len()];
+            for (i, sh) in shells.iter().enumerate() {
+                by_area[sh.area] = (0, i);
+            }
+            for (i, sw) in simplified_walls.iter().enumerate() {
+                by_area[sw.area] = (1, i);
+            }
+            for (i, ss) in simplified_slabs.iter().enumerate() {
+                by_area[ss.area] = (2, i);
+            }
             let corners = |ai: usize, qz: f64| -> Vec<f64> {
-                shells[ai]
-                    .shell
-                    .area_load([0.0, 0.0, qz])
-                    .iter()
-                    .map(|f| f[2])
-                    .collect()
+                let (kind, idx) = by_area[ai];
+                match kind {
+                    1 => simplified_walls[idx]
+                        .wall
+                        .area_load([0.0, 0.0, qz])
+                        .iter()
+                        .map(|f| f[2])
+                        .collect(),
+                    2 => simplified_slabs[idx]
+                        .slab
+                        .area_load([0.0, 0.0, qz])
+                        .iter()
+                        .map(|f| f[2])
+                        .collect(),
+                    _ => shells[idx]
+                        .shell
+                        .area_load([0.0, 0.0, qz])
+                        .iter()
+                        .map(|f| f[2])
+                        .collect(),
+                }
             };
             crate::mass::lumped(model, &corners)
         } else {
@@ -317,7 +471,7 @@ impl MassBuild {
         }
 
         // The floor element of a semi-rigid level under a point (see `Floors`).
-        let floors = Floors::new(shells, &groups);
+        let floors = Floors::new(shells, simplified_slabs, &groups);
         Ok(Self {
             groups,
             masses,
@@ -378,11 +532,14 @@ impl ReusedStructure {
 
     /// The diaphragm groups and masses for this solve: the kept ones as they are (bending modifiers do not
     /// change them), or new ones on the first solve.
+    #[allow(clippy::too_many_arguments)]
     fn mass(
         &mut self,
         model: &Model,
         node_index: &HashMap<&Id, usize>,
         shells: &[ShellEl],
+        simplified_walls: &[SimplifiedWallEl],
+        simplified_slabs: &[SimplifiedSlabEl],
         pd_method: PDeltaMethod,
         notes: &mut Vec<String>,
     ) -> Result<MassBuild, Error> {
@@ -391,7 +548,15 @@ impl ReusedStructure {
             return Ok(mass);
         }
         let (mass, added) = with_added_notes(notes, |notes| {
-            MassBuild::new(model, node_index, shells, pd_method, notes)
+            MassBuild::new(
+                model,
+                node_index,
+                shells,
+                simplified_walls,
+                simplified_slabs,
+                pd_method,
+                notes,
+            )
         });
         let mass = mass?;
         self.mass_notes = added;
@@ -407,6 +572,8 @@ impl ReusedStructure {
             offsets: structure.offsets,
             frames: structure.frames,
             shells: structure.shells,
+            simplified_walls: structure.simplified_walls,
+            simplified_slabs: structure.simplified_slabs,
             edges: structure.edge_ties,
             wall_springs: structure.wall_joints,
             bodies: structure.bodies,
@@ -466,6 +633,8 @@ impl<'m> Structure<'m> {
             offsets,
             frames,
             mut shells,
+            simplified_walls,
+            simplified_slabs,
             edges,
             wall_springs,
             bodies,
@@ -478,6 +647,8 @@ impl<'m> Structure<'m> {
         let elements = Elements {
             frames: &frames,
             shells: &shells,
+            simplified_walls: &simplified_walls,
+            simplified_slabs: &simplified_slabs,
             edges: &edges,
             walls: &wall_springs,
             links: &linear_links,
@@ -488,7 +659,39 @@ impl<'m> Structure<'m> {
             cache.n_blocks = blocks.len();
         }
         clock.lap("analysis: element stiffness, ties");
-        let (diag, largest_part) = diagonals(&blocks, n_nodes);
+        let fiber_links: Vec<super::fibers::FiberLink> = linear_links
+            .iter()
+            .enumerate()
+            .filter_map(|(li, l)| super::fibers::FiberLink::new(model, li, l))
+            .collect();
+        // With a nonlinear static case, the laws' engaged stiffness counts in the diagonals the automatic
+        // restraints are judged by (a DOF only a gap holds is not restrained) and joins the joints it
+        // couples in the equations' pattern.
+        let laws = (model.load_cases.iter().any(|c| c.nonlinear.is_some())
+            || model
+                .history_cases
+                .iter()
+                .any(|c| c.is_nonlinear() || c.is_fast()))
+        .then(|| {
+            Laws::new(
+                model,
+                &node_index,
+                &elements,
+                &fiber_links,
+                &restraints.user_restrained,
+            )
+        })
+        .flatten();
+        let engaged = laws
+            .as_ref()
+            .map(|l| l.engaged_blocks(&ties))
+            .unwrap_or_default();
+        let (mut diag, largest_part) = diagonals(&blocks, n_nodes);
+        if !engaged.is_empty() {
+            for (a, b) in diag.iter_mut().zip(diagonals(&engaged, n_nodes).0) {
+                *a += b;
+            }
+        }
         let own_part = own_part(n_nodes, &elements);
         restraints.automatic(model, &diag, largest_part, own_part, &ties, notes);
         let mut followers = Followers::new(&shells, &restraints.auto_restrained);
@@ -505,8 +708,24 @@ impl<'m> Structure<'m> {
             attached,
             floors,
         } = match reuse {
-            Some(cache) => cache.mass(model, &node_index, &shells, pd_method, notes)?,
-            None => MassBuild::new(model, &node_index, &shells, pd_method, notes)?,
+            Some(cache) => cache.mass(
+                model,
+                &node_index,
+                &shells,
+                &simplified_walls,
+                &simplified_slabs,
+                pd_method,
+                notes,
+            )?,
+            None => MassBuild::new(
+                model,
+                &node_index,
+                &shells,
+                &simplified_walls,
+                &simplified_slabs,
+                pd_method,
+                notes,
+            )?,
         };
         let floor = |g: &crate::diaphragm::Level, p: (f64, f64)| floors.at(model, &groups, g, p);
         let element_index: HashMap<&Id, usize> = model
@@ -536,6 +755,8 @@ impl<'m> Structure<'m> {
                 model,
                 elems: &frames,
                 shells: &shells,
+                simplified_walls: &simplified_walls,
+                simplified_slabs: &simplified_slabs,
                 node_index: &node_index,
                 element_index: &element_index,
                 area_index: &area_index,
@@ -556,13 +777,23 @@ impl<'m> Structure<'m> {
             let p_delta_load = model.p_delta_load();
             // A Ritz case's starting load patterns too: their loads are made like a load case's.
             let ritz_starts = model
-                .modal
+                .modal_cases()
                 .iter()
                 .filter(|mc| mc.kind == ModalType::Ritz)
                 .flat_map(|mc| mc.starts.iter().filter_map(|st| st.loads.as_deref()));
+            let staged = model
+                .stage_loads()
+                .map(|a| {
+                    let mut c = a.loads.clone();
+                    c.node_loads.extend_from_slice(&a.joints);
+                    c.self_weight = a.self_weight;
+                    c
+                })
+                .collect::<Vec<_>>();
             for case in model
                 .load_cases
                 .iter()
+                .chain(&staged)
                 .chain(p_delta_load.iter())
                 .chain(ritz_starts)
             {
@@ -695,11 +926,18 @@ impl<'m> Structure<'m> {
             }
         }
 
+        // The exterior damping block spans the internal hinge nodes.
+        let mut engaged = engaged;
+        for (ids, k) in &model.hinge_damping_blocks {
+            let nodes = ids.each_ref().map(|id| node_index[id]);
+            engaged.push(Block::carried(&nodes, k.clone(), &ties));
+        }
         let map = numbering::number(
             model,
             &restraints.restrained,
             &ties,
             &blocks,
+            &engaged,
             options,
             clock,
         );
@@ -707,18 +945,23 @@ impl<'m> Structure<'m> {
             Structure {
                 model,
                 resources,
+                log: options.log.clone(),
                 node_index,
                 offsets,
                 frames,
                 shells,
+                simplified_walls,
+                simplified_slabs,
                 edge_ties: edges,
                 wall_joints: wall_springs,
                 bodies,
                 ties,
                 linear_links,
+                fiber_links,
                 fixed_order,
                 restraints,
                 joint_springs,
+                laws,
                 followers,
                 pd_method,
                 groups,
@@ -730,6 +973,8 @@ impl<'m> Structure<'m> {
                 area_index,
                 loaded_free,
                 map,
+                // Filled by the run's set-up (`crate::recovery::stations`).
+                stations: Vec::new(),
             },
             blocks,
         ))

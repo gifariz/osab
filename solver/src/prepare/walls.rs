@@ -1,4 +1,4 @@
-//! Pier and spandrel forces (docs/phases/PIER_SPANDREL_PLAN.md).
+//! Pier and spandrel forces.
 //!
 //! A pier is the vertical walls and vertical frames with one pier label at a story; a spandrel the
 //! vertical walls and horizontal frames with one spandrel label at a story (or on every story). Each has

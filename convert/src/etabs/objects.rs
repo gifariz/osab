@@ -1,4 +1,4 @@
-//! Plan objects and their stories (CONVERTER_PLAN.md, section 5).
+//! Plan objects and their stories.
 //!
 //! The file gives plan points (`POINT "p" x y [dz]`), lines and areas between plan points with story
 //! offsets, and puts an object on a story by assigning it there. A joint is a plan point on a story, at the
@@ -10,11 +10,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use osab_solver::model::{Area, Frame, Group, Link, LinkKind, LinkProperty, Node};
+use osab_solver::model::{
+    Area, Frame, Group, Hysteresis, LawKind, Link, LinkKind, LinkLaw, LinkProperty, Node,
+    PivotParams,
+};
 use osab_solver::Id;
 use serde_json::json;
 
 use super::import::Ctx;
+use super::rules::{MULTILINEAR_CURVE, MULTILINEAR_DIRECTION};
 use crate::report::Name;
 use crate::rules::{Rec, Status};
 use crate::text::keyword::KeywordFile;
@@ -47,6 +51,13 @@ pub(super) struct RawArea {
 }
 
 #[derive(Default)]
+pub(super) struct RawMesh {
+    pub points: std::collections::BTreeMap<usize, [f64; 3]>,
+    pub quads: std::collections::BTreeMap<usize, [usize; 4]>,
+    pub sizes: Option<[usize; 2]>,
+}
+
+#[derive(Default)]
 pub(super) struct Geometry {
     pub points: HashMap<String, PlanPoint>,
     pub lines: Vec<RawLine>,
@@ -60,7 +71,9 @@ pub(super) struct Geometry {
     pub frames: HashMap<(String, usize), usize>,
     /// (area label, story index) -> index in `model.areas`.
     pub areas_on: HashMap<(String, usize), usize>,
-    /// Links on a story (not converted yet: their records need a reference-written fixture), reported once.
+    /// Stored meshes (`AREAUSERMESH`), keyed by index in `model.areas`.
+    pub user_meshes: std::collections::BTreeMap<usize, RawMesh>,
+    /// Links on a story (not converted yet), reported once.
     pub not_frames: HashSet<(String, usize)>,
     /// Frames and areas left out after numbering (their section is held or unknown), by index.
     pub removed_frames: HashSet<usize>,
@@ -69,6 +82,12 @@ pub(super) struct Geometry {
     pub links: HashMap<String, usize>,
     /// Links left out with a property held back (already reported with it).
     pub removed_links: HashSet<String>,
+    /// Groups that lost at least one member during import or cleanup.
+    pub groups_lost_member: BTreeSet<String>,
+    /// Nonlinear property types, declared separately from their direction records.
+    link_laws: HashMap<String, LawKind>,
+    /// Last active DOF seen on each link property (for `LINKPROPFORCEDISPL` records).
+    link_last_dof: HashMap<String, String>,
 }
 
 const FRAME_KINDS: [&str; 3] = ["COLUMN", "BEAM", "BRACE"];
@@ -318,6 +337,7 @@ pub(super) fn finish_links(ctx: &mut Ctx) {
         ctx.report
             .names
             .retain(|n| !(n.kind == "link" && gone.contains(&n.id)));
+        groups_without(ctx, &gone);
     }
     if !ctx.model.links.is_empty() {
         ctx.report.count("links", ctx.model.links.len());
@@ -328,6 +348,7 @@ pub(super) fn finish_links(ctx: &mut Ctx) {
 /// the base, or that name points the file does not have, are left out and reported here; assignments that
 /// name no object are reported by their handlers.
 pub(super) fn number(ctx: &mut Ctx, file: &KeywordFile) {
+    finish_link_properties(ctx);
     ctx.geo.numbered = true;
     let story_names: Vec<String> = ctx.model.stories.iter().map(|s| s.id.0.clone()).collect();
     let story_z: Vec<f64> = ctx.model.stories.iter().map(|s| s.z).collect();
@@ -433,6 +454,22 @@ pub(super) fn number(ctx: &mut Ctx, file: &KeywordFile) {
             }
         }
     }
+    for section in file.sections.iter().filter(|s| s.name == "LOAD CASES") {
+        let rule = super::rules::keyword("LOAD CASES", "LOADCASE").expect("load case rule");
+        for record in section.records.iter().filter(|r| r.keyword == "LOADCASE") {
+            let mut rec = Rec::new(record, &section.name, rule);
+            if rec.peek_text("LOADCONTROL") == Some("Displacement")
+                && rec.peek_text("MONITOREDDISPL") == Some("Joint")
+                && matches!(rec.peek_text("DOF"), Some("U1" | "U2" | "U3"))
+            {
+                if let Some([point, story]) = rec.take("JOINT").as_deref() {
+                    if let Some(&si) = ctx.story_index.get(story.as_str()) {
+                        key(point.as_str(), si);
+                    }
+                }
+            }
+        }
+    }
     for p in &missing {
         ctx.report.unknown(
             0,
@@ -482,6 +519,7 @@ pub(super) fn number(ctx: &mut Ctx, file: &KeywordFile) {
             nodes,
             property: None,
             angle: 0.0,
+            direction: None,
         });
     }
     let mut n_frames = 0;
@@ -707,12 +745,28 @@ pub(super) fn group(ctx: &mut Ctx, rec: &mut Rec) {
             }
         }
     }
+    while let Some(v) = rec.take("LINK") {
+        let label = v
+            .first()
+            .map(|t| t.as_str().to_string())
+            .unwrap_or_default();
+        let member = ctx
+            .geo
+            .links
+            .get(&label)
+            .map(|&k| ctx.model.links[k].id.clone());
+        match member {
+            Some(id) => ctx.model.groups[gi].links.push(id),
+            None => member_left_out(ctx, &name),
+        }
+    }
 }
 
 fn member_left_out(ctx: &mut Ctx, group: &str) {
+    ctx.geo.groups_lost_member.insert(group.to_string());
     ctx.report.drop(
         "group.member-left-out",
-        "group members that are not in the model (an object left out, a link, or no such object on that story)",
+        "group members that are not in the model (an object left out, or no such object on that story)",
         "left out of the group",
         Some(group),
     );
@@ -721,8 +775,13 @@ fn member_left_out(ctx: &mut Ctx, group: &str) {
 /// Takes the objects left out at the end of the import out of the groups.
 pub(super) fn groups_without(ctx: &mut Ctx, gone: &HashSet<String>) {
     for g in &mut ctx.model.groups {
+        let before = g.frames.len() + g.areas.len() + g.links.len();
         g.frames.retain(|id| !gone.contains(&id.0));
         g.areas.retain(|id| !gone.contains(&id.0));
+        g.links.retain(|id| !gone.contains(&id.0));
+        if g.frames.len() + g.areas.len() + g.links.len() < before {
+            ctx.geo.groups_lost_member.insert(g.id.0.clone());
+        }
     }
 }
 
@@ -737,36 +796,28 @@ pub(super) fn link_property(ctx: &mut Ctx, rec: &mut Rec) {
         return;
     }
     if let Some((kind, rule)) = rec.option("TYPE") {
-        if !matches!(rule.map(|r| r.status), Some(Status::Map)) {
-            // Hook (tension only) and gap (compression only) links are nonlinear: OSAB analyses linear
-            // models with P-Delta, so they are left out, each under a rule of its own that says so plainly.
-            let (rule, effect) = match kind.to_ascii_uppercase().as_str() {
-                "HOOK" => (
-                    "link-prop.type.hook",
-                    "a hook link (tension only) is nonlinear and OSAB analyses linear models (with P-Delta): \
-                     the links using it are left out, so what they brace or hold is not held",
-                ),
-                "GAP" => (
-                    "link-prop.type.gap",
-                    "a gap link (compression only) is nonlinear and OSAB analyses linear models (with \
-                     P-Delta): the links using it are left out, so what they brace or hold is not held",
-                ),
-                _ => (
-                    "link-prop.type.other",
-                    "only linear link properties are converted: the links using it are left out",
-                ),
-            };
-            ctx.hold(
-                "link property",
-                &name,
-                rule,
-                format!("link properties of type \"{kind}\""),
-                effect.into(),
-            );
-            rec.take_all();
-            return;
+        match kind.to_ascii_uppercase().as_str() {
+            "GAP" => {
+                ctx.geo.link_laws.insert(name.clone(), LawKind::Gap);
+            }
+            "HOOK" => {
+                ctx.geo.link_laws.insert(name.clone(), LawKind::Hook);
+            }
+            "MULTILINEAR ELASTIC" => {
+                ctx.geo.link_laws.insert(name.clone(), LawKind::Multilinear);
+            }
+            "MULTILINEAR PLASTIC" => {
+                ctx.geo.link_laws.insert(name.clone(), LawKind::Plastic);
+            }
+            _ if matches!(rule.map(|r| r.status), Some(Status::Map)) => {}
+            _ => {
+                hold_link_property(ctx, &name, kind, None);
+                rec.take_all();
+                return;
+            }
         }
     }
+    let law = ctx.geo.link_laws.get(&name).copied();
     let i = match ctx
         .model
         .link_properties
@@ -776,11 +827,13 @@ pub(super) fn link_property(ctx: &mut Ctx, rec: &mut Rec) {
         Some(i) => i,
         None => {
             ctx.model.link_properties.push(LinkProperty {
-                id: Id(name),
+                id: Id(name.clone()),
                 fixed: Vec::new(),
                 stiffness: BTreeMap::new(),
                 dj2: 0.0,
                 dj3: 0.0,
+                nonlinear: BTreeMap::new(),
+                fiber_hinge: None,
             });
             ctx.model.link_properties.len() - 1
         }
@@ -801,11 +854,168 @@ pub(super) fn link_property(ctx: &mut Ctx, rec: &mut Rec) {
             }
         }
     }
-    let Some(dof) = rec.choose("DOF", &mut ctx.report) else {
+    let Some(dof) = rec.choose_or_drop("DOF", &mut ctx.report) else {
         return;
     };
+    ctx.geo.link_last_dof.insert(name.clone(), dof.to_string());
     let fixed = rec.take_yes("FIXED", &mut ctx.report) == Some(true);
     let dj = rec.take_number("DJ", &ctx.units, &mut ctx.report);
+    if let Some(law) = law {
+        let dim = if dof.starts_with('U') {
+            Dim::Spring
+        } else {
+            Dim::RotSpring
+        };
+        let effective = rec.take_number_as("KE", dim, &ctx.units, &mut ctx.report);
+        let nonlinear = rec.choose("NONLIN", &mut ctx.report).is_some();
+        let multilinear = matches!(law, LawKind::Multilinear | LawKind::Plastic);
+        let hystype = if law == LawKind::Plastic {
+            rec.choose("HYSTYPE", &mut ctx.report)
+        } else {
+            None
+        };
+        let pivot_nums = if law == LawKind::Plastic {
+            (
+                rec.take_number("ALPHA1", &ctx.units, &mut ctx.report),
+                rec.take_number("ALPHA2", &ctx.units, &mut ctx.report),
+                rec.take_number("BETA1", &ctx.units, &mut ctx.report),
+                rec.take_number("BETA2", &ctx.units, &mut ctx.report),
+                rec.take_number("ETA", &ctx.units, &mut ctx.report),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
+        let (stiffness, opening) = if multilinear {
+            (None, None)
+        } else {
+            (
+                rec.take_number_as("K", dim, &ctx.units, &mut ctx.report),
+                rec.take_number("OPEN", &ctx.units, &mut ctx.report),
+            )
+        };
+        if nonlinear {
+            let kind = match law {
+                LawKind::Gap => "GAP",
+                LawKind::Hook => "HOOK",
+                LawKind::Multilinear => "MULTILINEAR ELASTIC",
+                LawKind::Plastic => "MULTILINEAR PLASTIC",
+            };
+            if law != LawKind::Plastic && dof != "U1" {
+                hold_link_property(ctx, &name, kind, Some(dof));
+                ctx.report
+                    .note(format!("link property {name}: {kind} law in {dof}"));
+                return;
+            }
+            if law == LawKind::Plastic && !fixed {
+                let hys = match hystype {
+                    Some("Kinematic") => Some(Hysteresis::Kinematic),
+                    Some("Takeda") => Some(Hysteresis::Takeda),
+                    Some("Pivot") => Some(Hysteresis::Pivot),
+                    Some("Isotropic") => Some(Hysteresis::Isotropic),
+                    _ => None,
+                };
+                let pivot = match hys {
+                    Some(Hysteresis::Pivot) => match pivot_nums {
+                        (Some(alpha1), Some(alpha2), Some(beta1), Some(beta2), eta)
+                            if alpha1.is_finite()
+                                && alpha1 > 0.0
+                                && alpha2.is_finite()
+                                && alpha2 > 0.0
+                                && beta1.is_finite()
+                                && beta1 > 0.0
+                                && beta2.is_finite()
+                                && beta2 > 0.0 =>
+                        {
+                            if let Some(e) = eta.filter(|e| *e != 0.0) {
+                                ctx.report.drop(
+                                    "link-prop.pivot.eta",
+                                    "pivot hysteresis with eta != 0",
+                                    &format!("only eta = 0 is supported (got {e}); eta = 0 used"),
+                                    Some(&name),
+                                );
+                            }
+                            Some(PivotParams {
+                                alpha1,
+                                alpha2,
+                                beta1,
+                                beta2,
+                                eta: 0.0,
+                            })
+                        }
+                        _ => {
+                            hold_link_property(ctx, &name, kind, None);
+                            return;
+                        }
+                    },
+                    Some(_) => None,
+                    None => {
+                        hold_link_property(ctx, &name, kind, None);
+                        return;
+                    }
+                };
+                ctx.model.link_properties[i]
+                    .nonlinear
+                    .entry(dof.to_string())
+                    .or_insert(LinkLaw {
+                        law,
+                        stiffness: 0.0,
+                        opening: 0.0,
+                        points: Vec::new(),
+                        hysteresis: hys,
+                        pivot,
+                        static_stops: Vec::new(),
+                        limits: Default::default(),
+                    });
+            } else if law == LawKind::Multilinear && !fixed {
+                ctx.model.link_properties[i]
+                    .nonlinear
+                    .entry(dof.to_string())
+                    .or_insert(LinkLaw {
+                        law,
+                        stiffness: 0.0,
+                        opening: 0.0,
+                        points: Vec::new(),
+                        hysteresis: None,
+                        pivot: None,
+                        static_stops: Vec::new(),
+                        limits: Default::default(),
+                    });
+            } else {
+                match (stiffness, opening) {
+                    (Some(stiffness), Some(opening))
+                        if !fixed
+                            && stiffness.is_finite()
+                            && stiffness > 0.0
+                            && opening.is_finite()
+                            && opening >= 0.0 =>
+                    {
+                        ctx.model.link_properties[i].nonlinear.insert(
+                            dof.to_string(),
+                            LinkLaw {
+                                law,
+                                stiffness,
+                                opening,
+                                points: Vec::new(),
+                                hysteresis: None,
+                                pivot: None,
+                                static_stops: Vec::new(),
+                                limits: Default::default(),
+                            },
+                        );
+                    }
+                    _ => {
+                        hold_link_property(ctx, &name, kind, None);
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(k) = effective.filter(|_| !fixed) {
+            ctx.model.link_properties[i]
+                .stiffness
+                .insert(dof.to_string(), k);
+        }
+    }
     let p = &mut ctx.model.link_properties[i];
     match (dof, dj) {
         ("U2", Some(d)) => p.dj2 = d,
@@ -815,5 +1025,158 @@ pub(super) fn link_property(ctx: &mut Ctx, rec: &mut Rec) {
     if fixed && !p.fixed.iter().any(|d| d == dof) {
         p.fixed.push(dof.to_string());
         p.stiffness.remove(dof);
+    }
+}
+
+/// The point records follow the nonlinear direction record and keep their order.
+pub(super) fn link_point(ctx: &mut Ctx, rec: &mut Rec) {
+    rec.used(1);
+    let name = rec.pos_text(0).unwrap_or("");
+    let Some(kind) = ctx.geo.link_laws.get(name).copied() else {
+        ctx.report.unknown(
+            rec.record.line,
+            "keyword",
+            "LINK PROPERTIES",
+            "LINKPROPFORCEDISPL",
+            "",
+            "",
+            "record left out",
+        );
+        rec.take_all();
+        return;
+    };
+    if !matches!(kind, LawKind::Multilinear | LawKind::Plastic) {
+        ctx.report.unknown(
+            rec.record.line,
+            "keyword",
+            "LINK PROPERTIES",
+            "LINKPROPFORCEDISPL",
+            "",
+            "",
+            "record left out",
+        );
+        rec.take_all();
+        return;
+    }
+    if ctx.is_held("link property", name) {
+        rec.take_all();
+        return;
+    }
+    let dof = ctx
+        .geo
+        .link_last_dof
+        .get(name)
+        .map(String::as_str)
+        .unwrap_or("U1");
+    let (disp_dim, force_dim) = if dof.starts_with('U') {
+        (Dim::Length, Dim::Force)
+    } else {
+        (Dim::None, Dim::Moment)
+    };
+    let point = (
+        rec.take_number_as("DISPL", disp_dim, &ctx.units, &mut ctx.report),
+        rec.take_number_as("FORCE", force_dim, &ctx.units, &mut ctx.report),
+    );
+    let law = ctx
+        .model
+        .link_properties
+        .iter_mut()
+        .find(|p| p.id.0 == name)
+        .and_then(|p| p.nonlinear.get_mut(dof));
+    if let (Some(law), (Some(d), Some(f))) = (law, point) {
+        law.points.push([d, f]);
+    } else {
+        let kind_str = if kind == LawKind::Plastic {
+            "MULTILINEAR PLASTIC"
+        } else {
+            "MULTILINEAR ELASTIC"
+        };
+        hold_link_property(ctx, name, kind_str, None);
+    }
+}
+
+fn hold_link_property(ctx: &mut Ctx, name: &str, kind: &str, direction: Option<&str>) {
+    let upper = kind.to_ascii_uppercase();
+    let (rule, effect) = match (upper.as_str(), direction) {
+        ("HOOK" | "GAP", Some(direction)) => (
+            super::rules::LINK_LAW_DIRECTION.0,
+            format!("{} ({direction})", super::rules::LINK_LAW_DIRECTION.1),
+        ),
+        ("HOOK", _) => (
+            "link-prop.type.hook",
+            "a hook link (tension only) is nonlinear and OSAB analyses linear models (with P-Delta): \
+             the links using it are left out, so what they brace or hold is not held".into(),
+        ),
+        ("GAP", _) => (
+            "link-prop.type.gap",
+            "a gap link (compression only) is nonlinear and OSAB analyses linear models (with \
+             P-Delta): the links using it are left out, so what they brace or hold is not held".into(),
+        ),
+        ("MULTILINEAR ELASTIC", Some(direction)) => (
+            MULTILINEAR_DIRECTION.0,
+            format!("{} ({direction})", MULTILINEAR_DIRECTION.1),
+        ),
+        ("MULTILINEAR ELASTIC", None) => (
+            MULTILINEAR_CURVE.0,
+            MULTILINEAR_CURVE.1.into(),
+        ),
+        ("MULTILINEAR PLASTIC", None) => (
+            "link-prop.plastic.curve",
+            "plastic link properties need a valid hysteresis rule and backbone curve".into(),
+        ),
+        _ => (
+            "link-prop.type.other",
+            "only linear link properties are converted: the links using it are left out".into(),
+        ),
+    };
+    ctx.hold(
+        "link property",
+        name,
+        rule,
+        format!("link properties of type \"{kind}\""),
+        effect,
+    );
+}
+
+/// Held properties are reported with the link assignments, or as unused if no link names them.
+fn finish_link_properties(ctx: &mut Ctx) {
+    let valid_curve = |law: &LinkLaw| {
+        law.points.len() >= 2
+            && law.points.contains(&[0.0, 0.0])
+            && law.points.iter().flatten().all(|v| v.is_finite())
+            && law.points.windows(2).all(|w| w[0][0] < w[1][0])
+    };
+    for p in std::mem::take(&mut ctx.model.link_properties) {
+        let name = &p.id.0;
+        let bad = match ctx.geo.link_laws.get(name) {
+            Some(LawKind::Plastic) => {
+                p.nonlinear.is_empty()
+                    || p.nonlinear.iter().any(|(dof, law)| {
+                        p.fixed.iter().any(|d| d == dof)
+                            || law.law != LawKind::Plastic
+                            || !valid_curve(law)
+                    })
+            }
+            Some(_) => {
+                p.fixed.iter().any(|d| d == "U1")
+                    || p.nonlinear
+                        .get("U1")
+                        .is_none_or(|law| law.law == LawKind::Multilinear && !valid_curve(law))
+            }
+            None => false,
+        };
+        if bad {
+            let law = ctx.geo.link_laws[name];
+            let kind = match law {
+                LawKind::Gap => "GAP",
+                LawKind::Hook => "HOOK",
+                LawKind::Multilinear => "MULTILINEAR ELASTIC",
+                LawKind::Plastic => "MULTILINEAR PLASTIC",
+            };
+            hold_link_property(ctx, name, kind, None);
+        }
+        if !ctx.is_held("link property", name) {
+            ctx.model.link_properties.push(p);
+        }
     }
 }

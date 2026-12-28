@@ -19,7 +19,7 @@ pub enum Status {
     Ignore(&'static str),
     /// The effect of leaving it out.
     Drop(&'static str),
-    /// Known and convertible, not converted yet: the converter task that will (CONVERTER_PLAN.md, section 12).
+    /// Known and convertible, not converted yet: the converter task that will.
     /// Reported like a drop; the task turns it into `Map` and adds its fixture.
     Later(&'static str),
 }
@@ -50,6 +50,8 @@ pub struct ValueRule {
     /// The rule id for drop, later and ignore values (`map` values share the key's id: empty here).
     pub id: &'static str,
     pub status: Status,
+    /// Promoted to `report.warnings` on nonlinear models.
+    pub warn: bool,
 }
 
 impl ValueRule {
@@ -58,6 +60,7 @@ impl ValueRule {
             value,
             id: "",
             status: Status::Map,
+            warn: false,
         }
     }
     pub const fn ignore(value: &'static str, id: &'static str, reason: &'static str) -> ValueRule {
@@ -65,6 +68,7 @@ impl ValueRule {
             value,
             id,
             status: Status::Ignore(reason),
+            warn: false,
         }
     }
     pub const fn drop(value: &'static str, id: &'static str, effect: &'static str) -> ValueRule {
@@ -72,6 +76,7 @@ impl ValueRule {
             value,
             id,
             status: Status::Drop(effect),
+            warn: false,
         }
     }
     pub const fn later(value: &'static str, id: &'static str, task: &'static str) -> ValueRule {
@@ -79,7 +84,11 @@ impl ValueRule {
             value,
             id,
             status: Status::Later(task),
+            warn: false,
         }
+    }
+    pub const fn warn(self) -> ValueRule {
+        ValueRule { warn: true, ..self }
     }
 }
 
@@ -116,6 +125,8 @@ pub struct KeyRule {
     pub status: Status,
     /// The values of an option key ([`Rec::choose`]); empty: any value.
     pub values: &'static [ValueRule],
+    /// Promoted to `report.warnings` on nonlinear models.
+    pub warn: bool,
 }
 
 impl KeyRule {
@@ -132,6 +143,7 @@ impl KeyRule {
             dim,
             status: Status::Map,
             values: &[],
+            warn: false,
         }
     }
     pub const fn ignore(
@@ -147,6 +159,7 @@ impl KeyRule {
             dim: None,
             status: Status::Ignore(reason),
             values: &[],
+            warn: false,
         }
     }
     pub const fn drop(
@@ -162,6 +175,7 @@ impl KeyRule {
             dim: None,
             status: Status::Drop(effect),
             values: &[],
+            warn: false,
         }
     }
     pub const fn later(
@@ -177,11 +191,15 @@ impl KeyRule {
             dim: None,
             status: Status::Later(task),
             values: &[],
+            warn: false,
         }
     }
     /// The same rule with value rules (an option key).
     pub const fn with(self, values: &'static [ValueRule]) -> KeyRule {
         KeyRule { values, ..self }
+    }
+    pub const fn warn(self) -> KeyRule {
+        KeyRule { warn: true, ..self }
     }
     pub fn value(&self, value: &str) -> Option<&'static ValueRule> {
         self.values.iter().find(|v| v.value == value)
@@ -234,6 +252,8 @@ pub struct Rec<'a> {
     pos_used: usize,
     /// The OSAB object the record belongs to, for drop reports (set by the handler).
     pub object: Option<String>,
+    /// Preserve the control report for the established cracked-case mapping.
+    pub(crate) cracked_controls: bool,
     /// Repeated groups ([`Rec::group_by`]): the group keys and the open group's range of pairs.
     groups: Option<Groups>,
 }
@@ -308,6 +328,7 @@ impl<'a> Rec<'a> {
             pairs,
             pos_used: 0,
             object: None,
+            cracked_controls: false,
             groups: None,
         }
     }
@@ -356,6 +377,16 @@ impl<'a> Rec<'a> {
 
     pub fn has(&self, key: &str) -> bool {
         self.pairs.iter().any(|p| p.key == key && !p.taken)
+    }
+
+    /// Reads the first value without marking the key as taken.
+    pub(crate) fn peek_text(&self, key: &str) -> Option<&'a str> {
+        self.pairs
+            .iter()
+            .find(|p| p.key == key && !p.taken)?
+            .values
+            .first()
+            .map(|t| t.as_str())
     }
 
     /// Takes the next occurrence of a key: its tokens (inside the open group when reading groups).
@@ -443,6 +474,21 @@ impl<'a> Rec<'a> {
     /// ignored, dropped or later value is reported (on [`Rec::object`]) and an unlisted one as unknown, and
     /// both give `None` (the handler then uses the default or leaves the object out).
     pub fn choose(&mut self, key: &str, report: &mut Report) -> Option<&'a str> {
+        self.choose_inner(key, report, "default used")
+    }
+
+    /// Like [`Rec::choose`], for handlers that drop the record or item when `None` is returned: an
+    /// unlisted value is reported with effect `"left out"` rather than `"default used"`.
+    pub fn choose_or_drop(&mut self, key: &str, report: &mut Report) -> Option<&'a str> {
+        self.choose_inner(key, report, "left out")
+    }
+
+    fn choose_inner(
+        &mut self,
+        key: &str,
+        report: &mut Report,
+        unknown_effect: &str,
+    ) -> Option<&'a str> {
         let (v, rule) = self.option(key)?;
         match rule.map(|r| r.status) {
             Some(Status::Map) => Some(v),
@@ -457,7 +503,15 @@ impl<'a> Rec<'a> {
                 None
             }
             None => {
-                self.unknown_value(key, v, report);
+                report.unknown(
+                    self.record.line,
+                    "value",
+                    self.section,
+                    &self.record.keyword,
+                    key,
+                    v,
+                    unknown_effect,
+                );
                 None
             }
         }
@@ -482,6 +536,19 @@ impl<'a> Rec<'a> {
             key,
             value,
             "default used",
+        );
+    }
+
+    /// Reports an option value the rules do not know when the handler leaves the record or item out.
+    pub fn unknown_value_dropped(&self, key: &str, value: &str, report: &mut Report) {
+        report.unknown(
+            self.record.line,
+            "value",
+            self.section,
+            &self.record.keyword,
+            key,
+            value,
+            "left out",
         );
     }
 
@@ -519,7 +586,11 @@ impl<'a> Rec<'a> {
             }
             match self.rule.key(p.key) {
                 Some(r) => match r.status {
-                    Status::Ignore(reason) => report.ignore(r.id, reason, 1),
+                    Status::Ignore(reason) => {
+                        let (id, reason) =
+                            solution_control_report(r.id, reason, self.cracked_controls);
+                        report.ignore(id, reason, 1);
+                    }
                     Status::Drop(_) | Status::Later(_) => report.drop(
                         r.id,
                         p.key,
@@ -553,6 +624,8 @@ pub struct FieldRule {
     pub status: Status,
     /// The values of an option field ([`RowReader::choose`]); empty: any value.
     pub values: &'static [ValueRule],
+    /// Promoted to `report.warnings` on nonlinear models.
+    pub warn: bool,
 }
 
 impl FieldRule {
@@ -563,6 +636,7 @@ impl FieldRule {
             dim,
             status: Status::Map,
             values: &[],
+            warn: false,
         }
     }
     pub const fn ignore(field: &'static str, id: &'static str, reason: &'static str) -> FieldRule {
@@ -572,6 +646,7 @@ impl FieldRule {
             dim: None,
             status: Status::Ignore(reason),
             values: &[],
+            warn: false,
         }
     }
     pub const fn drop(field: &'static str, id: &'static str, effect: &'static str) -> FieldRule {
@@ -581,6 +656,7 @@ impl FieldRule {
             dim: None,
             status: Status::Drop(effect),
             values: &[],
+            warn: false,
         }
     }
     pub const fn later(field: &'static str, id: &'static str, task: &'static str) -> FieldRule {
@@ -590,11 +666,15 @@ impl FieldRule {
             dim: None,
             status: Status::Later(task),
             values: &[],
+            warn: false,
         }
     }
     /// The same rule with value rules (an option field).
     pub const fn with(self, values: &'static [ValueRule]) -> FieldRule {
         FieldRule { values, ..self }
+    }
+    pub const fn warn(self) -> FieldRule {
+        FieldRule { warn: true, ..self }
     }
     pub fn value(&self, value: &str) -> Option<&'static ValueRule> {
         self.values.iter().find(|v| v.value == value)
@@ -619,6 +699,8 @@ pub struct RowReader<'a> {
     pub common: &'static [FieldRule],
     taken: Vec<bool>,
     pub object: Option<String>,
+    /// Preserve the control report for the established cracked-case mapping.
+    pub(crate) cracked_controls: bool,
 }
 
 impl<'a> RowReader<'a> {
@@ -635,6 +717,7 @@ impl<'a> RowReader<'a> {
             common,
             taken: vec![false; row.fields.len()],
             object: None,
+            cracked_controls: false,
         }
     }
 
@@ -771,7 +854,11 @@ impl<'a> RowReader<'a> {
             }
             match self.field_rule(&f.name) {
                 Some(r) => match r.status {
-                    Status::Ignore(reason) => report.ignore(r.id, reason, 1),
+                    Status::Ignore(reason) => {
+                        let (id, reason) =
+                            solution_control_report(r.id, reason, self.cracked_controls);
+                        report.ignore(id, reason, 1);
+                    }
                     Status::Drop(_) | Status::Later(_) => report.drop(
                         r.id,
                         &f.name,
@@ -794,6 +881,46 @@ impl<'a> RowReader<'a> {
                 ),
             }
         }
+    }
+}
+
+pub const GEOMETRY_LARGE_DISPLACEMENT: (&str, &str) = (
+    "case.geometry.large-displacement",
+    "large displacements are run as P-Delta",
+);
+pub const GEOMETRY_UNUSED: (&str, &str) = (
+    "case.geometry.unused",
+    "geometric nonlinearity is not used for this case type",
+);
+
+pub const DEPENDENCY_MISSING: (&str, &str) = (
+    "case.dependency.missing",
+    "the named nonlinear static case is missing or was left out: the dependent case is left out",
+);
+pub const DEPENDENCY_TYPE: (&str, &str) = (
+    "case.dependency.type",
+    "the named case is not a nonlinear static case: the dependent case is left out",
+);
+pub const DEPENDENCY_CYCLE: (&str, &str) = (
+    "case.dependency.cycle",
+    "the initial conditions form a cycle: all cases in it are left out",
+);
+pub const NONLINEAR_STEPS: (&str, &str) = (
+    "case.nonlinear.multistep",
+    "a nonlinear static case requires single-step load patterns: the case is left out",
+);
+
+fn solution_control_report<'a>(id: &'a str, reason: &'a str, cracked: bool) -> (&'a str, &'a str) {
+    const CRACKED: &str = "nonlinear solution controls: OSAB's cases are linear or cracked";
+    if cracked && reason == "nonlinear solution controls: not used" {
+        let id = if id.starts_with("safe.") {
+            "safe.case.nonlinear.solution"
+        } else {
+            "case.nonlinear.solution"
+        };
+        (id, CRACKED)
+    } else {
+        (id, reason)
     }
 }
 

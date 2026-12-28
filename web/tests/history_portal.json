@@ -1,0 +1,8 @@
+{"version":3,"materials":[{"id":"S","E":200e6,"nu":0.3}],"sections":[{"id":"R","A":0.01,"I22":1e-4,"I33":1e-4,"J":1e-4}],
+"nodes":[{"id":"1"},{"id":"2","z":3},{"id":"3","x":4,"z":3},{"id":"4","x":4}],
+"frames":[{"id":"C1","type":"frame","nodes":["1","2"],"material":"S","section":"R"},{"id":"B1","type":"frame","nodes":["2","3"],"material":"S","section":"R"},{"id":"C2","type":"frame","nodes":["4","3"],"material":"S","section":"R"}],
+"supports":[{"node":"1","fix":"fixed"},{"node":"4","fix":"fixed"}],"masses":[{"node":"2","ux":5,"uy":5},{"node":"3","ux":5,"uy":5}],
+"load_patterns":[{"id":"DEAD","type":"dead"}],"load_cases":[{"id":"DEAD","loads":[{"pattern":"DEAD","scale":1}]}],
+"modal":{"id":"Modal","modes":3},"monitors":[{"id":"roof","joint":"3","dof":"UX"},{"id":"shear","base":"FX"}],
+"time_functions":[{"id":"H","dt":0.01,"values":[0,0.0591,0.1129,0.1567,0.1864,0.1995,0.1947,0.1725,0.1351,0.0855]}],
+"history_cases":[{"id":"TH","type":"modal","loads":[{"dir":"X","function":"H","scale":9.80665}],"steps":{"count":50,"dt":0.01},"output":{"snapshots":{"at_peak_of":["roof"],"times":[0.1]}}}]}

@@ -10,11 +10,24 @@ import { useStore } from "./state/store";
 import { commands, keyName, shortcuts } from "./ui/commands";
 import { Dialogs } from "./ui/dialogs/Dialogs";
 import { MemberDiagram } from "./ui/MemberDiagram";
+import { DownloadButton } from "./ui/DownloadButton";
 import { MenuBar } from "./ui/MenuBar";
 import { SidePanel } from "./ui/SidePanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Toolbar } from "./ui/Toolbar";
 import { ViewportPanel, finishDrawing } from "./ui/ViewportPanel";
+import { useHistoryPlayback } from "./ui/historyPlayer";
+
+/** A press outside the windows (the view, the side panel, the menus) makes them inactive; not while points are picked for one. */
+function onPointerDown(e: PointerEvent) {
+  const s = useStore.getState();
+  if (s.windowActive && !s.pick && !(e.target instanceof Element && e.target.closest(".dialog"))) {
+    s.deactivateWindows();
+    // The keys go to the view now, not to a field of the window.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest(".dialog")) focused.blur();
+  }
+}
 
 function onKeyDown(e: KeyboardEvent) {
   const s = useStore.getState();
@@ -90,7 +103,7 @@ function Notice() {
   // While points are picked, clicks go through the hint to the view.
   const picking = useStore((s) => s.pick !== null);
   useEffect(() => {
-    if (!notice || notice.sticky) return;
+    if (!notice || notice.sticky || notice.download) return;
     const t = setTimeout(() => useStore.setState({ notice: null }), notice.level === "error" ? 9000 : 4500);
     return () => clearTimeout(t);
   }, [notice]);
@@ -110,6 +123,7 @@ function Notice() {
           {tr("crash.copy")}
         </button>
       )}
+      {notice.download && <DownloadButton className="notice-download" />}
     </div>
   );
 }
@@ -133,6 +147,8 @@ export function App() {
   // Re-render everything when the language changes (all text comes from t()).
   usePrefs((p) => p.lang);
   const themeChoice = usePrefs((p) => p.theme);
+  // A history case's deformed shape played (Display > Deformed, Animate): one player for every view.
+  useHistoryPlayback();
 
   useEffect(() => {
     backend.setTheme(themeChoice === "system" ? null : themeChoice);
@@ -144,7 +160,11 @@ export function App() {
 
   useEffect(() => {
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, []);
 
   return (

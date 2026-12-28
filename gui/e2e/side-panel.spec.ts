@@ -1,4 +1,4 @@
-// The side panel (ROADMAP 19b, 19c): hidden and shown again; panes stacked or as tabs, each moved on its own;
+// The side panel: hidden and shown again; panes stacked or as tabs, each moved on its own;
 // stacked panes fold; the Results pane with the results tree.
 
 import { expect, test } from "@playwright/test";

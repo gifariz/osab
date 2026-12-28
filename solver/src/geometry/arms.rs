@@ -38,6 +38,17 @@ pub fn to_ends(u: &mut [f64], arms: &[[f64; 3]]) {
     }
 }
 
+/// Inverse displacement transformation, from the ends to their joints.
+pub fn from_ends(u: &mut [f64], arms: &[[f64; 3]]) {
+    for (k, e) in arms.iter().enumerate() {
+        let o = 6 * k;
+        let d = axes::cross([u[o + 3], u[o + 4], u[o + 5]], *e);
+        for c in 0..3 {
+            u[o + c] -= d[c];
+        }
+    }
+}
+
 /// Element-end forces to the forces they put on the joints (Tᵀ f).
 pub fn to_joints(f: &mut [f64], arms: &[[f64; 3]]) {
     for (k, e) in arms.iter().enumerate() {

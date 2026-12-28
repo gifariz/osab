@@ -22,9 +22,9 @@ turns. kN, m; written by `checks/make_orthotropic_benchmark.py`.
 
 Hand values (`hand.json`, closed forms): the cantilever with e1 and g12; the patches' constant states, which
 one element reproduces exactly: strains (t Q)^-1 N and curvatures D^-1 M, Q the plane-stress matrix of the
-compliance [1/e1, -u12/e2, 0; -u12/e2, 1/e2, 0; 0, 0, 1/g12] (plane stress, s33 = 0)
-turned to the global axes, D = t^3/12 Q; the joint displacements by integrating the strains from the supports
-(the drilling rotation half the shear strain), forces and moments in the local axes, and the reactions. The
-modified patches: each term (i, j) of the local matrix times sqrt(a_i a_j).
+compliance [1/e1, -u12/e2, 0; -u12/e2, 1/e2, 0; 0, 0, 1/g12] (plane stress, s33 = 0) turned to the global
+axes, D = t^3/12 Q; the joint displacements by integrating the strains from the supports (the drilling
+rotation half the shear strain), forces and moments in the local axes, and the reactions. The modified
+patches: each term (i, j) of the local matrix times sqrt(a_i a_j).
 
 Reference files: `hand.json` (912 values).

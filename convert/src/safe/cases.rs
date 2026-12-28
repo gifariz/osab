@@ -1,18 +1,18 @@
-//! Linear static load cases and load combinations. A case or combination spreads over several rows with the
-//! same name (a combination's type only on its first). A case that starts from a nonlinear case or excludes a
-//! group is left out and reported, and so is every combination that uses a case or combination left out (or
-//! one the file does not define). A nonlinear static case is a short-term cracked case or, without a cracked
-//! option, the linear sum of its loads; one that continues another case or has geometric nonlinearity is
-//! left out, a long-term one is the linear sum of its loads, both reported.
+//! Static load cases and combinations. Settings repeat across the rows of a case. Cases with unsupported
+//! geometry or excluded groups and their dependent combinations are reported and left out.
 
 use std::collections::{HashMap, HashSet};
 
 use osab_solver::cracked::CrackedCase;
-use osab_solver::model::{ComboItem, ComboType, LoadCase, LoadCombination, PatternLoad};
+use osab_solver::model::{
+    ComboItem, ComboType, Geometry, LoadCase, LoadCombination, NonlinearCase, PatternLoad,
+};
 use osab_solver::Id;
 
 use super::import::Ctx;
+use crate::core::cases::{order_static_cases, p_delta_geometry};
 use crate::rules::RowReader;
+use crate::text::table::TableFile;
 
 pub(super) struct RawCombo {
     pub name: String,
@@ -28,8 +28,29 @@ pub(super) struct Cases {
     /// Cases left out (their type or start is not converted): their further rows are taken whole.
     pub left: HashSet<String>,
     pub index: HashMap<String, usize>,
+    cracked_names: HashSet<String>,
     pub combos: Vec<RawCombo>,
     pub combo_index: HashMap<String, usize>,
+}
+
+impl Cases {
+    pub(super) fn new(file: &TableFile) -> Self {
+        let cracked_names = file
+            .tables
+            .iter()
+            .filter(|t| {
+                t.name
+                    .eq_ignore_ascii_case("LOAD CASE DEFINITIONS - NONLINEAR STATIC")
+            })
+            .flat_map(|t| &t.rows)
+            .filter(|r| matches!(r.get("Cracked Option"), Some("Short Term" | "Long Term")))
+            .filter_map(|r| r.get("Name").map(str::to_string))
+            .collect();
+        Self {
+            cracked_names,
+            ..Self::default()
+        }
+    }
 }
 
 /// `LOAD CASE DEFINITIONS - LINEAR STATIC`.
@@ -44,13 +65,25 @@ pub(super) fn case(ctx: &mut Ctx, row: &mut RowReader) {
         Some(&ci) => {
             // Its further rows repeat the case's settings.
             row.take("Initial Condition");
+            row.take("Nonlinear Case");
             row.take("Exclude Group");
             ci
         }
         None => {
-            let start = row.has("Initial Condition");
-            let unstressed =
-                !start || row.choose("Initial Condition", &mut ctx.report) == Some("Unstressed");
+            let mut start = initial(row, &mut ctx.report);
+            if start
+                .as_ref()
+                .is_ok_and(|id| id.as_ref().is_some_and(|id| id.0 == "None"))
+            {
+                let (rule, effect) = super::rules::LINEAR_CASE_CRACKED_INITIAL;
+                ctx.report.drop(
+                    rule,
+                    "Initial Condition \"Nonlinear Case\"",
+                    effect,
+                    Some(&name),
+                );
+                start = Err(());
+            }
             let group = row.take("Exclude Group").unwrap_or("None");
             if group != "None" {
                 ctx.report.drop(
@@ -60,7 +93,12 @@ pub(super) fn case(ctx: &mut Ctx, row: &mut RowReader) {
                     Some(&name),
                 );
             }
-            if !unstressed || group != "None" {
+            let Ok(stiffness_from) = start else {
+                ctx.cases.left.insert(name);
+                row.take_all();
+                return;
+            };
+            if group != "None" {
                 ctx.cases.left.insert(name);
                 row.take_all();
                 return;
@@ -70,6 +108,7 @@ pub(super) fn case(ctx: &mut Ctx, row: &mut RowReader) {
                 .insert(name.clone(), ctx.model.load_cases.len());
             ctx.model.load_cases.push(LoadCase {
                 id: Id(name.clone()),
+                stiffness_from,
                 ..Default::default()
             });
             ctx.model.load_cases.len() - 1
@@ -96,6 +135,19 @@ pub(super) fn case(ctx: &mut Ctx, row: &mut RowReader) {
     }
 }
 
+fn initial(row: &mut RowReader, report: &mut crate::Report) -> Result<Option<Id>, ()> {
+    let has_initial = row.has("Initial Condition");
+    let init = row.choose("Initial Condition", report);
+    let named = row.take("Nonlinear Case");
+    match (has_initial, init) {
+        (_, Some("Nonlinear Case")) => Ok(Some(Id(named.unwrap_or("").to_string()))),
+        // There is no model-wide stiffness preset in these tables. For a linear case, an unstressed
+        // start is the model stiffness. For a nonlinear case, it starts from zero.
+        (false, _) | (_, Some("Unstressed")) => Ok(None),
+        _ => Err(()),
+    }
+}
+
 /// `LOAD CASE DEFINITIONS - NONLINEAR STATIC`: one row per load, the case's settings on each.
 pub(super) fn nonlinear(ctx: &mut Ctx, row: &mut RowReader) {
     let name = row.take("Name").unwrap_or("").to_string();
@@ -109,6 +161,7 @@ pub(super) fn nonlinear(ctx: &mut Ctx, row: &mut RowReader) {
             // Its further rows repeat the case's settings.
             for k in [
                 "Initial Condition",
+                "Nonlinear Case",
                 "Geometric Nonlinearity",
                 "Cracked Option",
                 "Convergence Check Type",
@@ -121,16 +174,63 @@ pub(super) fn nonlinear(ctx: &mut Ctx, row: &mut RowReader) {
         }
         None => {
             let report = &mut ctx.report;
-            let start = !row.has("Initial Condition")
-                || row.choose("Initial Condition", report) == Some("Unstressed");
-            let linear = !row.has("Geometric Nonlinearity")
-                || row.choose("Geometric Nonlinearity", report) == Some("None");
-            if !start || !linear {
+            let start = initial(row, report);
+            let has_geometry = row.has("Geometric Nonlinearity");
+            let geometry = row.choose("Geometric Nonlinearity", report);
+            let Ok(continue_from) = start else {
+                ctx.cases.left.insert(name);
+                row.take_all();
+                return;
+            };
+            if has_geometry && geometry.is_none() {
                 ctx.cases.left.insert(name);
                 row.take_all();
                 return;
             }
-            let short = row.choose("Cracked Option", report) == Some("Short Term");
+            let has_cracked_option = row.has("Cracked Option");
+            let crack_type = row.choose("Cracked Option", report);
+            let short = crack_type == Some("Short Term");
+            let general = !has_cracked_option || crack_type == Some("None");
+            if !general && continue_from.is_some() {
+                let (rule, effect) = super::rules::CRACKED_CASE_INITIAL;
+                report.drop(
+                    rule,
+                    "Initial Condition \"Nonlinear Case\"",
+                    effect,
+                    Some(&name),
+                );
+                ctx.cases.left.insert(name);
+                row.take_all();
+                return;
+            }
+            let geometry = match geometry {
+                Some(value @ ("P-Delta" | "P-Delta plus Large Displacements")) => p_delta_geometry(
+                    report,
+                    &name,
+                    value == "P-Delta plus Large Displacements",
+                    general,
+                    true,
+                ),
+                _ => Geometry::None,
+            };
+            if general {
+                crate::core::cases::nonlinear_settings(
+                    report,
+                    &name,
+                    [
+                        ("Max Total Steps", row.row.get("Max Total Steps"), 200.0),
+                        ("Max Null Steps", row.row.get("Max Null Steps"), 50.0),
+                        ("Max CS Iterations", row.row.get("Max CS Iterations"), 10.0),
+                        ("Max NR Iterations", row.row.get("Max NR Iterations"), 40.0),
+                        (
+                            "Iteration Tolerance",
+                            row.row.get("Iteration Tolerance"),
+                            1e-4,
+                        ),
+                    ],
+                    None,
+                );
+            }
             row.choose("Convergence Check Type", report);
             let tol = row.take_number("Displ Tolerance", &ctx.units, report);
             let most = row.take_number("Max Iterations", &ctx.units, report);
@@ -147,11 +247,17 @@ pub(super) fn nonlinear(ctx: &mut Ctx, row: &mut RowReader) {
             ctx.model.load_cases.push(LoadCase {
                 id: Id(name.clone()),
                 cracked,
+                nonlinear: general.then_some(NonlinearCase {
+                    continue_from,
+                    geometry,
+                    ..Default::default()
+                }),
                 ..Default::default()
             });
             ctx.model.load_cases.len() - 1
         }
     };
+    row.cracked_controls = ctx.cases.cracked_names.contains(&name);
     let load = row
         .has("Load Type")
         .then(|| row.choose("Load Type", &mut ctx.report));
@@ -212,6 +318,14 @@ pub(super) fn combo(ctx: &mut Ctx, row: &mut RowReader) {
 /// left out (or not in the file) are left out too and reported; the rest go into the model in the file's
 /// order.
 pub(super) fn finish(ctx: &mut Ctx) {
+    order_static_cases(&mut ctx.model, &mut ctx.report);
+    crate::core::on_cracked::finish(&mut ctx.model, &mut ctx.report);
+    let runs: HashSet<&str> = ctx
+        .model
+        .load_cases
+        .iter()
+        .map(|case| case.id.0.as_str())
+        .collect();
     let combos = std::mem::take(&mut ctx.cases.combos);
     let names: HashSet<&str> = combos.iter().map(|c| c.name.as_str()).collect();
     let mut left: HashSet<&str> = combos
@@ -232,7 +346,7 @@ pub(super) fn finish(ctx: &mut Ctx) {
                     if names.contains(t.as_str()) {
                         left.contains(t.as_str())
                     } else {
-                        !ctx.cases.index.contains_key(t)
+                        !runs.contains(t.as_str())
                     }
                 })
             })
@@ -263,6 +377,7 @@ pub(super) fn finish(ctx: &mut Ctx) {
         ctx.model.load_combinations.push(LoadCombination {
             id: Id(c.name.clone()),
             kind: c.kind.expect("a combination with a type"),
+            of: None,
             items: c
                 .items
                 .iter()
@@ -277,4 +392,5 @@ pub(super) fn finish(ctx: &mut Ctx) {
                 .collect(),
         });
     }
+    crate::core::on_cracked::combinations(&mut ctx.model, &mut ctx.report);
 }

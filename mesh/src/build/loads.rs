@@ -126,18 +126,29 @@ pub(super) fn loads(build: &mut Build<'_>) -> Result<(), Error> {
             }
         }
     }
-    for (c, oc) in am.load_sets_mut().zip(obj.load_sets()) {
+    // Staged sets follow the Ritz starts, then come the history and buckling cases', in both walks.
+    let staged: Vec<_> = obj.stage_loads().collect();
+    let first = obj.load_sets().count() - obj.time_load_sets().count() - staged.len();
+    for (index, (c, oc)) in am.load_sets_mut().zip(obj.load_sets()).enumerate() {
+        let stage = index.checked_sub(first).and_then(|i| staged.get(i));
         c.area_loads.clear();
         let own_node_loads = c.node_loads.len();
         let mut floor_frame_loads: Vec<FrameLoad> = Vec::new();
         // A Membrane floor's normal loads on its elements, for the mass source (`LoadCase::mass_loads`).
         let mut floor_mass_loads: Vec<AreaLoad> = Vec::new();
+        let stage_areas: Option<HashSet<&Id>> = stage.map(|s| s.areas.iter().collect());
         let floor_weight: Vec<AreaLoad> = membrane_floor_objects
             .iter()
             .map(|a| AreaLoad {
                 area: a.id.clone(),
                 dir: LoadDir::Z,
-                q: -oc.self_weight * obj.area_weight(a),
+                q: -stage.map_or(oc.self_weight, |s| {
+                    if stage_areas.as_ref().is_some_and(|set| set.contains(&a.id)) {
+                        s.self_weight
+                    } else {
+                        0.
+                    }
+                }) * obj.area_weight(a),
             })
             .filter(|l| l.q != 0.0)
             .collect();
@@ -280,8 +291,8 @@ pub(super) fn loads(build: &mut Build<'_>) -> Result<(), Error> {
                 }
             }
         }
-        // The mass source counts a Membrane floor's normal loads at its elements' corners (probe
-        // 8): the case without the transferred loads, with those loads on the elements instead.
+        // The mass source counts a Membrane floor's normal loads at its elements' corners:
+        // the case without the transferred loads, with those loads on the elements instead.
         if !floor_mass_loads.is_empty() {
             let mut m = c.clone();
             m.node_loads.truncate(own_node_loads);

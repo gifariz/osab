@@ -15,16 +15,26 @@ export type DialogName =
   | "frameAssign"
   | "frameModifiers"
   | "frameReleases"
+  | "frameHinges"
   | "frameOffsets"
   | "frameInsertion"
   | "areaInsertion"
   | "diaphragms"
   | "assignDiaphragm"
   | "jointMasses"
-  | "massSource"
+  | "massSources"
+  | "monitors"
+  | "pushoverCurve"
+  | "histories"
+  | "exportAnimation"
+  | "frameDiagram"
   | "pDelta"
   | "cracking"
   | "spectrumFunctions"
+  | "timeFunctions"
+  | "groundMotions"
+  | "recordSets"
+  | "acceptance"
   | "areaModifiers"
   | "areaSections"
   | "areaAssign"
@@ -42,6 +52,7 @@ export type DialogName =
   | "exportText"
   | "exportReport"
   | "welcome"
+  | "download"
   | "check"
   | "preferences"
   | "analysisOptions"
@@ -51,10 +62,9 @@ export type DialogName =
   | "spandrelLabels"
   | "meshSettings"
   | "angleLimits"
-  | "beamTorsion"
+  | "otherOptions"
   | "areaMesh"
-  | "areaCracking"
-  | "frameCracking"
+  | "objectCracking"
   | "frameOutputStations"
   | "loadSets"
   | "assignLoadSet"
@@ -64,6 +74,9 @@ export type DialogName =
   | "specialJoint"
   | "lineSpringProps"
   | "linkProps"
+  | "hingeProps"
+  | "areaHinges"
+  | "hingeInspect"
   | "toolbars"
   | "areaSpringProps"
   | "lineSprings"
@@ -72,18 +85,27 @@ export type DialogName =
   | "replicate"
   | "selectType"
   | "showLoads"
-  | "displayOptions";
+  | "displayOptions"
+  | "analysisMessages"
+  | "runLog";
 
 export interface Notice {
   text: string;
   level: "info" | "error";
   /** Stays until clicked, with a Copy button (errors of the app's own code, to report). */
   sticky?: boolean;
+  /** Stays until clicked, with the button for the Windows app (web version: a model above the browser's limit). */
+  download?: boolean;
 }
 
 export interface WindowsSlice {
   /** Open windows, the one used last at the end. */
   windows: { name: DialogName; item: Id | null; seq: number }[];
+  /**
+   * Whether the front window is the active part of the app. A click outside the windows (the view, the side panel,
+   * the menus) makes them inactive: still shown, but Esc and keys go to the view; a click in a window activates it.
+   */
+  windowActive: boolean;
   dialog: DialogName | null;
   notice: Notice | null;
   /** Member shown in the member diagram panel. */
@@ -98,14 +120,17 @@ export interface WindowsSlice {
   closeDialog(d: DialogName): void;
   /** Brings a window to the front. */
   focusDialog(d: DialogName): void;
+  /** The windows stay shown but are no longer active (a click outside them). */
+  deactivateWindows(): void;
   setLeftTab(tab: "model" | "properties" | "results"): void;
-  notify(text: string, level?: Notice["level"], sticky?: boolean): void;
+  notify(text: string, level?: Notice["level"], sticky?: boolean, download?: boolean): void;
   setMemberPanel(id: Id | null): void;
 }
 
 export const createWindowsSlice: SliceCreator<WindowsSlice> = (set, get) => ({
     dialog: null,
     windows: [],
+    windowActive: false,
     notice: null,
     memberPanel: null,
     leftTab: "model",
@@ -119,28 +144,33 @@ export const createWindowsSlice: SliceCreator<WindowsSlice> = (set, get) => ({
       const seq = get().windows.find((w) => w.name === name)?.seq ?? Math.max(0, ...get().windows.map((w) => w.seq)) + 1;
       const windows = name === null ? get().windows.slice(0, -1) : [...rest, { name, item, seq }];
       const top = windows[windows.length - 1];
-      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null });
+      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null, windowActive: !!top });
     },
 
     closeDialog(name) {
       const windows = get().windows.filter((w) => w.name !== name && !(name === "storyData" && w.name === "grid"));
       const top = windows[windows.length - 1];
-      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null });
+      // The window behind becomes the active one when the active one closes.
+      set({ windows, dialog: top?.name ?? null, dialogItem: top?.item ?? null, pick: null, windowActive: get().windowActive && !!top });
     },
 
     focusDialog(name) {
       const w = get().windows.find((x) => x.name === name);
       if (!w) return;
       const windows = [...get().windows.filter((x) => x.name !== name), w];
-      set({ windows, dialog: w.name, dialogItem: w.item });
+      set({ windows, dialog: w.name, dialogItem: w.item, windowActive: true });
+    },
+
+    deactivateWindows() {
+      if (get().windowActive) set({ windowActive: false });
     },
 
     setLeftTab(leftTab) {
       set({ leftTab });
     },
 
-    notify(text, level = "info", sticky = false) {
-      set({ notice: { text, level, ...(sticky ? { sticky } : {}) } });
+    notify(text, level = "info", sticky = false, download = false) {
+      set({ notice: { text, level, ...(sticky ? { sticky } : {}), ...(download ? { download } : {}) } });
     },
 
     setMemberPanel(memberPanel) {

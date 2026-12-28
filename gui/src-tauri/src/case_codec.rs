@@ -72,6 +72,15 @@ fn element(e: &ElementResults) -> ElementGeometry {
 }
 
 impl Geometry {
+    /// Only the joints, in the results folder's order: results without a load case (a history case's maximum and
+    /// minimum only) still give each saved step's displacements in this order.
+    pub fn joints(ids: Vec<String>) -> Geometry {
+        Geometry {
+            displacements: ids.into_iter().map(Id).collect(),
+            ..Geometry::default()
+        }
+    }
+
     pub fn of(c: &CaseResults) -> Geometry {
         Geometry {
             displacements: c.displacements.iter().map(|d| d.node.clone()).collect(),

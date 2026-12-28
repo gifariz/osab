@@ -1,0 +1,187 @@
+{
+  "version": 5,
+  "title": "Bench history fixture: SDOF free decay",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "elastic",
+      "E": 25000000.0,
+      "nu": 0.2,
+      "weight": 0
+    }
+  ],
+  "sections": [
+    {
+      "id": "col",
+      "A": 0.04,
+      "I22": 0.00013333333333333337,
+      "I33": 0.00013333333333333337,
+      "J": 0.00022533333333333338,
+      "depth": 0.2,
+      "width": 0.2,
+      "As2": 0.03333333333333334,
+      "As3": 0.03333333333333334
+    }
+  ],
+  "nodes": [
+    {
+      "id": "base",
+      "x": 0,
+      "y": 0,
+      "z": 0
+    },
+    {
+      "id": "top",
+      "x": 0,
+      "y": 0,
+      "z": 4.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "base",
+      "fix": "fixed"
+    },
+    {
+      "node": "top",
+      "fix": [
+        "uy",
+        "uz",
+        "rx",
+        "ry",
+        "rz"
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "id": "c1",
+      "type": "frame",
+      "nodes": [
+        "base",
+        "top"
+      ],
+      "material": "elastic",
+      "section": "col"
+    }
+  ],
+  "masses": [
+    {
+      "node": "top",
+      "ux": 20.0
+    }
+  ],
+  "mass_source": {
+    "elements": false,
+    "joint_masses": true,
+    "lateral_only": true,
+    "lump_at_stories": false
+  },
+  "modal": {
+    "id": "modes",
+    "modes": 1
+  },
+  "mesh": "off",
+  "on_instability": "stop",
+  "time_functions": [
+    {
+      "id": "kick",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.02,
+          1.0
+        ],
+        [
+          0.08,
+          1.0
+        ],
+        [
+          0.12,
+          0.0
+        ],
+        [
+          2.0,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "history_cases": [
+    {
+      "id": "rayleigh",
+      "type": "direct",
+      "nonlinear": true,
+      "loads": [
+        {
+          "dir": "X",
+          "function": "kick",
+          "scale": 1.2
+        }
+      ],
+      "steps": {
+        "count": 200,
+        "dt": 0.01
+      },
+      "integration": {
+        "method": "newmark",
+        "gamma": 0.5,
+        "beta": 0.25
+      },
+      "substeps": {
+        "max": 0.01,
+        "min": 1e-08
+      },
+      "damping": {
+        "rayleigh": {
+          "periods": [
+            0.6,
+            1.8
+          ],
+          "ratios": [
+            0.065,
+            0.055
+          ]
+        }
+      }
+    },
+    {
+      "id": "modal_damping",
+      "type": "direct",
+      "nonlinear": true,
+      "loads": [
+        {
+          "dir": "X",
+          "function": "kick",
+          "scale": 1.2
+        }
+      ],
+      "steps": {
+        "count": 200,
+        "dt": 0.01
+      },
+      "integration": {
+        "method": "newmark",
+        "gamma": 0.5,
+        "beta": 0.25
+      },
+      "substeps": {
+        "max": 0.01,
+        "min": 1e-08
+      },
+      "modal": "modes",
+      "damping": {
+        "modal": {
+          "ratio": 0.07
+        }
+      }
+    }
+  ]
+}

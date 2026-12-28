@@ -86,7 +86,13 @@ export async function fill(page: Page, label: string, value: string) {
 
 export async function menu(page: Page, title: string, item: string) {
   await page.locator(".menubar").getByRole("button", { name: title, exact: true }).click();
-  await page.getByRole("menuitem", { name: new RegExp(item) }).click();
+  const target = page.getByRole("menuitem", { name: new RegExp(item) });
+  // An item in a submenu (Assign > Joint, Frame, Area): open each submenu until it shows.
+  if ((await target.count()) === 0) {
+    const subs = page.locator(".menubar [aria-haspopup=menu]");
+    for (let i = 0; i < (await subs.count()) && (await target.count()) === 0; i++) await subs.nth(i).hover();
+  }
+  await target.click();
 }
 
 /**
@@ -150,14 +156,15 @@ export type { IdMap, RefValue } from "./compare";
 
 /**
  * Compares the app's current results with benchmark values (`referenceChecks`: `osab bench`'s rule).
- * Returns how many were compared.
+ * Returns how many were compared. `skipBetween`: member forces at places between a member's output stations
+ * are left out (the app holds values at its stations only; `osab bench` checks them).
  */
-export async function compareResults(page: Page, refs: RefValue[], ids: IdMap = {}) {
+export async function compareResults(page: Page, refs: RefValue[], ids: IdMap = {}, skipBetween = false) {
   // Only the result kinds these values need (a building's shells alone are millions of numbers).
   const of: Record<string, ResultKind> = { force: "frames", shell: "shells", joint_drift: "stories", story_drift: "stories", story_force: "stories", pier: "piers", spandrel: "piers" };
   const only = { kinds: [...new Set<ResultKind>(["primary", ...refs.map((v) => of[v.kind] ?? "primary")])], shapes: refs.some((v) => v.kind === "mode_shape") };
   const results = (await page.evaluate((o) => window.__osab!.allResults(o), only))!;
-  const checks = referenceChecks(results, refs, ids);
+  const checks = referenceChecks(results, refs, ids).filter((c) => !(skipBetween && c.between));
   const off = checks.filter((c) => !(Math.abs(c.got - c.want) <= c.tolerance)).map((c) => `${c.label}: ${c.got} vs ${c.want} (± ${c.tolerance})`);
   expect(off.slice(0, 10)).toEqual([]);
   return checks.length;
@@ -197,7 +204,7 @@ export async function comparePublic(page: Page, name: string, ids: IdMap = {}, k
   for (const f of PUBLIC_REFS) {
     if (!existsSync(`${repo}tests/benchmarks/${name}/${f}`)) continue;
     const values = (bench(name, f).values as RefValue[]).filter((v) => !NOT_COMPARED.has(v.kind) && keep(v));
-    if (values.length) n += await compareResults(page, values, ids);
+    if (values.length) n += await compareResults(page, values, ids, true);
   }
   return n;
 }

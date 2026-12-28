@@ -1,0 +1,147 @@
+{
+  "source": "Small direct-stiffness solves in each bending plane (checks/make_chord_benchmark.py): each element's cubic elastic stiffness plus the chord's P / l [1, -1; -1, 1] on its end translations; rigid end zones as arms carrying the axial force as bars (P a on the joint's turn). K1 in closed form: lateral stiffness 3 EI / L^3 - P / L = 14000.0 (X), 2750.0 (Y) kN/m. Base moments H L + P u; K1's moment at mid-height from the chord, H L / 2 + P u / 2.",
+  "values": [
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "K1_1",
+      "dof": "ux",
+      "value": 0.0007142857142857143
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "K1_1",
+      "dof": "ux",
+      "value": 0.0007142857142857143
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "K1_0",
+      "dof": "my",
+      "value": -32.142857142857146
+    },
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "K1_1",
+      "dof": "uy",
+      "value": 0.001818181818181818
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "K1_1",
+      "dof": "uy",
+      "value": 0.001818181818181818
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "K1_0",
+      "dof": "mx",
+      "value": 20.454545454545453
+    },
+    {
+      "case": "LAT",
+      "kind": "force",
+      "element": "K1",
+      "at": 1.5,
+      "comp": "M3",
+      "value": 16.071428571428573
+    },
+    {
+      "case": "LAT",
+      "kind": "force",
+      "element": "K1",
+      "at": 1.5,
+      "comp": "M2",
+      "value": 10.227272727272727
+    },
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "K4_4",
+      "dof": "ux",
+      "value": 0.0007238883103061223
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "K4_4",
+      "dof": "ux",
+      "value": 0.0007238883103061223
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "K4_0",
+      "dof": "my",
+      "value": -32.17166493091837
+    },
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "K4_4",
+      "dof": "uy",
+      "value": 0.0019525609320969516
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "K4_4",
+      "dof": "uy",
+      "value": 0.0019525609320969516
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "K4_0",
+      "dof": "mx",
+      "value": 20.857682796290856
+    },
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "KO1_1",
+      "dof": "ux",
+      "value": 0.0004021292599664406
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "KO1_1",
+      "dof": "ux",
+      "value": 0.0004021292599664406
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "KO1_0",
+      "dof": "my",
+      "value": -31.206387779899323
+    },
+    {
+      "case": "LAT",
+      "kind": "disp",
+      "node": "KO1_1",
+      "dof": "uy",
+      "value": 0.0009487338715241834
+    },
+    {
+      "case": "PDLAT",
+      "kind": "disp",
+      "node": "KO1_1",
+      "dof": "uy",
+      "value": 0.0009487338715241834
+    },
+    {
+      "case": "LAT",
+      "kind": "reaction",
+      "node": "KO1_0",
+      "dof": "mx",
+      "value": 17.84620161457255
+    }
+  ]
+}

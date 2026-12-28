@@ -1,5 +1,5 @@
-// Assign > Frame > Output Stations: the output stations along each element of the selected frames, by a largest
-// spacing or a least number, or the default (the middle of the clear length).
+// Assign > Frame Assignments > Output Stations: where the selected frames' results are reported, by a largest spacing or a
+// least number, or the default (beams at most 0.5 m apart, columns and braces 3 stations; solver/src/recovery/stations.rs).
 
 import { useState } from "react";
 

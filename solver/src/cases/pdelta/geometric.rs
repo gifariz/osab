@@ -1,5 +1,5 @@
 //! P-Delta: a geometric stiffness added to the stiffness of every case (load cases, the modal case and
-//! so spectrum cases, combinations). Rules and their probes: docs/phases/P_DELTA_PLAN.md.
+//! so spectrum cases, combinations).
 //!
 //! - **From the mass:** every joint with mass gets a negative spring -m g / z to the ground in UX and
 //!   UY, z its height above the base level; no axial force anywhere.
@@ -12,6 +12,7 @@
 use crate::dof::NDF;
 use crate::elements::{distributed_part, LocalLoad};
 use crate::model::Model;
+use crate::nonlinear::Policy;
 
 /// The P-Delta load's iterations stop when the relative unbalance is below this.
 pub const TOLERANCE: f64 = 1e-4;
@@ -48,6 +49,19 @@ pub fn newton_stalled(unbalance: &[f64]) -> bool {
         .fold(f64::INFINITY, f64::min);
     unbalance[n - STALLED..].iter().all(|u| !(*u < best))
 }
+
+/// The P-Delta load's iterations as the solution loop (`nonlinear::solve`) takes them: the limits and
+/// rules above; one step, never halved (a step that does not converge ends the iterations), and no limit
+/// on the factorizations but the Newton steps'.
+pub(crate) const POLICY: Policy = Policy {
+    tolerance: TOLERANCE,
+    constant: CONSTANT_STIFFNESS,
+    newton: NEWTON,
+    leave_constant: leave_constant_stiffness,
+    newton_stalled,
+    halvings: 0,
+    factorizations: usize::MAX,
+};
 
 /// The mass method's springs at every joint: -m g / z in UX and UY (the joint's own mass in each), z the
 /// joint's height above the base level (the lowest story level; without stories, the lowest joint).
@@ -108,8 +122,7 @@ pub fn mean_axial(end: &[f64; 12], loads: &[LocalLoad], l: f64) -> f64 {
 
 /// The relative unbalance of the P-Delta load: the size (Euclidean norm) of the unbalance `r` on the
 /// equations over that of the external joint forces, the joint loads on the equations `loads` and the
-/// support reactions' forces `reactions` (member loads count through the reactions only); matches the
-/// measured unbalance to 4e-6 (docs/SOURCES.md).
+/// support reactions' forces `reactions` (member loads count through the reactions only).
 pub fn relative_unbalance(r: &[f64], loads: &[f64], reactions: &[f64]) -> f64 {
     let sq = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>();
     let f = (sq(loads) + sq(reactions)).sqrt();
@@ -166,16 +179,16 @@ mod tests {
 
     #[test]
     fn constant_stiffness_stops_when_it_runs_out_or_grows_twice_in_a_row() {
-        // The first comparison does not count: three rises are needed from the start (probe 5, NW101).
-        assert!(!leave_constant_stiffness(&[64.6, 65.0, 65.6]));
-        assert!(leave_constant_stiffness(&[64.6, 65.0, 65.6, 66.2]));
-        // Falling first, then growing twice (NWM1).
-        let falling = [66.2, 33.1, 16.9, 9.25, 6.22, 5.53, 5.74];
+        // The first comparison does not count: three rises are needed from the start.
+        assert!(!leave_constant_stiffness(&[64.0, 65.0, 66.0]));
+        assert!(leave_constant_stiffness(&[64.0, 65.0, 66.0, 67.0]));
+        // Falling first, then growing twice.
+        let falling = [64.0, 32.0, 16.0, 9.0, 6.0, 5.0, 5.5];
         assert!(!leave_constant_stiffness(&falling));
-        assert!(leave_constant_stiffness(&[&falling[..], &[6.23]].concat()));
+        assert!(leave_constant_stiffness(&[&falling[..], &[6.0]].concat()));
         // Growing once only.
         assert!(!leave_constant_stiffness(&[9.0, 8.0, 7.0, 7.5, 7.2]));
-        // Out of iterations (NW99).
+        // Out of iterations.
         assert!(leave_constant_stiffness(&[
             10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0
         ]));
@@ -184,7 +197,7 @@ mod tests {
     #[test]
     fn mean_axial_force_of_a_point_load_and_a_uniform_one() {
         // 3 m member, end force 3000 at end i (compression), an axial point load -3000 at 1 m: P is
-        // -3000 over the first metre, 0 after; mean -1000 (probe 2, KPT).
+        // -3000 over the first metre, 0 after; mean -1000.
         let mut end = [0.0; 12];
         end[0] = 3000.0;
         let pt = [LocalLoad::Point {
@@ -193,7 +206,7 @@ mod tests {
             at: 1.0,
         }];
         assert!((mean_axial(&end, &pt, 3.0) + 1000.0).abs() < 1e-9);
-        // A uniform axial load -1000 / m from 3000 at end i to 0: mean -1500 (probe 1, KW).
+        // A uniform axial load -1000 / m from 3000 at end i to 0: mean -1500.
         let un = [LocalLoad::uniform(0, -1000.0, 0.0, 3.0)];
         assert!((mean_axial(&end, &un, 3.0) + 1500.0).abs() < 1e-9);
     }

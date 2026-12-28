@@ -9,10 +9,13 @@ import { t } from "../i18n";
 const tr = t;
 import { areasUsing, deleteAreaSection } from "../model/areaOps";
 import { objectTypes, type AreaType, type FrameType } from "../model/objectTypes";
-import { copyDefinition, deleteLoadPattern, deleteMaterial, deleteSection, membersUsing } from "../model/ops";
+import { runCommand } from "../commands/registry";
+import { deleteMaterial, deleteSection, membersUsing } from "../model/ops";
 import { objectsInStory, storyLevels } from "../model/stories";
-import type { Id, Model, Results } from "../model/types";
-import { resultKey, resultLabel } from "../scene/buildResultsScene";
+import type { Id, Model, Results, StepTable } from "../model/types";
+import { resultKey } from "../scene/buildResultsScene";
+import { labelWithStatus } from "./caseStatus";
+import { useStepTables } from "./stepTables";
 import { SELECTION_KEYS, fullSelection, selectionCount, useStore, type DialogName, type DisplayMode, type LoadTypes, type Selection } from "../state/store";
 import { unfoldPane, usePrefs } from "../state/prefs";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -61,7 +64,7 @@ function definitionMenu(kind: "material" | "section", id: Id, dialog: DialogName
   const p: PropertyDrag = { kind, id };
   return [
     { label: t("ex.edit"), run: () => st().openDialog(dialog, id) },
-    { label: t("ex.copy"), run: () => void st().edit((m) => copyDefinition(m, kind, id).model) },
+    { label: t("ex.copy"), run: () => void runCommand("definition.copy", { kind, id }) },
     { label: t("ex.assign"), enabled: assignTargets(p).length > 0, run: () => assignProperty(p) },
     "-",
     ...objectMenu({ frames: membersUsing(st().model, kind, id), areas: kind === "material" ? areasUsing(st().model, "material", id) : [] }),
@@ -74,7 +77,7 @@ function areaSectionMenu(id: Id): (MenuItem | "-")[] {
   const p: PropertyDrag = { kind: "areaSection", id };
   return [
     { label: t("ex.edit"), run: () => st().openDialog("areaSections", id) },
-    { label: t("ex.copy"), run: () => void st().edit((m) => copyDefinition(m, "areaSection", id).model) },
+    { label: t("ex.copy"), run: () => void runCommand("definition.copy", { kind: "areaSection", id }) },
     { label: t("ex.assign"), enabled: assignTargets(p).length > 0, run: () => assignProperty(p) },
     "-",
     ...objectMenu({ areas: areasUsing(st().model, "areaSection", id) }),
@@ -109,7 +112,7 @@ function showResults(caseId: Id, mode: DisplayMode) {
   unfoldPane("results");
 }
 
-function buildTree(m: Model, results: Results | null): TreeNode[] {
+function buildTree(m: Model, results: Results | null, stageTables?: Map<Id, StepTable>): TreeNode[] {
   const materials: TreeNode[] = m.materials.map((x) => ({
     key: `mat:${x.id}`,
     label: x.id,
@@ -159,9 +162,9 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
         ? { label: t("ex.hideLoads"), run: () => st().setDisplay({ loadsPattern: null }) }
         : { label: t("ex.showLoads"), run: () => showLoads(p.id, "all") },
       { label: t("ex.edit"), run: () => st().openDialog("patterns", p.id) },
-      { label: t("ex.copyPattern"), run: () => void st().edit((mm) => copyDefinition(mm, "pattern", p.id).model) },
+      { label: t("ex.copyPattern"), run: () => void runCommand("definition.copy", { kind: "pattern", id: p.id }) },
       "-",
-      { label: t("ex.deletePattern"), run: () => st().edit((mm) => deleteLoadPattern(mm, p.id)) },
+      { label: t("ex.deletePattern"), run: () => runCommand("loadPattern.delete", { id: p.id }) },
     ],
   }));
 
@@ -243,7 +246,7 @@ function buildTree(m: Model, results: Results | null): TreeNode[] {
       label: t("ex.results"),
       children: results.cases.map((c) => ({
         key: `res:${resultKey(c)}`,
-        label: resultLabel(c),
+        label: labelWithStatus(m, results, c, stageTables?.get(c.id)),
         open: () => showResults(resultKey(c), "deformed"),
         // What can be shown of the case, each opened by a click.
         children: [
@@ -279,10 +282,23 @@ export function Explorer({ only }: { only?: "results" } = {}) {
   const [open, setOpen] = useState<Set<string>>(() => new Set()); // every row starts collapsed
   const [menu, setMenu] = useState<{ x: number; y: number; items: (MenuItem | "-")[] } | null>(null);
   const lang = usePrefs((p) => p.lang);
+  const stagedIds = useMemo(
+    () => (results ? [...new Set(results.cases.filter((c) => c.steps?.coordinate === "stage").map((c) => c.id))] : []),
+    [results],
+  );
+  const stageTablesList = useStepTables(stagedIds.length ? results : null, stagedIds);
+  const stageTables = useMemo(() => {
+    const map = new Map<Id, StepTable>();
+    stagedIds.forEach((id, i) => {
+      const tbl = stageTablesList[i];
+      if (tbl) map.set(id, tbl);
+    });
+    return map;
+  }, [stagedIds, stageTablesList]);
   const tree = useMemo(() => {
-    const all = buildTree(model, results);
+    const all = buildTree(model, results, stageTables);
     return only === "results" ? (all.find((n) => n.key === "results")?.children ?? []) : all;
-  }, [model, results, lang, only]);
+  }, [model, results, stageTables, lang, only]);
 
   type Sets = Record<keyof Selection, Set<Id>>;
   const sets = (o: Selection): Sets => ({ nodes: new Set(o.nodes), frames: new Set(o.frames), links: new Set(o.links), areas: new Set(o.areas) });

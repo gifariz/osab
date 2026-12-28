@@ -25,6 +25,11 @@ pub(super) fn planes(build: &mut Build<'_>) -> Result<(), Error> {
     const NO_MESH: AreaMesh = AreaMesh::Word(AreaMeshWord::None);
     for (ai, a) in obj.areas.iter().enumerate() {
         let p = corner3(a);
+        let section = obj.area_section(&a.section);
+        let fiber = section.is_some_and(|s| obj.area_has_fiber_wall(a, s));
+        if fiber {
+            a.check_fiber_shape(&p, obj.wall_slope()).map_err(invalid)?;
+        }
         let ax = area_axes(&p, a.angle);
         let mut plane = Plane::flat(p[0], ax);
         let size = p
@@ -103,7 +108,6 @@ pub(super) fn planes(build: &mut Build<'_>) -> Result<(), Error> {
             .to_degrees();
         // Floor/wall rule: walls slope the model's limit (20 degrees by default) or more.
         let wall = slope >= obj.wall_slope() - 1e-9;
-        let section = obj.area_sections.iter().find(|s| s.id == a.section);
         let membrane = section.is_some_and(|s| s.kind == ShellType::Membrane);
         let one_way = section.is_some_and(|s| s.one_way);
         let membrane_floor = membrane && !wall;
@@ -116,6 +120,7 @@ pub(super) fn planes(build: &mut Build<'_>) -> Result<(), Error> {
         // One element needs 3 or 4 corners and every corner angle below 180 degrees: an area set to no
         // mesh that cannot be one gets the model's mesh instead.
         let mesh = match &a.mesh {
+            _ if fiber => Some(&NO_MESH),
             _ if warped => {
                 let (off, _) = osab_solver::area::warp(&p);
                 if !matches!(a.mesh, Some(AreaMesh::Word(AreaMeshWord::None))) {
@@ -376,7 +381,7 @@ impl Winners<'_> {
         })
     }
 
-    // Who wins between two areas over a point (Phase 3b probe 2c and docs/elements/STIFF_AREA.md): the one
+    // Who wins between two areas over a point: the one
     // inside the other, else the higher slab type (Stiff, Drop, Slab), else the smaller area.
     fn beats(&self, a: usize, b: usize) -> bool {
         let hosts = self.hosts;

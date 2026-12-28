@@ -15,6 +15,8 @@ export const AMPLIFIED = 1e-6 / (16 * Number.EPSILON);
 export interface Judged {
   error: number;
   residual: number;
+  /** The limit used to judge `error` and `residual` (`equilibrium.limit` when present, else `EQUILIBRIUM_LIMIT`). */
+  limit: number;
   ok: boolean;
   /** Internal forces reach so many times the loads (shown only when the round-off forgiven could hide a lost
    * load of the limit), or null. */
@@ -29,10 +31,11 @@ export function judged(e: Equilibrium): Judged {
   const error = num(newer ? e.error_beyond_roundoff : e.relative_error);
   const residual = num(newer ? e.residual_beyond_roundoff : e.residual);
   // NaN fails (a comparison with NaN is false).
-  const ok = error <= EQUILIBRIUM_LIMIT && residual <= EQUILIBRIUM_LIMIT;
+  const limit = typeof e.limit === "number" && Number.isFinite(e.limit) && e.limit > 0 ? e.limit : EQUILIBRIUM_LIMIT;
+  const ok = error <= limit && residual <= limit;
   const a = e.amplification;
   const amplified = typeof a === "number" && !(a <= AMPLIFIED) ? a : null;
-  return { error, residual, ok, amplified };
+  return { error, residual, limit, ok, amplified };
 }
 
 /** A number as written, NaN for null or a missing value. */

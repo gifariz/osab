@@ -1,5 +1,280 @@
 # Release notes
 
+## 0.4.0
+
+*Released in December 2026.*
+
+This release brings nonlinear analysis, time-history analysis, buckling, the hinge library, acceptance and
+strength checks, and construction stages to OSAB. Model files from 0.3.0 and earlier open unchanged;
+models that use the new features save in file formats **2** to **5** according to what they use (see
+*Upgrading from 0.3.0*).
+
+### Downloads
+The same kinds of files as 0.3.0: the Windows installer (`OSAB_0.4.0_x64-setup.exe`) and portable app
+(`OSAB-portable.exe`), the command-line tool for Linux and Windows, and the web demo at
+https://www.gifariz.com/osab/.
+
+### Pushover, stepped static cases, modal sets and buckling
+- **Nonlinear static cases, gaps, hooks and springs**: nonlinear static load cases with gap and hook links,
+  one-sided joint, line and area springs, and multilinear links; cases can continue from a prior nonlinear
+  static case (`continue_from`) or run linearly on its tangent stiffness (`stiffness_from`).
+- **Pushover and cases with steps**: nonlinear static cases under load control or displacement control
+  (`control`), with saved steps (`save`: `min_steps`, `max_steps`, `positive_only`) to look at one by one,
+  the pushover curve (**Display > Pushover Curve…**), and monitors (**Define > Nonlinear Checks >
+  Monitors…**), which can also be the target of displacement control.
+- **Multiple modal cases and mass sources**: define several named `mass_sources` and `modal_cases`, assign
+  a mass source and a stiffness to each modal case (the model's, the unstressed one, or the one at the end of
+  a nonlinear static case), and choose the modal case of each response spectrum case.
+- **Large displacements**: `"geometry": "large"` on a nonlinear static case, for cables, guyed masts, slender
+  columns past buckling and other frames whose shape changes under load. Each frame turns with the structure;
+  load control stops at a peak, displacement control follows the path past it. Not with frame hinges, fiber
+  walls or construction stages yet.
+- **Linear buckling**: `buckling_cases` give the load factors and shapes at which the structure buckles under
+  a set of load patterns.
+- **Cases on cracked floors**: a linear, modal or buckling case can take the stiffness a cracked floor case
+  ended with, and a response spectrum case through its modal case: the periods, drifts and buckling factors of
+  the cracked building.
+
+### Time functions, ground motions, record sets and modal time history
+- **Time functions and ground motions**: tabular and analytical `time_functions`, named `ground_motions`
+  with scale factors and directional components, and `record_sets` with scaling and `mean` combinations
+  (`of`) across a set of records.
+- **Modal time history**: linear `history_cases` of type `"modal"` using a chosen modal case's modes, with
+  damping constant, by period, by frequency or by mode, the maximum and minimum over time, and snapshots at
+  chosen times or at a monitor's peak.
+- **Fast modal time history**: with `"nonlinear": true`, the links of a modal history follow their laws (gaps,
+  hooks, multilinear and plastic links) while the rest stays linear. It is meant for structures whose only
+  nonlinear parts are links, such as gaps between buildings or yielding braces. The run warns when the modes hold too
+  little of a link's deformation; Ritz vectors help. Frame hinges, fiber walls and one-sided springs need a
+  direct-integration history.
+
+### Hinge library, nonlinear materials, links and fiber elements
+- **Hinge library** (`hinge_properties`, `hinge_rules`, `frames[].hinges`, `areas[].hinges`,
+  `area_sections[].hinges`): one library covering single-component backbones (`"single"`), even and listed
+  fiber walls (`"fiber-wall"`), fiber P-M2-M3 column hinges (`"fiber-frame"`), negative-stiffness limits
+  (`negative_limit`), and capacity-only strength entries (`behaviour: "capacity"`). Legacy `frames[].hinges`
+  and `wall_reinforcement` files migrate cleanly and continue to work.
+- **Nonlinear materials and hysteresis** (**Define > Materials…**): stress-strain backbones (`points`) and
+  hysteresis rules for fiber walls and fiber column hinges—`"concrete"` (with optional `energy_factor` from
+  `0` to `1`) and `"kinematic"`, `"isotropic"`, `"takeda"` or `"pivot"` (`eta: 0` only) for steel—plus
+  optional tension and compression strain limits keyed by limit state.
+- **Plastic links and zero-length links** (**Define > Springs and Links > Link Properties…**): `"law": "plastic"` on any
+  unfixed local direction (`U1`–`R3`) with `"kinematic"`, `"isotropic"`, `"takeda"` or `"pivot"` (`eta: 0`)
+  hysteresis and optional deformation or rotation limits. Linear links with coincident ends are supported
+  when an explicit local axis `"direction"` is given.
+- **Frame hinges and fiber column hinges** (**Define > Hinges…**, **Assign > Frame
+  Assignments > Frame Hinges…**, **Display > Hinge States**): moment-rotation and force-deformation hinges
+  (`M2`, `M3`, `V2`, `V3`, `P`, `T`) and fiber P-M2-M3 column hinges along the clear length of beams and
+  columns, with positive and optional negative backbones, relative or absolute yield values, `"beyond_last"`
+  (`"extrapolate"` or `"zero"`), and plastic deformation limits. Nonlinear static cases stop cleanly at an
+  entered vertical drop on an outward move and at point E when `"beyond_last"` is `"zero"`, keeping every
+  reached step and recording the reason; direct-integration histories follow drops through inertia.
+  Kinematic and isotropic hysteresis are verified for frame hinges; Takeda below C and pivot past its beta
+  point continue with the link rule.
+- **Fiber walls** (**Define > Section Properties > Area Sections…**): rectangular vertical walls with `wall_reinforcement` or
+  library `"fiber-wall"` entries (even or listed strips, concrete and steel nonlinear materials,
+  `bars_out_of_concrete`) run as one-element fiber walls whose height sets the plastic hinge length.
+  Non-rectangular or inclined fiber walls are refused by name. Extreme concrete and steel fiber strains can
+  be tracked as monitors and used as displacement-control targets.
+- **Simplified wall and slab elements** (**Analyze > Other Options…**): top-level `wall_element` and
+  `slab_element` settings switch rectangular walls and slabs between `"shell"` (default) and `"simplified"`.
+  Triangular or skew elements under `"simplified"` are refused by name. A simplified slab standing directly on columns,
+  without beams, bends and sways more than Shell-Thin (in 200 random right-angled plans usually 14 to 22 % more
+  deflection, at most 55 %, and a first period up to 62 % longer); with beams along the column lines the two agree.
+
+### Direct-integration time history, solver controls, streaming and restart
+- **Direct-integration time history** (**Define > Load Cases…**): linear and nonlinear step-by-step
+  integration (`"type": "direct"`) with Newmark (average acceleration by default) or HHT-alpha
+  (`-1/3 <= alpha <= 0`), automatic substepping (`substeps.max` and `substeps.min`, defaulting to
+  `substeps.max / 128`), relative equilibrium tolerance (`1e-5` by default), `"geometry": "p-delta"`, and
+  envelopes.
+- **Continuing histories and initial starts**: nonlinear direct histories can continue from a nonlinear
+  static case or from another direct-integration history (`continue_from`). After another history, a record
+  that does not start at zero acts from its first value on, so that a record cut in two runs as in one piece;
+  `"first_value": "applied"` takes it as written.
+- **Solver controls and defaults**:
+  - Work-based `line_search` (`tolerance` default `0.1`, `trials` `38`), `iterations` (`newton` default
+    `40`, `stall` off by default on direct histories and `4` on nonlinear static; `constant` on nonlinear
+    static cases), and `on_no_balance` (`"stop"` default, or `"carry"` to log and continue past an
+    unconverged substep at `substeps.min`).
+  - Opt-in `"factor": "kept"` policy on nonlinear direct histories keeps the tangent factorization across
+    iterations and substeps using a deterministic operation-count refresh rule and a tenth-of-tolerance
+    substep stop; `"exact"` stays the default.
+  - Nonlinear static `events` defaults to `"off"` when a fiber wall participates in the analysis, and
+    `"on"` otherwise (an explicit value always wins); `max_steps` defaults to `1000`.
+  - Direct-history thread budgeting uses one thread below `1,000,000` sparse factor entries and the run's
+    `--threads` cap at or above that cut; concurrent direct histories run on one thread each.
+- **Damping**: Rayleigh and modal damping (with optional `period_ratios` / `mode` and modal
+  `max_frequency`), alone or together. On nonlinear direct histories, missing `damping.rayleigh.fibers`
+  damps wall fibers with initial stiffness and fiber-frame hinges with tangent stiffness (an explicit choice
+  applies to both). Frame hinge Rayleigh damping defaults to `"initial"` segment damping, with `"member"`
+  (whole-member stiffness) and `"undamped"` also available.
+- **Streaming results, stop and resume**: direct-integration histories stream their results directly to the
+  results folder as steps finish and write restart points, so long runs can be stopped
+  cleanly and resumed (`--resume` on the command line, or in the app) with byte-identical output to an
+  uninterrupted run.
+- **Monitors** (**Define > Nonlinear Checks > Monitors…**): adds joint relative velocity and relative acceleration monitors
+  (for direct-integration histories), plastic link monitors, extreme wall fiber strain monitors, and frame
+  hinge monitors.
+
+### Construction stages
+- **Construction stages** (**Define > Load Cases…**, case type *Construction stages*; in the file
+  `load_cases[].nonlinear.stages`, `save_stages`, `stage_steps`): build a model group by group. Each stage
+  removes parts, changes sections (keeping or dropping the loads already on them), adds parts without stress
+  in the deformed structure, applies load patterns, and finds one balance. Save the end of the last stage, of
+  every stage, or the load steps inside the stages.
+- **Nonlinear parts and P-Delta in stages**: gaps, hooks, one-sided springs, multilinear and plastic links,
+  frame hinges and fiber walls, each counting from the moment it is added, and the case's own P-Delta.
+- **Cases after the stages**: lateral loads, modes and buckling on the building as built (`stiffness_from`),
+  or a pushover, further stages or an earthquake that goes on from its forces (`continue_from`).
+- **Creep, shrinkage and strength gain** of concrete frames and walls (**Define > Materials…**, *Include
+  time-dependent properties*, by CEB-FIP 90 or 2010; tick the time effects in the staged case and give each
+  stage its days): shortening and the forces that move over the years. Slabs stay elastic.
+- **Not built yet (refused by name)**: self-weight on a part whose section changed inside the same staged
+  case, the removal of a Membrane floor that carries loads, and program-made wind and seismic loads inside
+  stages.
+
+### Acceptance and strength checks, run log and text conversion
+- **Acceptance and strength checks** (**Define > Nonlinear Checks > Acceptance…**, `osab results <folder> acceptance`):
+  declare ordered `limit_states` (for example `IO`, `LS`, `CP`), attach deformation or strain limits on
+  materials, plastic links and frame hinges, or define force-controlled checks against capacities (pier
+  shear, for example), and evaluate named `acceptance.checks` (peak or
+  residual `"story_drift"`, `"components"`, and force-controlled strength checks with status bands) as
+  `"mean"` or `"max"` across a record set. Unfinished records report `did_not_finish` rather than averaging
+  incomplete runs, and carried unconverged substeps are surfaced in the summary.
+- **Run log and analysis messages** (**Analyze > Run Log…**, **Analyze > Analysis Messages…**,
+  `osab solve model.osab --log`): records model and equation counts, solver phases, factorization reasons
+  (`start`, `size`, `branch`, `slopes`, `cost`), matrix conditioning, direct-history energy balance, notes
+  and warnings (including substeps per period, output step vs. function step, stiff damping links,
+  unmodeled modal damping mass, fiber-wall corner springs, and asymmetric kinematic softening).
+- **Text import and export**: ETABS text model (.e2k) and SAFE text model (.f2k) conversion now covers
+  nonlinear materials, wall reinforcement and horizontal bar ratios, frame hinges and fiber column hinges,
+  direct-integration and modal history cases, record sets, limit states, and staged construction and auto
+  construction sequence with creep, shrinkage and strength gain, notional loads, several grid systems and
+  areas with their own material, reporting unmapped options or defaults explicitly in the conversion report.
+- **OpenSees export** (command line only): `osab export model.osab --to opensees -o model.py` writes the meshed
+  model with its linear static and modal cases as an OpenSeesPy script.
+
+### The app
+- **Help documents** (**Help > User Guide**, **Technical Reference**, **Design Code Reference**, **Verification**): they
+  open from the app and need no internet.
+- **Export Animation** (**Display > Export Animation…**): the moving shape or the time history of a view as WebM, MP4
+  or GIF.
+- **Frame diagram window**: right-click a frame on a force diagram for its forces and deflection, with the values at
+  any point.
+- **Selection box**: dragged left to right it takes what lies inside, right to left everything it touches.
+- **Touchscreen**: tap, box, turn, zoom and pan with fingers.
+- **The view is saved in the model file**: tabs, camera, hidden objects, selection and the results on show.
+- **Analyze > Other Options…**: model-wide choices for comparisons, such as end offsets that only move the drawing.
+
+### Modelling
+- **Editable tables** (**Display > Tables…**, *Edit*): 21 input tables can be changed in place, by pasting, or
+  through an Excel file and back; every change is one undo step.
+- **Several grid systems** (**Edit > Edit Grid…**): moved and turned systems with a story range, and general grid
+  lines between two points.
+
+### How this was checked
+Every existing benchmark and the new nonlinear and staged work were run on the same build: 88 benchmark
+models, 70 nonlinear static, fiber-wall, fiber-hinge and direct-integration packages, and 6 direct-integration
+models worked out by independent scripts, every compared value within its tolerance. Construction stages,
+the cases after them, cases on cracked floors, large displacements and fast modal histories are checked against hand
+calculations or models of the same structure written another way. Folders streamed during the run, and runs stopped
+and resumed, match uninterrupted runs byte for byte. The automatic tests passed on that build too: about 2,000 of the
+solver, the mesher, the converter and the command line, more than 1,800 of the app's code, about 60 of the desktop
+program, and more than 320 that click through the app, some of them in the web version.
+
+### Upgrading from 0.3.0
+- **File formats 2–5 and older files:** models that use the new features save with `"version"` set to the
+  lowest format that covers them (2 for gaps/hooks/one-sided springs, 3 for pushover/buckling/modal sets/
+  modal histories, 4 for cracking opt-in, 5 for nonlinear materials, hinges, fiber elements, direct
+  histories, fast modal histories, large displacements, and construction stages). Older model files
+  (format 1 or without a `version` field) open unchanged. A file whose `version` is higher than 5, or that
+  uses a field belonging to a higher format than its declared `version`, is refused with a message naming
+  the field.
+- **Cracked floor opt-in (format 4):** in format 4 and above, a floor or beam without `"cracking": true` is
+  not cracked. Older files keep their previous meaning (missing marks are read as cracked); opening one in
+  the app marks those floors and beams `"cracking": true` so re-saving preserves results.
+- **Frame results at other places:** a beam without output stations of its own now reports its results at most 0.5 m
+  (24 in) apart, a column or brace at 3 stations. Before, every element had 11 stations, and the setting counted for
+  cracked floors only. Tables and largest values can differ for this reason alone; for more places give the frame its
+  own stations (**Assign > Frame Assignments > Frame Output Stations…**).
+- **Saved results need a new run:** results folders saved by 0.3.0 or by a test version of 0.4.0 are not reused: the
+  model opens without results. Run the analysis again (F5) to generate results for this version.
+
+### Corrected
+- A point force exactly at the lower end of a frame with a nonprismatic section was lost in 0.3.0. Corrected.
+- Text files exported by 0.3.0 held the point and partial loads of frames given from their upper or right end at the wrong
+  place, and their loads along local axes 1 and 3 with the wrong sign. Corrected.
+- A model with cracked floors, a case set not to run and a combination of that case with a cracked one was refused as a
+  whole. The combination is now left out and named. Corrected.
+- A picture or an exported animation wrote a value of several lines on one line. Corrected.
+- Floors, walls and beams that touch, drawn with coordinates rounded to 0.1 mm, could come apart in the mesh without a
+  message, at some angles in plan. Corrected: points less than 0.14 mm apart are now one point of the mesh. Models
+  drawn at an angle to the axes with coordinates rounded to about 0.1 or 1 mm can change: most by less than 0.3 % in
+  the deflection, a few much, where the largest deflection was up to 61 % too large or a support's force up to 65 %
+  off. With coordinates to full digits nothing changes, or at most 0.02 % with the *Rectangular* floor mesh.
+- A column, support or load on the second of two joints drawn that near to each other was lost to the floor there. Corrected:
+  the two are now tied rigidly, with a note. Two joints at exactly one place are not tied; a warning names them when a
+  support or a spring stands on the second.
+- Floors, walls and frames that lie up to 2 mm apart (coordinates rounded to 1 mm) stayed unconnected without a message. A
+  warning now says at how many places, and names the first one.
+  - They are not connected. With coordinates rounded to 1 mm, 49 of 100 test plans at an angle to the axes lie apart in
+    places; with 0.1 mm or finer, objects that touch hold together.
+- A wall drawn in one piece over several stories is not connected to the floors between its ends, unless a beam or an
+  opening's edge runs along the wall there, in 0.3.0 too. There was no message; a warning now names the wall and the floor.
+  - To connect them, divide the wall at the floors.
+  - The same rule holds for a column in one piece through a floor and for a beam through a wall, without a message: divide
+    them there.
+  - An area set to no mesh takes no joints inside it: a wall that stands inside such a floor stays unconnected without a
+    message, also when it is divided there. Mesh the floor.
+- With the *Rectangular* floor mesh, a piece of a floor (up to 2.3 m² in the test plans) could be missing without a message
+  where two lines nearly meet, or the floor was refused ("the face is too thin to mesh"). Corrected.
+- A sound frame could be taken for an unstable structure, in 0.3.0 too, where a joint or a hinge that no floor or wall
+  holds lies on a beam or column inside its rigid end zone, or at the zone's edge, with a rigid zone factor of 1 or just
+  below. The run stopped, or it went on with the warning "the structure is unstable", or only "Ill-conditioned
+  stiffness", and gave displacements up to 100 % too small. Nonlinear cases and histories could be wrong by tens of
+  percent, also with the warnings "stopped at load level" or "the reactions do not balance the loads". Corrected. Linear
+  cases without a warning were right to 0.1 % and can change by as much; the two floors tried were not affected.
+  - A pushover of a frame with very short zones can take many steps or stop early, with a warning.
+- The warning about an unstable structure now says that the results of the whole structure can be wrong, not only near the
+  joints it names. The one about ill-conditioned stiffness now says that results can be off by several percent, also far
+  from the joint it names.
+- A pushover of an L-shaped column with a fiber hinge can use up its 1000 steps and stop early, with a
+  warning, while *Events* in its load case is on (the default). With *Events* off it reaches its end.
+- The form of the acceptance checks takes only what the analysis takes: a strength factor phi of at most 1, a pier only at
+  a story where it has a wall or a column, and a whole number for a frame's station; what was no number became station 0.
+  It now also offers the stories of a model drawn in the app. Corrected.
+- A load combination renamed in the app kept its old name in the acceptance checks, and a combination or load case in the
+  design of the cracked beams' and floors' bars; a deleted one stayed there too. A rename now reaches every place, and what
+  such a place needs is not deleted. Corrected.
+- *Apply* in a definitions window with nothing changed could change the model: a ground motion without a unit was then read
+  in g, a material got a second elastic constant beside the one it gave, and a section given by its shape, the cracking
+  settings and restraints were written anew. It now writes only what was changed there. Corrected.
+- Contours were drawn in lighter colours than the legend showed, in the view and in pictures. They now have the legend's.
+  Corrected.
+- The load form refused a load off the frame with the frame's length in metres and without a unit, in feet too. The message
+  now gives the limits as typed. Corrected.
+- A disk that got full during an analysis was reported as an invalid model, in the app only after the whole computation.
+  The message now says that the disk is full, and the run ends at once. Corrected.
+- When another model was opened while an analysis ran (desktop app), the end of the run replaced that model's results: its
+  tables and diagrams then read the values of the first model. A run's results are now kept only for its own model.
+  Corrected.
+- Saving results could fail, and lose those saved before, when one of their files was in use for a moment (desktop app). Now the
+  old results stay until the new ones are whole; if a file stays in use, OSAB says so and keeps both. The model file is
+  replaced as a whole too. Corrected.
+- When another window replaced the saved results of a model, a window that showed them went on with values of the new ones. It
+  now says that the results were replaced and asks to open the file again. Corrected.
+- Automatic earthquake and wind loads with a wrong or missing setting (R, Ie, Fa, Fv, a period, a damping ratio or a factor of 0 or
+  less, no settings at all) ran without a message and gave other loads. The run now stops before the analysis with a message
+  that names the load pattern and the setting. A load pattern that nothing uses is not looked at.
+- An empty design spectrum in an automatic earthquake load ended the program with an internal error, and a negative damping
+  ratio across the wind gave no usable loads. Both are now refused with a message.
+- Eccentricity overwrites and exposure widths of a story or a diaphragm that the model no longer has were left out without a
+  word. The run's notes now name them; when none of a pattern's rows fits, the run stops and says so.
+- The windows of the automatic loads now refuse an exposure width or a user load's eccentricity below 0 and a top story
+  that is not above the bottom one.
+- Several menu paths and hints in the help and the app named menus that are called differently. Corrected.
+
 ## 0.3.0
 
 *Released 2026-12-03.*
@@ -28,8 +303,8 @@ https://www.gifariz.com/osab/.
   `null`, field names). The format is still **1**.
 - **Readable code:** each main file says at its top what it does and how it connects to the others; the longest
   functions of the mesh step and the solver are cut into named steps.
-- **How this was checked:** every step of the restructuring was run against the step before on 357 models (the
-  benchmarks and probe models made for it, results, results folders, the mesh, the converter) and on real buildings,
+- **How this was checked:** every step of the restructuring was run against the step before on 357 models
+  and on real buildings,
   and gave identical files byte for byte; whole runs take the same time or less than before the restructuring.
 
 ### The equilibrium check
@@ -288,8 +563,8 @@ buildings, with a desktop app for Windows, a web demo and a command-line tool.
   `OSAB_0.1.0_x64_portable.exe` (no installation: put it anywhere and run it; needs Microsoft Edge WebView2, which
   Windows 10 and 11 have). Windows may warn about an unknown publisher on
   the first run (the installer is not code-signed yet): choose *More info > Run anyway*.
-- **Command-line tool** (for scripts, servers and agents): `osab-cli-linux-x86_64` (Linux x86_64, one file, any distribution;
-  rename it to `osab`) and `osab-cli-windows-x86_64.exe` (Windows; rename it to `osab.exe`). See *For scripts and agents* in the README.
+- **Command-line tool** (for scripts and servers): `osab-cli-linux-x86_64` (Linux x86_64, one file, any distribution;
+  rename it to `osab`) and `osab-cli-windows-x86_64.exe` (Windows; rename it to `osab.exe`). See *For scripts and servers* in the README.
 - **Web demo:** https://www.gifariz.com/osab/ (nothing to install; models up to 8,000 analysis joints).
 
 ### What it does

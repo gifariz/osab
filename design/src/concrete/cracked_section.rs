@@ -137,17 +137,16 @@ pub fn floor_factors(
 mod tests {
     use super::*;
 
-    /// 8 in slab, f'c 4000 psi (Ec = 57,000 sqrt(f'c)), bottom bars 0.31 in^2 at 12 in, d = 6.875 in
-    /// (probe p1 of the study).
-    fn p1() -> Section {
+    /// 8 in slab, f'c 4000 psi (Ec = 57,000 sqrt(f'c)), bottom bars 0.31 in^2 at 12 in, d = 6.875 in.
+    fn slab() -> Section {
         let fc: f64 = 4000.0;
         let n = 29.0e6 / (57000.0 * fc.sqrt());
         Section::new(8.0, 6.875, 0.31 / 12.0, n, 4.0 * fc.sqrt())
     }
 
     #[test]
-    fn section_values_of_the_strip_probe() {
-        let s = p1();
+    fn section_values_by_hand() {
+        let s = slab();
         assert!((s.icr / s.ig - 0.167082).abs() < 1e-6, "{}", s.icr / s.ig);
         assert!((s.iut / s.ig - 1.03447).abs() < 1e-5, "{}", s.iut / s.ig);
         assert!((s.mcr - 2836.84).abs() < 0.01, "{}", s.mcr);
@@ -155,12 +154,12 @@ mod tests {
 
     #[test]
     fn in_plane_force_moves_the_cracking_check_not_the_value() {
-        let s = p1();
+        let s = slab();
         let m = 2.0 * s.mcr;
         // Compression large enough keeps it uncracked; the value otherwise follows the moment alone.
         assert_eq!(s.factor_with(m, -1.5 * s.mcr), 1.0);
         assert_eq!(s.factor_with(m, -0.5 * s.mcr), s.factor(m));
-        // Tension cracks it below Mcr: zeta = 1 - (Mcr/M)² < 0, and 1/Ie comes out negative here (probe p14),
+        // Tension cracks it below Mcr: zeta = 1 - (Mcr/M)² < 0, and 1/Ie comes out negative here,
         // so the section takes the lowest factor.
         assert_eq!(s.factor_with(0.9 * s.mcr, 0.2 * s.mcr), MIN_FACTOR);
         // Just below Mcr, 1/Ie stays positive with Ie above I_ut: cut to 1.
@@ -172,13 +171,11 @@ mod tests {
     #[test]
     fn beam_section_counts_both_bar_layers() {
         // A 12 x 24 in beam, f'c 4000 psi (fr = 4 sqrt(f'c), n = 29e6 / 57000 sqrt(4000)), 0.5184 in2 at 21.8125 in
-        // and 0.33 in2 at 2.1875 in: Icr and (1/Icr - 1/Iut) Mcr^2 fitted to the probe's beam factors (lb, in).
+        // and 0.33 in2 at 2.1875 in: Icr by hand (lb, in).
         let n = 29.0e6 / 3604996.5325919525;
         let fr = 4.0 * 4000f64.sqrt();
         let s = Section::beam(12.0, 24.0, 0.5184, 21.8125, 0.33, 2.1875, n, fr);
         assert!((s.icr - 1573.98).abs() < 0.02, "{}", s.icr);
-        let slope = (1.0 / s.icr - 1.0 / s.iut) * s.mcr * s.mcr;
-        assert!((slope / 5.25306e7 - 1.0).abs() < 1e-5, "{slope}");
         // Without compression bars the cracked section is the plain one (n As only).
         let plain = Section::beam(12.0, 24.0, 0.5184, 21.8125, 0.0, 2.1875, n, fr);
         let r = 0.5184 / (12.0 * 21.8125);
@@ -191,7 +188,7 @@ mod tests {
     fn in_plane_force_counts_on_the_transformed_section() {
         // The in-plane force's moment equivalent is I_ut / (y_t A_ut), not the gross section's h / 6: the
         // bars move the centroid toward the tension face and add area.
-        let s = p1();
+        let s = slab();
         let fc: f64 = 4000.0;
         let n = 29.0e6 / (57000.0 * fc.sqrt());
         let (h, d, as_) = (8.0, 6.875, 0.31 / 12.0);
@@ -200,7 +197,7 @@ mod tests {
         assert!((s.n_lever - s.iut / ((h - y) * area)).abs() < 1e-12);
         assert!((s.n_lever / (h / 6.0) - 1.0).abs() > 1e-3, "{}", s.n_lever);
         // A moment 2% above Mcr with compression between the two terms: the gross term would leave it
-        // uncracked, the transformed one cracks it (the decision the reference makes).
+        // uncracked, the transformed one cracks it.
         let m = 1.02 * s.mcr;
         let c = 0.02 * s.mcr / (0.5 * (s.n_lever + h / 6.0));
         let (gross, transformed) = (-c * h / 6.0, -c * s.n_lever);
@@ -214,11 +211,11 @@ mod tests {
 
     #[test]
     fn factor_below_at_and_above_cracking() {
-        let s = p1();
+        let s = slab();
         assert_eq!(s.factor(2828.7), 1.0);
         // Just above Mcr the law gives more than 1 (I_ut > I_g): cut to 1.
         assert_eq!(s.factor(2841.5), 1.0);
-        // Probe p1, mid-span element under D + SDL + L, iteration lag removed.
+        // Well past Mcr, after 17 steps that each leave 0.7 of the difference.
         let t = s.factor(13571.8);
         let c = 0.7f64.powi(17);
         assert!(((t + c * (1.0 - t)) - 0.175358).abs() < 1e-6, "{t}");

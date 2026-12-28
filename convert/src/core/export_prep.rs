@@ -1,12 +1,52 @@
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::model::{LoadPattern, PatternLoad, Spring};
+use osab_solver::model::{LoadPattern, PatternLoad, Spring, ONE_SIDED_JOINT};
 use osab_solver::{Id, Model};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::report::Report;
+
+/// The model-wide `insertion_offsets` `drawing-only`: no text model holds it, so every frame's and area's stiffness
+/// transform is taken off instead (the same analysis), with a note.
+pub(crate) fn drawing_only_offsets(m: &mut Model, report: &mut Report) {
+    use osab_solver::model::InsertionOffsets;
+    if m.insertion_offsets != InsertionOffsets::DrawingOnly {
+        return;
+    }
+    m.insertion_offsets = InsertionOffsets::AsAssigned;
+    let mut n = 0;
+    for ins in m.frames.iter_mut().filter_map(|f| f.insertion.as_mut()) {
+        n += usize::from(ins.transform);
+        ins.transform = false;
+    }
+    for ins in m.areas.iter_mut().filter_map(|a| a.insertion.as_mut()) {
+        n += usize::from(ins.transform);
+        ins.transform = false;
+    }
+    report.note(format!(
+        "insertion offsets move the drawing only (model-wide): written as {n} frames and areas without the stiffness transform"
+    ));
+}
+
+/// A mass source's `frame_mass` `pieces`: no text model holds it, so the mass of a frame the mesh step splits goes
+/// to the frame's own ends there (the default), and the report says so.
+pub(crate) fn object_frame_mass(m: &mut Model, report: &mut Report) {
+    use osab_solver::model::FrameMass;
+    let mut n = 0;
+    for ms in m.mass_sources_mut() {
+        n += usize::from(ms.frame_mass == FrameMass::Pieces);
+        ms.frame_mass = FrameMass::Object;
+    }
+    if n > 0 {
+        report.not_written(
+            "mass_source.frame_mass (pieces)",
+            "the text has no such option; a split frame's mass goes to the frame's own ends there",
+            n,
+        );
+    }
+}
 
 pub(crate) fn reason(task: &str) -> String {
     if task.is_empty() {
@@ -155,7 +195,7 @@ pub(crate) fn self_weight_as_modifiers(m: &mut Model, report: &mut Report) {
 }
 
 /// Joint springs: one per joint (several on a joint added up), on joints the model has, with some stiffness.
-pub(crate) fn springs(m: &mut Model) {
+pub(crate) fn springs(m: &mut Model, report: &mut Report) {
     let nodes: HashSet<&Id> = m.nodes.iter().map(|n| &n.id).collect();
     let mut merged: Vec<Spring> = Vec::new();
     let mut at: HashMap<Id, usize> = HashMap::new();
@@ -171,6 +211,23 @@ pub(crate) fn springs(m: &mut Model) {
             merged.len() - 1
         });
         let t = &mut merged[k];
+        for ((direction, prior), next) in ONE_SIDED_JOINT
+            .into_iter()
+            .zip(t.as_array())
+            .zip(s.as_array())
+        {
+            let side = s.one_sided.get(direction);
+            if prior != 0.0 && next != 0.0 && t.one_sided.get(direction) != side {
+                t.one_sided.remove(direction);
+                report.not_written(
+                    "springs[].one_sided (mixed springs at a joint)",
+                    "springs sharing a direction with different laws are added as bilateral stiffness",
+                    1,
+                );
+            } else if let Some(&side) = side.filter(|_| prior == 0.0) {
+                t.one_sided.insert(direction.to_string(), side);
+            }
+        }
         t.ux += s.ux;
         t.uy += s.uy;
         t.uz += s.uz;

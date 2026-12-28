@@ -3,12 +3,12 @@ use crate::model::{
     LoadDir, LoadPattern, Model, NodeLoad, PDeltaMethod, WindLoad, STEP_MARK,
 };
 use crate::Error;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::check::unique;
 
 impl LoadPattern {
-    /// The number of steps (docs/phases/MULTISTEP_DESIGN.md): a seismic pattern's directions, a wind
+    /// The number of steps: a seismic pattern's directions, a wind
     /// pattern's twelve cases (`all_cases`), or a user load pattern's sets; 1 for any other pattern.
     pub fn steps(&self) -> usize {
         let sets = self
@@ -122,7 +122,7 @@ impl LoadPattern {
 }
 
 /// The combinations with multi-step cases (`steps`: the multi-step cases and their step counts) as they run
-/// (docs/phases/MULTISTEP_DESIGN.md, measured): a Linear Add of multi-step items becomes one combination per
+///: a Linear Add of multi-step items becomes one combination per
 /// step (single-valued items in every step, a shorter multi-step item in none after its last); an Envelope
 /// takes every step of a multi-step item; an SRSS takes, per value, the largest size over a multi-step item's
 /// steps (a hidden envelope of them, `STEP_MARK` + "env" + the item).
@@ -192,6 +192,12 @@ fn combinations_by_step(
             continue;
         }
         match c.kind {
+            ComboType::Mean => {
+                return Err(Error::Invalid(format!(
+                    "load combination {}: a mean of a multi-step case is not supported",
+                    c.id
+                )));
+            }
             ComboType::LinearAdd => {
                 let bounded = items.iter().any(|(id, is_case, ..)| {
                     !is_case
@@ -211,6 +217,7 @@ fn combinations_by_step(
                         id: step_id(&c.id, j + 1),
                         kind: ComboType::LinearAdd,
                         items: Vec::new(),
+                        of: None,
                     };
                     for (id, is_case, scale, m) in &items {
                         if *m == 1 {
@@ -228,6 +235,7 @@ fn combinations_by_step(
                     id: c.id.clone(),
                     kind: c.kind,
                     items: Vec::new(),
+                    of: c.of,
                 };
                 for (id, is_case, scale, m) in &items {
                     if *m == 1 {
@@ -245,6 +253,7 @@ fn combinations_by_step(
                     id: c.id.clone(),
                     kind: c.kind,
                     items: Vec::new(),
+                    of: c.of,
                 };
                 for (id, is_case, scale, m) in &items {
                     if *m == 1 {
@@ -260,6 +269,7 @@ fn combinations_by_step(
                         hidden.push(LoadCombination {
                             id: env.clone(),
                             kind: ComboType::Envelope,
+                            of: None,
                             items: (0..*m)
                                 .map(|j| item_of(&step_id(id, j + 1), *is_case, 1.0))
                                 .collect(),
@@ -449,17 +459,30 @@ impl Model {
         let mass_patterns = self
             .mass_source
             .iter()
+            .chain(&self.mass_sources)
             .flat_map(|s| &s.loads)
             .chain(self.p_delta.iter().flat_map(|p| &p.loads))
             .any(|l| l.loads.is_none() && l.pattern.is_some())
             || self
                 .modal
                 .iter()
+                .chain(&self.modal_cases)
                 .flat_map(|mc| &mc.starts)
-                .any(|s| s.loads.is_none() && s.pattern.is_some());
+                .any(|s| s.loads.is_none() && s.pattern.is_some())
+            || self
+                .history_cases
+                .iter()
+                .flat_map(|c| &c.loads)
+                .any(|l| l.loads.is_none() && l.pattern.is_some())
+            || self.buckling_cases.iter().any(|c| c.expanded.is_none());
         if self.load_patterns.is_empty()
             && !mass_patterns
-            && self.load_cases.iter().all(|c| c.loads.is_empty())
+            && self.load_cases.iter().all(|c| {
+                c.loads.is_empty()
+                    && c.stages()
+                        .iter()
+                        .all(|s| s.parts.is_some() && s.loads.iter().all(|l| l.applied.is_some()))
+            })
         {
             return Ok(std::borrow::Cow::Borrowed(self));
         }
@@ -492,8 +515,73 @@ impl Model {
         // takes every pattern's step j (a shorter pattern keeps its last step) and the case's own loads.
         let mut cases = Vec::with_capacity(m.load_cases.len());
         let mut steps: HashMap<Id, usize> = HashMap::new();
+        let has_stages = m.load_cases.iter().any(|c| !c.stages().is_empty());
+        let null_frames: HashSet<&Id> = if has_stages {
+            self.frames
+                .iter()
+                .filter(|obj| obj.is_null())
+                .map(|obj| &obj.id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let null_areas: HashSet<&Id> = if has_stages {
+            self.areas
+                .iter()
+                .filter(|obj| obj.is_null())
+                .map(|obj| &obj.id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for mut c in std::mem::take(&mut m.load_cases) {
             let what = format!("load case {}", c.id);
+            let mut built = self.built_before(&c).unwrap_or_default();
+            for (i, stage) in c.stages_mut().iter_mut().enumerate() {
+                let label = stage.label(i);
+                let err = |e: String| Error::Invalid(format!("{what}: stage {label}: {e}"));
+                let parts = stage.resolve(self).map_err(err)?;
+                built.advance(&parts, &label).map_err(err)?;
+                for (l, g) in stage.loads.iter_mut().zip(&parts.loads) {
+                    if l.applied.is_some() {
+                        continue;
+                    }
+                    let mut loads =
+                        pattern(&l.pattern, &format!("{what}: stage {label}"))?.scaled(l.scale);
+                    let group_set = g.as_ref().map(crate::model::PartList::set);
+                    let target =
+                        |kind, id: &Id| built.acts(&l.on, group_set.as_ref(), &(kind, id.clone()));
+                    for f in &loads.frame_loads {
+                        if null_frames.contains(f.frame()) {
+                            return Err(err(format!("pattern {} loads frame {}, which has no section: stages do not take such loads yet",l.pattern,f.frame())));
+                        }
+                    }
+                    for a in &loads.area_loads {
+                        if null_areas.contains(&a.area) {
+                            return Err(err(format!("pattern {} loads area {}, which has no section: stages do not take such loads yet",l.pattern,a.area)));
+                        }
+                    }
+                    loads.frame_loads.retain(|f| target("frame", f.frame()));
+                    loads.area_loads.retain(|a| target("area", &a.area));
+                    let self_weight = std::mem::take(&mut loads.self_weight);
+                    let areas = if self_weight == 0. {
+                        Vec::new()
+                    } else {
+                        self.areas
+                            .iter()
+                            .filter(|a| target("area", &a.id))
+                            .map(|a| a.id.clone())
+                            .collect()
+                    };
+                    l.applied = Some(Box::new(crate::model::StageApplied {
+                        joints: std::mem::take(&mut loads.node_loads),
+                        loads,
+                        self_weight,
+                        areas,
+                    }));
+                }
+                stage.parts = Some(parts);
+            }
             let n = c
                 .loads
                 .iter()
@@ -521,7 +609,7 @@ impl Model {
         }
         m.load_cases = cases;
         m.load_combinations = combinations_by_step(&m.load_combinations, &steps)?;
-        if let Some(src) = &mut m.mass_source {
+        for src in m.mass_source.iter_mut().chain(&mut m.mass_sources) {
             for l in &mut src.loads {
                 if let (None, Some(id)) = (&l.loads, &l.pattern) {
                     l.loads = Some(Box::new(pattern(id, "mass source")?));
@@ -535,12 +623,35 @@ impl Model {
                 }
             }
         }
-        if let Some(mc) = &mut m.modal {
+        for mc in m.modal.iter_mut().chain(&mut m.modal_cases) {
             let what = format!("modal case {}", mc.id);
             for st in &mut mc.starts {
                 if let (None, Some(id)) = (&st.loads, &st.pattern) {
                     st.loads = Some(Box::new(pattern(id, &what)?));
                 }
+            }
+        }
+        // History and buckling cases keep their patterns' loads (the mesh step then treats them as a load
+        // case's; the patterns are cleared below).
+        for c in &mut m.history_cases {
+            let what = format!("history case {}", c.id);
+            for l in &mut c.loads {
+                if let (None, Some(id)) = (&l.loads, &l.pattern) {
+                    l.loads = Some(Box::new(pattern(id, &what)?));
+                }
+            }
+        }
+        for c in &mut m.buckling_cases {
+            if c.expanded.is_none() {
+                let what = format!("buckling case {}", c.id);
+                let mut sum = LoadCase {
+                    id: c.id.clone(),
+                    ..Default::default()
+                };
+                for l in &c.loads {
+                    sum.add(&pattern(&l.pattern, &what)?, l.scale);
+                }
+                c.expanded = Some(Box::new(sum));
             }
         }
         // Wind on areas: each area's corner forces, from the area objects here (the mesh step replaces them

@@ -3,7 +3,7 @@
 import type { Quantity } from "../units/units";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { kindsForDisplay, loadCase, loadMode, useCursor } from "../actions";
+import { kindsForDisplay, loadAcceptance, loadCase, loadBuckling, loadMode, useCursor } from "../actions";
 import { t } from "../i18n";
 import { BackendError, backend } from "../ipc/backend";
 import { hasKind, kindsOfCase, plain, withKind } from "../ipc/resultCases";
@@ -12,14 +12,20 @@ import { sameLabel } from "../model/labels";
 import { dist, pos } from "../model/geometry";
 import { modelUnits } from "../units/display";
 import { SAME_POINT, addFrame, addLink, addNode, nodeById, normalizeModel } from "../model/ops";
+import { notRunStoppedReason } from "../model/caseStatus";
+import { modalCases } from "../model/caseSet";
+import { caseEndInventory, stageResultContext } from "../model/stages";
 import type { Disp, Results, ResultKind, Vec3 } from "../model/types";
 import { CONTOUR_BANDS, CONTOUR_COLORS } from "../scene/areas";
 import { fmt } from "../scene/format";
 import { MAX_TEXTS, buildModelScene, modelStyles, type StiffZone } from "../scene/buildModelScene";
-import { buildResultsScene, crackedUnit, type ResultsScene } from "../scene/buildResultsScene";
+import { buildResultsScene, caseOf, crackedUnit, swingable, type DiagramStation, type ResultsScene } from "../scene/buildResultsScene";
+import { playable } from "../model/historyPlayback";
+import { drawStep, usePlayer } from "./historyPlayer";
 import { inView, snapPoints } from "../scene/view";
 import { COLORS, setSceneTheme } from "../scene/palette";
 import { snapStep, usePrefs, useTheme } from "../state/prefs";
+import { isDeformedMode } from "../state/slices/display";
 import { selectionKey, useStore } from "../state/store";
 import { emptyScene, pickKey, type PickRef, type SceneData } from "../scene/types";
 import { safely } from "./ErrorGuard";
@@ -27,10 +33,13 @@ import { ContextMenu } from "./ContextMenu";
 import { viewMenuItems } from "./viewMenu";
 import { PROPERTY_MIME, assignProperty, type PropertyDrag } from "./assignProperty";
 import { busy } from "../state/busy";
-import type { ClickEvent, Viewport } from "../viewport/Viewport";
+import type { ClickEvent, ViewCamera, Viewport } from "../viewport/Viewport";
+import { cameraOf, forgetLiveCamera, liveCamera } from "../state/viewState";
+import type { ViewSpec } from "../state/store";
 import { ThreeViewport } from "../viewport/three/ThreeViewport";
-import { shellQuantity } from "../units/format";
+import { frameQuantity, shellQuantity } from "../units/format";
 import { useUnits } from "../units/useUnits";
+import { useStepTable } from "./stepTables";
 
 declare global {
   interface Window {
@@ -45,6 +54,15 @@ declare global {
        * kinds named (and mode shapes when `shapes`): a building's every kind is far more than a test compares.
        */
       allResults(only?: { kinds: ResultKind[]; shapes: boolean }): Promise<Results | null>;
+      /** A history case's playback: its state, and drawing its step k (in time order). */
+      player: typeof usePlayer.getState;
+      drawStep(k: number): Promise<boolean>;
+      /** The colour (r, g, b) the view draws at model point `p` with the shape at swing factor `swing`. */
+      pixelAt(p: Vec3, swing: number): [number, number, number] | null;
+      /** Terminates the browser solver worker without clearing page results (for reload tests). */
+      stopWorker(): void;
+      /** Where the active view looks from (as Save writes it). */
+      camera(): ViewCamera | null;
     };
   }
 }
@@ -169,6 +187,21 @@ function onClick(e: ClickEvent) {
 /** Each view's viewport, by its place in the store's views (the test hooks and View > Zoom act on the active one). */
 const viewports = new Map<number, Viewport>();
 
+/** The active view's viewport (an animation's frames are drawn in it). */
+export const activeViewport = (): Viewport | null => viewports.get(useStore.getState().activeView) ?? viewports.values().next().value ?? null;
+
+/** A view's contour legend as shown: its range, unit and how a value is written (an exported frame draws it). */
+export interface ShownLegend {
+  min: number;
+  max: number;
+  unit: string;
+  label(v: number): string;
+}
+const legends = new Map<number, ShownLegend>();
+
+/** The active view's contour legend, if it shows one. */
+export const activeLegend = (): ShownLegend | null => legends.get(useStore.getState().activeView) ?? (viewports.size === 1 ? (legends.values().next().value ?? null) : null);
+
 export function ViewportPanel({ index = 0 }: { index?: number }) {
   const host = useRef<HTMLDivElement>(null);
   const vp = useRef<Viewport | null>(null);
@@ -199,11 +232,22 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
     viewports.set(index, v);
     // A view made beside others (or moved into the side-by-side layout) gets the model's scene in its own effects
     // after its first fit: fit it once more when it has drawn.
-    const refit = useStore.getState().views.length > 1 ? requestAnimationFrame(() => requestAnimationFrame(() => v.zoomToFit())) : 0;
+    // A view placed where its camera was kept stays there.
+    const refit =
+      useStore.getState().views.length > 1
+        ? requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const c = placed.current ? v.getCamera() : null;
+              v.zoomToFit();
+              if (c) v.setCamera(c);
+            }),
+          )
+        : 0;
+    camera.current = () => v.getCamera();
     const offs = [
       v.on("click", onClick),
       v.on("box", (e) => {
-        // A box adds what lies wholly inside it; Shift + box takes off the selection what it touches.
+        // A box adds what it takes (left to right: wholly inside; right to left: touched); Shift + box takes it off.
         if (useStore.getState().tool === "select") useStore.getState().select(withSameLabel(e.picks), e.shift ? "remove" : "add");
       }),
       v.on("hover", (p) => useStore.getState().setHover(p)),
@@ -213,6 +257,8 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
         const s = useStore.getState();
         if (s.pick) return;
         const drawing = !!(s.chainStart || s.measureStart || s.areaCorners.length);
+        // On the member force diagram a frame opens its diagram window.
+        if (!drawing && s.tool === "select" && e.pick?.kind === "frame" && s.results && s.display.mode === "forces") return s.openDialog("frameDiagram", e.pick.id);
         if (!drawing && s.tool === "select" && e.pick) return s.openDialog("objectProps", pickKey(e.pick));
         setMenu({ x: e.clientX, y: e.clientY, drawing });
       }),
@@ -221,7 +267,22 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       project: (p) => (viewports.get(useStore.getState().activeView) ?? v).project(p),
       state: useStore.getState,
       prefs: usePrefs.getState,
+      player: usePlayer.getState,
+      drawStep,
+      pixelAt: (p, swing) => {
+        const at = v.project(p);
+        const box = host.current;
+        if (!at || !box) return null;
+        const frame = v.captureFrame({ width: box.clientWidth, height: box.clientHeight, background: "#ffffff", swing });
+        const d = frame.getContext("2d")!.getImageData(Math.round(at.x), Math.round(at.y), 1, 1).data;
+        return [d[0], d[1], d[2]];
+      },
       open: (raw, name) => useStore.getState().load(normalizeModel(raw), name, null),
+      stopWorker: () => backend.stop(),
+      camera: () => {
+        const s = useStore.getState();
+        return s.views[s.activeView] ? cameraOf(s.views[s.activeView]) : null;
+      },
       allResults: async (only) => {
         const r = useStore.getState().results;
         if (!r) return null;
@@ -249,9 +310,14 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       window.removeEventListener("osab-zoom", zoom);
       offs.forEach((f) => f());
       cancelAnimationFrame(refit);
+      // Its camera is kept for when the view shows again (another tab, React's development check mounting it twice).
+      if (shown.current) forgetLiveCamera(shown.current, camera.current);
+      shown.current = null;
       if (viewports.get(index) === v) viewports.delete(index);
       v.dispose();
       vp.current = null;
+      // A view made again (React's development check mounts it twice) has never been fitted: fit it once more.
+      lastFit.current = "";
     };
   }, []);
 
@@ -288,18 +354,82 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
     );
   }, [options.mesh, results, meshView, model]);
 
+  const acceptance = useStore((s) => s.acceptance);
+  const acceptanceFailed = useStore((s) => !!s.acceptanceError);
   const showResults = results !== null && display.mode !== "model";
   // Results on demand: the case shown is fetched when its values are not here yet.
   useEffect(() => {
     void loadCase(display.caseId, kindsForDisplay(display.mode));
-  }, [results, display.caseId, display.mode]);
+    if (showResults && display.mode === "hinges") void loadAcceptance();
+  }, [results, showResults, display.caseId, display.mode, model]);
   // The mode shown: its shape is fetched when it is not here yet.
   useEffect(() => {
-    if (showResults && display.mode === "modes") void loadMode(display.modeNumber);
-  }, [results, showResults, display.mode, display.modeNumber]);
+    if (showResults && display.mode === "modes") void loadMode(display.modeNumber, display.modeCase);
+    if (showResults && display.mode === "buckling") void loadBuckling(display.bucklingCase, display.bucklingMode);
+  }, [results, showResults, display.mode, display.modeNumber, display.modeCase, display.bucklingCase, display.bucklingMode]);
   // Display > Mode Shape, animated: the shape swings between +1 and -1 times its scale (the viewport moves
   // the drawn shape; nothing is built again).
-  const animating = showResults && display.mode === "modes" && display.animate;
+  // A deformed shape swings too when it is one shape (`swingable`: not an envelope, not a spectrum case's sizes);
+  // a history case's plays through its steps instead (`historyPlayer`).
+  const shownCase = results ? caseOf(results, display.caseId) : undefined;
+  const isCaseResultMode = showResults && display.mode !== "modes" && display.mode !== "buckling";
+  const stageTable = useStepTable(
+    isCaseResultMode && shownCase?.steps?.coordinate === "stage" ? results : null,
+    isCaseResultMode && shownCase?.steps?.coordinate === "stage" ? shownCase.id : null,
+  );
+  const shownCaseNotRun = isCaseResultMode && notRunStoppedReason(shownCase) !== undefined;
+  const effectiveHidden = useMemo(() => {
+    if (!showResults || !display.hideAbsentStages) return hidden;
+    let absent: { nodes: string[]; frames: string[]; links: string[]; areas: string[] } | null = null;
+    if (isCaseResultMode && shownCase) {
+      absent = stageResultContext(model, results, shownCase, stageTable).absent;
+    } else if (display.mode === "modes") {
+      const mcs = modalCases(model);
+      const mc = (display.modeCase ? mcs.find((x) => x.id === display.modeCase) : undefined) ?? mcs[0];
+      const inv = mc ? caseEndInventory(model, mc.id) : null;
+      if (inv) {
+        absent = {
+          nodes: model.nodes.filter((n) => !inv.nodes.has(n.id)).map((n) => n.id),
+          frames: model.frames.filter((f) => !inv.frames.has(f.id)).map((f) => f.id),
+          links: model.links.filter((l) => !inv.links.has(l.id)).map((l) => l.id),
+          areas: model.areas.filter((a) => !inv.areas.has(a.id)).map((a) => a.id),
+        };
+      }
+    } else if (display.mode === "buckling") {
+      const bks = model.buckling_cases ?? [];
+      const bk = (display.bucklingCase ? bks.find((x) => x.id === display.bucklingCase) : undefined) ?? bks[0];
+      const inv = bk ? caseEndInventory(model, bk.id) : null;
+      if (inv) {
+        absent = {
+          nodes: model.nodes.filter((n) => !inv.nodes.has(n.id)).map((n) => n.id),
+          frames: model.frames.filter((f) => !inv.frames.has(f.id)).map((f) => f.id),
+          links: model.links.filter((l) => !inv.links.has(l.id)).map((l) => l.id),
+          areas: model.areas.filter((a) => !inv.areas.has(a.id)).map((a) => a.id),
+        };
+      }
+    }
+    if (!absent) return hidden;
+    return {
+      nodes: [...new Set([...hidden.nodes, ...absent.nodes])],
+      frames: [...new Set([...hidden.frames, ...absent.frames])],
+      links: [...new Set([...hidden.links, ...absent.links])],
+      areas: [...new Set([...hidden.areas, ...absent.areas])],
+    };
+  }, [showResults, isCaseResultMode, display.hideAbsentStages, display.mode, display.modeCase, display.bucklingCase, shownCase, model, results, stageTable, hidden]);
+  const animateDeformed = showResults && display.mode === "deformed" && display.animateDeformed;
+  const swingDeformed = animateDeformed && swingable(shownCase) && !playable(shownCase);
+  // The playback's steps, scale and first values (the steps drawn later go into the built items: `play`).
+  const resultsRun = useStore((s) => s.resultsRun);
+  const playKey = usePlayer((p) => (p.status === "ready" ? p.key : null));
+  const playJoints = usePlayer((p) => p.joints);
+  const playPeak = usePlayer((p) => p.peak);
+  const playRanges = usePlayer((p) => p.ranges);
+  const playing = animateDeformed && playable(shownCase) && playKey === `${resultsRun}|${shownCase?.id}`;
+  const history = useMemo(
+    () => (playing ? { joints: playJoints, peak: playPeak, ranges: playRanges, first: usePlayer.getState().shape ?? new Float32Array(6 * playJoints.length) } : undefined),
+    [playing, playJoints, playPeak, playRanges],
+  );
+  const animating = showResults && (((display.mode === "modes" || display.mode === "buckling") && display.animate) || swingDeformed);
   useEffect(() => {
     if (!animating) {
       vp.current?.setSwing(1);
@@ -318,7 +448,12 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
     };
   }, [animating]);
   // The model is drawn without the selection; the selected and highlighted objects only change their looks.
-  const sceneOptions = { view, loadsPattern: display.loadsPattern, loadTypes: display.loadTypes, dimmed: showResults, hidden, options, mesh, decimals: display.decimals };
+  // A deformed or mode shape over the faint undeformed model, or alone (the preference "Show undeformed model").
+  const showUndeformed = usePrefs((p) => p.showUndeformed);
+  const cubicCurve = usePrefs((p) => p.cubicCurve);
+  const lang = usePrefs((p) => p.lang);
+  const undeformed = showUndeformed || !isDeformedMode(display.mode);
+  const sceneOptions = { view, loadsPattern: display.loadsPattern, loadTypes: display.loadTypes, dimmed: showResults, undeformed, hidden: effectiveHidden, options, mesh, decimals: display.decimals };
   const base = useMemo(
     () =>
       safely(
@@ -326,11 +461,11 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
         () => buildModelScene(model, { ...sceneOptions, selection: {}, highlight: {}, stiffZones }),
         () => ({ scene: emptyScene(), bounds: { min: [0, 0, 0] as Vec3, max: [1, 1, 1] as Vec3 }, size: 1, textsLeftOut: 0 }),
       ),
-    [model, view, display.loadsPattern, display.loadTypes, showResults, hidden, options, mesh, theme, display.decimals, stiffZones],
+    [model, view, display.loadsPattern, display.loadTypes, showResults, undeformed, effectiveHidden, options, mesh, theme, display.decimals, stiffZones],
   );
   const styles = useMemo(
     () => safely(t("err.whatModel"), () => modelStyles(model, { ...sceneOptions, selection, highlight }), () => new Map()),
-    [model, view, selection, highlight, display.loadsPattern, showResults, hidden, options, mesh, theme],
+    [model, view, selection, highlight, display.loadsPattern, showResults, effectiveHidden, options, mesh, theme],
   );
   // Too many object texts for one view: say how many were left out.
   const leftOut = base.textsLeftOut;
@@ -346,18 +481,24 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
     const build = () =>
       safely(t("err.whatResults"), () => buildResultsScene(model, results, {
         view,
-        mode: display.mode,
+        cubic: cubicCurve,
+        animate: swingDeformed,
+        history,
+        mode: shownCaseNotRun ? "model" : display.mode,
         caseId: display.caseId,
         component: display.component,
         scale: display.scale,
         modeNumber: display.modeNumber,
+        modeCase: display.modeCase,
+        bucklingCase: display.bucklingCase,
+        bucklingMode: display.bucklingMode,
         showValues: display.showValues,
         tensionSide: true,
         reactionComponents: display.reactionComponents,
         contourRange: display.contourRange,
         deformedContour: display.deformedContour,
         size: base.size,
-        hidden,
+        hidden: effectiveHidden,
         shellComponent: display.shellComponent,
         averaged: display.averaged,
         crackedDir: display.crackedDir,
@@ -365,17 +506,34 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
         crackedOf: display.crackedOf,
         hiddenTypes: options.hiddenTypes,
         decimals: display.decimals,
+        acceptance,
+        acceptanceFailed,
+        hingeBand: display.hingeBand,
+        stageTable,
       }), (): ResultsScene => ({ scene: emptyScene(), maxValue: 0 }));
     const first = build();
     let built: SceneData | null = first.scene;
     const joints = first.joints ?? [];
+    // A played history case: the items drawn take each step's values (the latest built ones).
+    let play = first.play;
     const scene = () => {
-      const d = built ?? build().scene;
+      let d = built;
+      if (!d) {
+        const again = build();
+        play = again.play;
+        d = again.scene;
+        // A played history case built again: at the step drawn now.
+        const now = usePlayer.getState().shape;
+        if (play && now) play(now);
+      }
       built = null;
       return d;
     };
-    return { legend: first.legend, maxValue: first.maxValue, scene, joints };
-  }, [showResults, results, model, view, display.mode, display.caseId, display.component, display.scale, display.modeNumber, display.showValues, display.tensionSide, display.shellComponent, display.averaged, display.crackedDir, display.crackedShow, display.crackedOf, options.hiddenTypes, base.size, hidden, theme, display.decimals, display.reactionComponents, display.contourRange, display.deformedContour]);
+    const live = play ? (u: Float32Array) => play?.(u) : null;
+    // Member forces: the output stations hovering snaps to, by the point it snaps to.
+    const stations = new Map((first.stations ?? []).map((s) => [s.at, s]));
+    return { legend: first.legend, hingeLegend: first.hingeLegend, maxValue: first.maxValue, scene, joints, stations, play: live, contourSwing: first.contourSwing ?? null };
+  }, [showResults, results, acceptance, acceptanceFailed, model, view, cubicCurve, swingDeformed, history, display.mode, display.caseId, display.component, display.scale, display.modeNumber, display.modeCase, display.bucklingCase, display.bucklingMode, display.showValues, display.tensionSide, display.shellComponent, display.averaged, display.crackedDir, display.crackedShow, display.crackedOf, options.hiddenTypes, base.size, effectiveHidden, stageTable, theme, lang, display.decimals, display.reactionComponents, display.contourRange, display.deformedContour, display.hingeBand]);
 
   useEffect(() => {
     vp.current?.setColors(COLORS.background, COLORS.hover);
@@ -388,7 +546,29 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
 
   useEffect(() => {
     safely(t("err.whatView"), () => vp.current?.setScene(base.scene, overlay?.scene ?? null), () => undefined);
+    // A swinging shape's contour colours follow the swing.
+    vp.current?.setContourSwing(overlay?.contourSwing ?? null);
   }, [base, overlay]);
+
+  // A history case played: each step drawn moves the built shape (drawn at its position plus its motion).
+  const playStep = overlay?.play ?? null;
+  useEffect(() => {
+    if (!playStep) return;
+    vp.current?.setSwing(2);
+    const draw = (u: Float32Array) => {
+      playStep(u);
+      vp.current?.refreshMotion();
+    };
+    const now = usePlayer.getState().shape;
+    if (now) draw(now);
+    const off = usePlayer.subscribe((p, before) => {
+      if (p.shape && p.shape !== before.shape) draw(p.shape);
+    });
+    return () => {
+      off();
+      vp.current?.setSwing(1);
+    };
+  }, [playStep]);
 
   useEffect(() => {
     vp.current?.setStyles(styles);
@@ -401,19 +581,36 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
 
   // Fit when the view changes or a model is loaded; otherwise keep the user's zoom.
   const loadId = useStore((s) => s.loadId);
+  // A view with a camera (kept from the file or from before it left the screen, or shown in another place before views
+  // beside it closed) looks from there instead.
   const lastFit = useRef("");
+  const shown = useRef<ViewSpec | null>(null);
+  const placed = useRef(false);
+  const camera = useRef<() => ViewCamera>(() => ({ target: [0, 0, 0], forward: [0, 0, -1], up: [0, 1, 0], half: 1 }));
   useEffect(() => {
+    const v = vp.current;
+    if (!v) return;
     const key = `${view.kind}:${view.at}:${loadId}`;
-    vp.current?.setView(view, base.bounds, key !== lastFit.current);
+    const fit = key !== lastFit.current;
+    const before = fit ? cameraOf(view) : null;
+    if (shown.current !== view && shown.current) forgetLiveCamera(shown.current, camera.current);
+    v.setView(view, base.bounds, fit);
+    if (fit) placed.current = !!before;
+    if (before) v.setCamera(before);
+    if (shown.current !== view) {
+      liveCamera(view, camera.current);
+      shown.current = view;
+    }
     lastFit.current = key;
   }, [view, base.bounds, loadId]);
 
   useEffect(() => {
     const drawing = tool !== "select" || pick !== null;
-    const hiddenNodes = new Set(hidden.nodes);
+    const hiddenNodes = new Set(effectiveHidden.nodes);
     const joints = model.nodes.filter((n) => !hiddenNodes.has(n.id)).map(pos);
-    // The deformed shape: hovering snaps to its joints (mesh joints too) to show their displacements.
-    const deformedSnap = !drawing && !!overlay?.joints.length;
+    // The deformed shape: hovering snaps to its joints (mesh joints too) to show their displacements; member forces:
+    // to the output stations, to show their values.
+    const deformedSnap = !drawing && (!!overlay?.joints.length || !!overlay?.stations.size);
     // Drawing: the snap points chosen in Draw > Snap Options (grid crossings, joints, members' midpoints).
     const mid = (f: (typeof model.frames)[number]): Vec3 | null => {
       const [a, b] = f.nodes.map((n) => nodeById(model, n));
@@ -424,7 +621,7 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       ...(snapsOn.joints ? joints.filter((p) => inView(p, view)) : []),
       ...(snapsOn.midpoints ? model.frames.map(mid).filter((p): p is Vec3 => !!p && inView(p, view)) : []),
     ];
-    const snaps = drawing ? drawSnaps : deformedSnap ? overlay!.joints.map((j) => j.at) : [];
+    const snaps = drawing ? drawSnaps : deformedSnap ? [...overlay!.joints.map((j) => j.at), ...overlay!.stations.keys()] : [];
     vp.current?.setSnapPoints(snaps);
     const start = chainStart ? nodeById(model, chainStart) : undefined;
     vp.current?.setInteraction({
@@ -436,17 +633,35 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       rubber: pick ? pick.points : tool === "area" ? areaCorners : tool === "measure" ? (measureStart ? [measureStart] : []) : (tool === "frame" || tool === "link") && start ? [pos(start)] : [],
       rubberClosed: !pick && tool === "area",
     });
-  }, [tool, model, view, chainStart, areaCorners, measureStart, step, hidden, pick, overlay, snapsOn]);
+  }, [tool, model, view, chainStart, areaCorners, measureStart, step, effectiveHidden, pick, overlay, snapsOn]);
 
   // The joint the cursor snapped to on the deformed shape, and where its label goes on screen.
   const cursor = useCursor((c) => (c.snapped ? c.p : null));
   const snappedJoint = useMemo(() => (cursor && overlay ? (overlay.joints.find((j) => j.at === cursor) ?? null) : null), [cursor, overlay]);
   const jointLabelAt = snappedJoint ? vp.current?.project(snappedJoint.at) : null;
+  const snappedStation = cursor && overlay ? (overlay.stations.get(cursor) ?? null) : null;
+  const stationLabelAt = snappedStation ? vp.current?.project(snappedStation.at) : null;
   useEffect(() => {
     useCursor.setState({ joint: snappedJoint?.p ?? null });
   }, [snappedJoint]);
 
   const legend = overlay?.legend;
+  // A mode's or buckled shape's contours are the shape's own values (no unit: only their ratios count).
+  const shapeMode = display.mode === "modes" || display.mode === "buckling";
+  const legendQ: Quantity | null = display.mode === "deformed" ? "displacement" : display.mode === "cracked" || shapeMode ? null : shellQuantity(display.shellComponent);
+  const legendUnit = shapeMode ? t("side.shapeValues") : display.mode === "cracked" && results ? crackedUnit(results, display.crackedShow, display.crackedOf, modelUnits(model).system === "US") : undefined;
+  const units = useUnits();
+  useEffect(() => {
+    if (!legend) return void legends.delete(index);
+    const range = Math.max(Math.abs(legend.min), Math.abs(legend.max));
+    legends.set(index, {
+      min: legend.min,
+      max: legend.max,
+      unit: legendQ ? units.label(legendQ) : (legendUnit ?? t("side.factor")),
+      label: (v) => (legendQ ? units.fmt(v, legendQ, range) : fmt(v, 0, 3)),
+    });
+    return () => void legends.delete(index);
+  }, [legend, legendQ, legendUnit, units, index]);
   return (
     <div
       className={`viewport tool-${tool}${active ? " active-view" : ""}`}
@@ -468,7 +683,9 @@ export function ViewportPanel({ index = 0 }: { index?: number }) {
       }}
     >
       {snappedJoint && jointLabelAt && <JointValues joint={snappedJoint} at={jointLabelAt} size={{ w: host.current?.clientWidth ?? 0, h: host.current?.clientHeight ?? 0 }} />}
-      {legend && <ContourLegend min={legend.min} max={legend.max} q={display.mode === "deformed" ? "displacement" : display.mode === "cracked" ? null : shellQuantity(display.shellComponent)} unit={display.mode === "cracked" && results ? crackedUnit(results, display.crackedShow, display.crackedOf, modelUnits(model).system === "US") : undefined} />}
+      {snappedStation && stationLabelAt && <StationValue station={snappedStation} at={stationLabelAt} size={{ w: host.current?.clientWidth ?? 0, h: host.current?.clientHeight ?? 0 }} />}
+      {legend && <ContourLegend min={legend.min} max={legend.max} q={legendQ} unit={legendUnit} />}
+      {overlay?.hingeLegend && <HingeLegend title={display.hingeBand ? t("hinge.bandLegendTitle") : t("hinge.legendTitle")} items={overlay.hingeLegend} />}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={viewMenuItems(menu.drawing)} onClose={() => setMenu(null)} />}
     </div>
   );
@@ -499,6 +716,26 @@ function JointValues({ joint, at, size }: { joint: { id: string; d: Disp }; at: 
   );
 }
 
+/** A member force diagram's value at the output station hovered: the member, the station's distance from end I, the value. */
+function StationValue({ station, at, size }: { station: DiagramStation; at: { x: number; y: number }; size: { w: number; h: number } }) {
+  const U = useUnits();
+  const q = frameQuantity(station.component);
+  return (
+    <div
+      className="joint-values"
+      data-testid="station-value"
+      style={{
+        ...(at.x > size.w - 190 ? { right: size.w - at.x + 12 } : { left: at.x + 12 }),
+        ...(at.y > size.h - 80 ? { bottom: size.h - at.y + 12 } : { top: at.y + 12 }),
+      }}
+    >
+      <b>{t(station.kind === "link" ? "vp.stationLink" : "vp.stationFrame", { id: station.id })}</b>
+      <div>{t("vp.stationAt", { x: U.fmt(station.x, "distance"), unit: U.label("distance") })}</div>
+      <div>{`${station.component} ${U.fmt(station.v, q)} ${U.label(q)}`}</div>
+    </div>
+  );
+}
+
 /** Colour scale of the shell contours, high at the top (`q` null: plain numbers in `unit`, factors when none). */
 function ContourLegend({ min, max, q, unit }: { min: number; max: number; q: Quantity | null; unit?: string }) {
   const U = useUnits();
@@ -525,6 +762,21 @@ function ContourLegend({ min, max, q, unit }: { min: number; max: number; q: Qua
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Discrete legend for Display > Hinge States. */
+function HingeLegend({ title, items }: { title: string; items: { label: string; color: string }[] }) {
+  return (
+    <div className="contour-legend hinge-legend" data-testid="hinge-legend">
+      <div className="legend-unit">{title}</div>
+      {items.map((it) => (
+        <div key={it.label} className="hinge-legend-row" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, lineHeight: 1.4 }}>
+          <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: it.color, flexShrink: 0 }} />
+          <span>{it.label}</span>
+        </div>
+      ))}
     </div>
   );
 }

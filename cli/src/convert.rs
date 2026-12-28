@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use osab_solver::Model;
-
 use crate::USAGE;
 
 /// Prints the usage and gives the exit code of a usage error.
@@ -126,7 +124,7 @@ pub(super) fn convert_import(args: &[String]) -> ExitCode {
     }
 }
 
-/// `osab export <model.osab> --to e2k|f2k [-o out] [--stories S1,S2] [--strict]`.
+/// `osab export <model.osab> --to e2k|f2k|opensees [-o out] [--stories S1,S2] [--strict]`.
 pub(super) fn convert_export(args: &[String]) -> ExitCode {
     use osab_convert::{export, ExportError, ExportOptions, Format};
     let (mut input, mut output, mut format) = (None, None, None);
@@ -166,9 +164,10 @@ pub(super) fn convert_export(args: &[String]) -> ExitCode {
         .and_then(|t| {
             // The objects' labels are kept in the same file; the analysis model does not hold them.
             opts.labels = osab_convert::etabs::labels::Given::from_json(&t).ok();
-            // Read as `solve` and `mesh` read it: not checked as an analysis model, since openings, areas of
-            // more corners and sections given by their shape are the mesh step's to work out.
-            serde_json::from_str::<Model>(&t).map_err(|e| e.to_string())
+            // Read as `solve` and `mesh` read it (record files beside it read in): not checked as an analysis
+            // model, since openings, areas of more corners and sections given by their shape are the mesh
+            // step's to work out.
+            osab_engine::records::read_model(&input).map(|(m, _)| m)
         }) {
         Ok(m) => m,
         Err(e) => {

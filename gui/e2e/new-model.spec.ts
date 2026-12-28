@@ -1,4 +1,4 @@
-// File > New Model (ROADMAP 19s): Model Initialization (built-in settings, saved as the user's defaults), the
+// File > New Model: Model Initialization (built-in settings, saved as the user's defaults), the
 // quick templates with uniform grid and simple story data, and a template's own window.
 
 import { expect, test } from "@playwright/test";

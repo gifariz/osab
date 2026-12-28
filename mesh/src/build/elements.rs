@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use osab_solver::axes::Vec3;
-use osab_solver::model::{Id, LinkKind, Model};
+use osab_solver::model::{coords, Id, LinkKind, Model};
 use osab_solver::Error;
 
 use super::{invalid, meshing, Build, Host, Kind};
@@ -98,7 +98,8 @@ pub(super) fn elements(build: &mut Build<'_>) -> Result<(), Error> {
             && inner.is_empty()
         {
             let loop2: Vec<P2> = outer.iter().map(|&i| to2(i)).collect();
-            let c = mapped::corners(&loop2, 1e-6);
+            // A joint on a cell's side by the distance the arrangement takes for on it is no corner of the cell.
+            let c = mapped::corners_off_sides(&loop2, 1e-6, tol);
             let n = loop2.len();
             let convex = c.iter().all(|&k| {
                 let a = geom::sub(loop2[k], loop2[(k + n - 1) % n]);
@@ -136,7 +137,7 @@ pub(super) fn elements(build: &mut Build<'_>) -> Result<(), Error> {
         }
         if holes.is_empty() && distinct && inner.is_empty() {
             let loop2: Vec<P2> = outer.iter().map(|&i| to2(i)).collect();
-            if let Some((pts2, quads)) = mapped::mapped(&loop2) {
+            if let Some((pts2, quads)) = mapped::mapped(&loop2, tol) {
                 let ids: Vec<usize> = (0..pts2.len())
                     .map(|k| {
                         if k < outer.len() {
@@ -179,7 +180,7 @@ pub(super) fn elements(build: &mut Build<'_>) -> Result<(), Error> {
             idx(g, &mut local);
         }
         let pts2: Vec<P2> = local.iter().map(|&g| to2(g)).collect();
-        let out = tri::mesh(&tri::Input {
+        let out = match tri::mesh(&tri::Input {
             pts: pts2,
             fixed_edges: edges,
             outer: &outer2,
@@ -187,8 +188,13 @@ pub(super) fn elements(build: &mut Build<'_>) -> Result<(), Error> {
             h: h.h,
             origin: h.corners[0],
             hot: &h.hot,
-        })
-        .map_err(|e| invalid(format!("area {}: {e}", obj.areas[h.index].id)))?;
+        }) {
+            Ok(out) => out,
+            // A strip between two lines that nearly meet, its two sides one line now that points this near are one:
+            // it has no area, and the faces beside it share the line's points.
+            Err(_) if holes.is_empty() && mean_width(&outer2) <= tol => continue,
+            Err(e) => return Err(invalid(format!("area {}: {e}", obj.areas[h.index].id))),
+        };
         if let Some((len, at)) = out.long_edge {
             let q = h.plane.to3(at);
             long_edges.push(format!(
@@ -216,6 +222,15 @@ pub(super) fn elements(build: &mut Build<'_>) -> Result<(), Error> {
 
     clock.lap("mesh: elements of every area");
     Ok(())
+}
+
+/// The mean width of a long thin face: its area over half its perimeter.
+fn mean_width(outer: &[P2]) -> f64 {
+    let n = outer.len();
+    let round: f64 = (0..n)
+        .map(|k| geom::dist(outer[k], outer[(k + 1) % n]))
+        .sum();
+    2.0 * geom::area(outer).abs() / round.max(f64::MIN_POSITIVE)
 }
 
 /// The notes on the elements; mesh points closer than the joining distance merged (object joints tied rigidly);
@@ -254,9 +269,24 @@ pub(super) fn close_points(build: &mut Build<'_>) {
         })
     };
     let close = close_pairs(&elems, points, join);
+    let one_point = &build.one_point;
+    let of_elements: HashSet<usize> = if one_point.is_empty() {
+        HashSet::new()
+    } else {
+        elems.iter().flat_map(|(_, e, _)| e).copied().collect()
+    };
+    // Whether an element stands on this drawn joint's point.
+    let under_areas: HashSet<usize> = (one_point.iter().map(|&(first, _)| first))
+        .filter(|&j| {
+            points
+                .find(xyz[j])
+                .is_some_and(|p| of_elements.contains(&p))
+        })
+        .collect();
     // Two object joints both stay: the elements use one, and the other is tied to it by a rigid link (an
     // exact constraint, no stiff numbers), so whatever else meets it (frames, supports, loads) still acts on
-    // the floor. Not where both rigid bodies have a support (a rigid body takes restraints at one joint only).
+    // the floor. Not where both rigid bodies have a support (a rigid body takes restraints at several joints only
+    // when one joint's hold all the others', so such joints are not tied).
     let restrained = restrained_joints(obj);
     // Rigid bodies among object joints so far (a new tie must not close a loop).
     let mut body = rigid_bodies(obj);
@@ -265,7 +295,15 @@ pub(super) fn close_points(build: &mut Build<'_>) {
     for &x in &restrained {
         supported_body.insert(body_of(&mut body, x));
     }
-    let (tied_to, ties, merged, mut joints_close) =
+    let mut ties = tie_one_point(
+        one_point,
+        obj,
+        &under_areas,
+        &mut body,
+        &mut supported_body,
+        notes,
+    );
+    let (tied_to, along_edges, merged, mut joints_close) =
         merge_close_points(close, obj, points, &mut body, &mut supported_body, on_frame);
     if merged > 0 || !tied_to.is_empty() {
         let dropped = remap_elements(&mut elems, &mut panel_loops, points, &tied_to);
@@ -274,9 +312,10 @@ pub(super) fn close_points(build: &mut Build<'_>) {
         split_bent_quads(&mut elems, &mut panel_loops, points, hosts);
         notes.push(format!(
             "Mesh points closer than the joining distance merged ({merged} mesh points, {} joint pairs tied rigidly; {dropped} sliver element(s) removed with their load): edges of areas a fraction of a millimetre apart",
-            ties.len()
+            along_edges.len()
         ));
     }
+    ties.extend(along_edges);
     // A triangle whose corners lie in one line (three mesh points on one straight edge, where a cell of a
     // rectangular grid meets a slanted edge with a neighbour's point on it) has no area: it goes, and the point
     // on its line is tied to the edge of the element beside it (joints tied to area edges, below).
@@ -390,6 +429,86 @@ fn corner(points: &Points, tied_to: &HashMap<usize, usize>, mut i: usize) -> usi
             None => return i,
         }
     }
+}
+
+/// Drawn joints that are one point of the mesh (`one_point`: the first and the other): the elements use the first, and
+/// the other is tied to it by a rigid link, so that what stands on it (a column, a support, a load) still acts on them.
+/// Not where nothing stands on it, where a link joins the two already, where both rigid bodies have a support, nor at
+/// one and the same place, where the solver takes no rigid link.
+fn tie_one_point(
+    one_point: &[(usize, usize)],
+    obj: &Model,
+    under_areas: &HashSet<usize>,
+    body: &mut [usize],
+    supported_body: &mut HashSet<usize>,
+    notes: &mut Vec<String>,
+) -> Vec<(usize, usize)> {
+    if one_point.is_empty() {
+        return Vec::new();
+    }
+    let mut used: HashSet<&Id> = (obj.supports.iter().map(|s| &s.node))
+        .chain(obj.springs.iter().map(|s| &s.node))
+        .chain(obj.masses.iter().map(|m| &m.node))
+        .chain(obj.links.iter().flat_map(|l| &l.nodes))
+        .chain(obj.load_sets().flat_map(|c| &c.node_loads).map(|l| &l.node))
+        .collect();
+    used.extend((obj.frames.iter().filter(|f| !f.is_null())).flat_map(|f| &f.nodes));
+    let solid = |a: &&osab_solver::model::Area| !a.is_null() && !a.opening;
+    used.extend((obj.areas.iter().filter(solid)).flat_map(|a| &a.nodes));
+    let linked: HashSet<[&Id; 2]> = (obj.links.iter())
+        .flat_map(|l| [[&l.nodes[0], &l.nodes[1]], [&l.nodes[1], &l.nodes[0]]])
+        .collect();
+    let holding: HashSet<&Id> = (obj.supports.iter().map(|s| &s.node))
+        .chain(obj.springs.iter().map(|s| &s.node))
+        .collect();
+    let (mut ties, mut left) = (Vec::new(), Vec::new());
+    for &(first, other) in one_point {
+        let (a, b) = (&obj.nodes[first], &obj.nodes[other]);
+        if !used.contains(&b.id) || linked.contains(&[&a.id, &b.id]) {
+            continue;
+        }
+        let (ra, rb) = (body_of(body, first), body_of(body, other));
+        if ra == rb {
+            continue;
+        }
+        let both = supported_body.contains(&ra) && supported_body.contains(&rb);
+        if both || geom::dist3(coords(a), coords(b)) < 1e-9 {
+            // A frame on the other joint is named with everything that lies apart (`apart`).
+            if holding.contains(&b.id) && under_areas.contains(&first) {
+                left.push(format!("{}/{}", a.id, b.id));
+            }
+            continue;
+        }
+        body[rb] = ra;
+        if supported_body.contains(&rb) {
+            supported_body.insert(ra);
+        }
+        ties.push((first, other));
+    }
+    if !left.is_empty() {
+        let more = left.len().saturating_sub(20);
+        left.truncate(20);
+        notes.push(format!(
+            "Warning: joints with supports or springs drawn at one place: areas are held by the first of each pair only, make one joint of the two: {}{}",
+            left.join(", "),
+            if more > 0 { format!(" and {more} more") } else { String::new() }
+        ));
+    }
+    if !ties.is_empty() {
+        let shown: Vec<String> = (ties.iter().take(20))
+            .map(|&(a, b)| format!("{}/{}", obj.nodes[a].id, obj.nodes[b].id))
+            .collect();
+        notes.push(format!(
+            "Joints drawn so close that they are one point of the mesh tied rigidly: {}{}",
+            shown.join(", "),
+            if ties.len() > 20 {
+                format!(" and {} more", ties.len() - 20)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    ties
 }
 
 /// The close pairs merged or tied in turn; returns (tied_to, ties, mesh points merged, supported pairs kept apart).

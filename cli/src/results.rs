@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::USAGE;
 
-/// `osab results <folder> list | get | make | delete-derived`.
+/// `osab results <folder> list | get | history | make | delete-derived`.
 pub(super) fn results(args: &[String]) -> Result<(), String> {
     use osab_engine::store::{self as folder, kind_name, kind_named, Stored};
     let (dir, what) = match args {
@@ -62,25 +62,83 @@ pub(super) fn results(args: &[String]) -> Result<(), String> {
                     .map(kind_name)
                     .collect();
                 println!("  {}: {}", c.name(), kinds.join(", "));
+                if c.step.as_ref().and_then(|s| s.as_str()) == Some("max")
+                    && !c.stage_names.is_empty()
+                {
+                    println!("    stages: {}", c.stage_names.join(", "));
+                }
             }
         }
         "get" => {
             let id = case.ok_or("get: --case is needed")?;
             let k = kind.ok_or("get: --kind is needed")?;
-            let i = stored
-                .entry(&id, step.as_deref())
-                .map_err(|e| format!("{}: {e}", dir.display()))?;
-            let mut v = folder::get(&mut stored, i, k)?;
+            // Numbered snapshots live under the bounds entry. Their memory
+            // components are read from the block written at that step.
+            let snapshot = step
+                .as_deref()
+                .and_then(|x| x.parse::<u32>().ok())
+                .and_then(|n| {
+                    let i = stored.entry(&id, Some("max")).ok()?;
+                    stored.cases()[i].steps.as_ref().map(|_| (i, n))
+                });
+            let mut v = if let Some((i, n)) = snapshot {
+                let rows = stored.steps(i)?;
+                let index = rows
+                    .iter()
+                    .filter(|r| r.snapshot())
+                    .position(|r| r.number == n)
+                    .ok_or_else(|| format!("case {id}: no snapshot at step {n}"))?;
+                let mut block = stored.snapshot_block(i, index, k)?.ok_or_else(|| {
+                    format!("case {id}: {} was not stored at step {n}", kind_name(k))
+                })?;
+                block["step"] = serde_json::json!(n);
+                block
+            } else {
+                let i = stored
+                    .entry(&id, step.as_deref())
+                    .map_err(|e| format!("{}: {e}", dir.display()))?;
+                let mut block = folder::get(&mut stored, i, k)?;
+                if let Some(s) = &stored.cases()[i].step {
+                    block["step"] = s.clone();
+                }
+                block
+            };
             v["id"] = serde_json::json!(id);
-            if let Some(s) = &stored.cases()[i].step {
-                v["step"] = s.clone();
-            }
             let text = serde_json::to_string(&v).expect("json");
             match output {
                 Some(path) => {
                     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?
                 }
                 None => println!("{text}"),
+            }
+        }
+        "history" => {
+            // A case with steps: its step table and histories as CSV (number, level, time, then a column
+            // per monitor).
+            let id = case.ok_or("history: --case is needed")?;
+            let i = stored
+                .entry(&id, Some("max"))
+                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            let rows = stored.steps(i)?;
+            let (columns, history) = stored.history(i)?;
+            let mut text = String::from("number,level,time");
+            for c in &columns {
+                text.push(',');
+                text.push_str(&c.monitor);
+            }
+            text.push('\n');
+            for (k, r) in rows.iter().enumerate() {
+                text.push_str(&format!("{},{:e},{:e}", r.number, r.level, r.time));
+                for v in history.get(k).into_iter().flatten() {
+                    text.push_str(&format!(",{v:e}"));
+                }
+                text.push('\n');
+            }
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?
+                }
+                None => print!("{text}"),
             }
         }
         "make" => {
@@ -97,6 +155,27 @@ pub(super) fn results(args: &[String]) -> Result<(), String> {
                 }
             };
             println!("{}: {made} case(s) worked out and stored", kind_name(k));
+        }
+        "acceptance" => {
+            let acc = folder::acceptance(&mut stored)?;
+            // Beside the results, which a program may read: checks without a value have not passed.
+            for (check, why) in acc
+                .checks
+                .iter()
+                .filter_map(|c| Some((&c.id, c.why.as_ref()?)))
+            {
+                eprintln!(
+                    "note: acceptance check {check}: nothing to check: {}",
+                    why.text
+                );
+            }
+            let text = serde_json::to_string_pretty(&acc).expect("acceptance json");
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?
+                }
+                None => println!("{text}"),
+            }
         }
         "delete-derived" => {
             stored.delete_derived()?;

@@ -172,7 +172,7 @@ export function frameEndFaces(m: Model, f: Model["frames"][number], end: 0 | 1, 
 }
 
 /** Triangles of a section face (an outline with holes), as indices into the outline then the holes. */
-function capTriangles(face: SectionFace): number[][] {
+export function capTriangles(face: SectionFace): number[][] {
   const v = (p: P2[]) => p.map(([h, w]) => new Vector2(h, w));
   return ShapeUtils.triangulateShape(v(face.outer), face.holes.map(v));
 }
@@ -359,7 +359,7 @@ export function shellCornerValues(shells: ShellResult[], v: ShellView, averaged:
  * of the corners on every vertex (`contour`), so the colour is worked out per pixel; `colors` are the
  * corners' own colours.
  */
-export function contourMesh(p: Vec3[], values: number[], min: number, max: number, pick: PickRef): SceneMesh {
+export function contourMesh(p: Vec3[], values: number[], min: number, max: number, pick: PickRef, motion?: Vec3[]): SceneMesh {
   const span = max - min;
   const t = values.map((v) => (span > 0 ? (v - min) / span : 0.5));
   const triangle = p.length === 3;
@@ -373,6 +373,8 @@ export function contourMesh(p: Vec3[], values: number[], min: number, max: numbe
     color: "#ffffff",
     opacity: 1,
     pick,
+    // Each corner's displacement drawn, for the animation (a deformed shape's contours).
+    ...(motion ? { motion: corners.flatMap((k) => motion[k]) } : {}),
     contour: { uv: corners.flatMap((k) => uvOf[k]), ramp: corners.flatMap(() => ramp), triangle },
   };
 }
@@ -390,9 +392,10 @@ export function deformedCorners(m: Model, c: CaseResult, nodes: Id[], k: number)
   return out;
 }
 
-/** A shell element's thickness for its stresses: its area's section's (missing: NaN, no stresses). */
-export function shellThickness(m: Model, area: Id): number {
-  const a = m.areas.find((x) => x.id === area);
-  const sec = a && m.area_sections.find((x) => x.id === a.section);
+/** A shell element's thickness for its stresses: its area's section's (or `sectionOverride`; `null`: suppressed -> NaN). */
+export function shellThickness(m: Model, area: Id, sectionOverride?: Id | null): number {
+  if (sectionOverride === null) return NaN;
+  const secId = sectionOverride !== undefined ? sectionOverride : areaOf(m, area)?.section;
+  const sec = secId ? m.area_sections.find((x) => x.id === secId) : undefined;
   return sec?.thickness && sec.thickness > 0 ? sec.thickness : NaN;
 }

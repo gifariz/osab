@@ -1,4 +1,4 @@
-// The converter's report in the app in words: no rule keys, field paths or task names (the walk-through, 2026-11-29).
+// The converter's report in the app in words: no rule keys, field paths or task names.
 import { describe, expect, it } from "vitest";
 import { ignoredLine, notWrittenLine } from "./ConvertDialogs";
 

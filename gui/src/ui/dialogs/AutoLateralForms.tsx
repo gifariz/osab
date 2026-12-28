@@ -8,7 +8,8 @@ import { t, type Key } from "../../i18n";
 import { editErrorText, errorText } from "../../i18n/editError";
 import { backend } from "../../ipc/backend";
 import { sdsOfPoints, seismicSpec, seismicState, windShows, windSpec, windState, WIDTH_KEYS, type SeismicKind, type SeismicNum, type SeismicState, type ExposureFrom, type WindKind, type WindNum, type WindState } from "../../model/lateralForms";
-import { EditError, setCodeLoads, withStories } from "../../model/ops";
+import { runCommand } from "../../commands/registry";
+import { EditError, withStories } from "../../model/ops";
 import { KDS_SITES, type Asce716Seismic, type LoadPattern, type SeismicSpectrum } from "../../model/types";
 import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
@@ -66,7 +67,7 @@ function NoneForm({ pattern }: { pattern: LoadPattern }) {
   if (!pattern.auto) return <p className="hint">{t("al.noneHint")}</p>;
   return (
     <div className="buttons">
-      <button onClick={() => useStore.getState().edit((m) => setCodeLoads(m, pattern.id, "asce7-16", null))}>{t("al.remove")}</button>
+      <button onClick={() => runCommand("loadPattern.codeLoads", { pattern: pattern.id, kind: "asce7-16", spec: null })}>{t("al.remove")}</button>
     </div>
   );
 }
@@ -154,7 +155,7 @@ function SeismicForm({ pattern, kind, own }: { pattern: LoadPattern; kind: Seism
   const save = () => {
     const r = seismicSpec(kind, st, u);
     if ("error" in r) return setError(editErrorText(new EditError(r.error)));
-    if (useStore.getState().edit((m) => setCodeLoads(m, pattern.id, kind, r.spec as Asce716Seismic | SeismicSpectrum))) setError("");
+    if (runCommand("loadPattern.codeLoads", { pattern: pattern.id, kind, spec: r.spec as Asce716Seismic | SeismicSpectrum })) setError("");
   };
   const takePoints = async () => {
     const f = functions.find((x) => x.id === fn);
@@ -438,7 +439,7 @@ function WindForm({ pattern, kind, own }: { pattern: LoadPattern; kind: WindKind
   const save = () => {
     const r = windSpec(kind, st, u);
     if ("error" in r) return setError(t(r.error));
-    if (useStore.getState().edit((m) => setCodeLoads(m, pattern.id, kind, r.spec))) setError("");
+    if (runCommand("loadPattern.codeLoads", { pattern: pattern.id, kind, spec: r.spec })) setError("");
   };
   const widths = st.widths;
   const setWidth = (i: number, patch: Partial<WindState["widths"][number]>) => set({ widths: widths.map((r, k) => (k === i ? { ...r, ...patch } : r)) });

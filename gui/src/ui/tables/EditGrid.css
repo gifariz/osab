@@ -1,0 +1,86 @@
+.edit-grid td {
+  padding: 0;
+  cursor: cell;
+  position: relative;
+}
+.edit-grid td .cell-text {
+  display: block;
+  padding: 2px 6px;
+  min-height: 22px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.edit-grid td.cell-active {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: -2px;
+}
+.edit-grid td.cell-ro {
+  background: var(--bg-muted, rgba(128, 128, 128, 0.12));
+  color: var(--fg-muted, #777);
+  cursor: default;
+}
+.edit-grid td.cell-changed {
+  background: rgba(37, 99, 235, 0.10);
+}
+.edit-grid td.cell-error {
+  background: rgba(220, 38, 38, 0.18);
+  outline: 2px solid #dc2626;
+  outline-offset: -2px;
+}
+.edit-grid tr.row-added td:not(.cell-ro) {
+  background: rgba(22, 163, 74, 0.10);
+}
+.edit-grid tr.row-deleted td {
+  background: rgba(220, 38, 38, 0.08);
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+.edit-grid tr.row-selected td.row-sel-cell {
+  background: rgba(37, 99, 235, 0.22);
+}
+.edit-grid input.cell-editor,
+.edit-grid select.cell-editor {
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  border: none;
+  padding: 0 5px;
+  font: inherit;
+  background: var(--bg, #fff);
+  color: inherit;
+  outline: none;
+}
+.edit-grid td.row-sel-cell {
+  width: 28px;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  color: var(--fg-muted, #777);
+}
+.edit-errors-bar {
+  max-height: 110px;
+  overflow: auto;
+  border: 1px solid #dc2626;
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  background: rgba(220, 38, 38, 0.08);
+  font-size: 12px;
+}
+.edit-errors-bar button.err-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: #b91c1c;
+  cursor: pointer;
+  font-size: 12px;
+}
+.edit-errors-bar button.err-item:hover {
+  text-decoration: underline;
+}

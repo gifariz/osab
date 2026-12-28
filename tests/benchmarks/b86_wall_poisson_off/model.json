@@ -1,0 +1,968 @@
+{
+  "title": "B86 Walls without the Poisson coupling: panels between rigid floors, vertical and in shear; a floor keeps it",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "concrete",
+      "E": 25000000.0,
+      "nu": 0.2
+    }
+  ],
+  "sections": [],
+  "frames": [],
+  "diaphragms": [
+    {
+      "id": "DS"
+    }
+  ],
+  "area_sections": [
+    {
+      "id": "MEM",
+      "type": "membrane",
+      "material": "concrete",
+      "thickness": 0.3
+    },
+    {
+      "id": "THIN",
+      "type": "shell-thin",
+      "material": "concrete",
+      "thickness": 0.3
+    },
+    {
+      "id": "THICK",
+      "type": "shell-thick",
+      "material": "concrete",
+      "thickness": 0.3
+    }
+  ],
+  "nodes": [
+    {
+      "id": "VMb0",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "VMt0",
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VMb1",
+      "x": 1.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "VMt1",
+      "x": 1.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VMb2",
+      "x": 2.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "VMt2",
+      "x": 2.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VMb3",
+      "x": 3.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "VMt3",
+      "x": 3.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VMb4",
+      "x": 4.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "VMt4",
+      "x": 4.0,
+      "y": 0.0,
+      "z": 3.0
+    },
+    {
+      "id": "VTb0",
+      "x": 0.0,
+      "y": 10.0,
+      "z": 0.0
+    },
+    {
+      "id": "VTt0",
+      "x": 0.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "VTb1",
+      "x": 1.0,
+      "y": 10.0,
+      "z": 0.0
+    },
+    {
+      "id": "VTt1",
+      "x": 1.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "VTb2",
+      "x": 2.0,
+      "y": 10.0,
+      "z": 0.0
+    },
+    {
+      "id": "VTt2",
+      "x": 2.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "VTb3",
+      "x": 3.0,
+      "y": 10.0,
+      "z": 0.0
+    },
+    {
+      "id": "VTt3",
+      "x": 3.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "VTb4",
+      "x": 4.0,
+      "y": 10.0,
+      "z": 0.0
+    },
+    {
+      "id": "VTt4",
+      "x": 4.0,
+      "y": 10.0,
+      "z": 3.0
+    },
+    {
+      "id": "VKb0",
+      "x": 0.0,
+      "y": 20.0,
+      "z": 0.0
+    },
+    {
+      "id": "VKt0",
+      "x": 0.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "VKb1",
+      "x": 1.0,
+      "y": 20.0,
+      "z": 0.0
+    },
+    {
+      "id": "VKt1",
+      "x": 1.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "VKb2",
+      "x": 2.0,
+      "y": 20.0,
+      "z": 0.0
+    },
+    {
+      "id": "VKt2",
+      "x": 2.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "VKb3",
+      "x": 3.0,
+      "y": 20.0,
+      "z": 0.0
+    },
+    {
+      "id": "VKt3",
+      "x": 3.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "VKb4",
+      "x": 4.0,
+      "y": 20.0,
+      "z": 0.0
+    },
+    {
+      "id": "VKt4",
+      "x": 4.0,
+      "y": 20.0,
+      "z": 3.0
+    },
+    {
+      "id": "Sb0",
+      "x": 0.0,
+      "y": 30.0,
+      "z": 0.0
+    },
+    {
+      "id": "St0",
+      "x": 0.0,
+      "y": 30.0,
+      "z": 3.0,
+      "diaphragm": "DS"
+    },
+    {
+      "id": "Sb1",
+      "x": 1.0,
+      "y": 30.0,
+      "z": 0.0
+    },
+    {
+      "id": "St1",
+      "x": 1.0,
+      "y": 30.0,
+      "z": 3.0,
+      "diaphragm": "DS"
+    },
+    {
+      "id": "Sb2",
+      "x": 2.0,
+      "y": 30.0,
+      "z": 0.0
+    },
+    {
+      "id": "St2",
+      "x": 2.0,
+      "y": 30.0,
+      "z": 3.0,
+      "diaphragm": "DS"
+    },
+    {
+      "id": "Sb3",
+      "x": 3.0,
+      "y": 30.0,
+      "z": 0.0
+    },
+    {
+      "id": "St3",
+      "x": 3.0,
+      "y": 30.0,
+      "z": 3.0,
+      "diaphragm": "DS"
+    },
+    {
+      "id": "Sb4",
+      "x": 4.0,
+      "y": 30.0,
+      "z": 0.0
+    },
+    {
+      "id": "St4",
+      "x": 4.0,
+      "y": 30.0,
+      "z": 3.0,
+      "diaphragm": "DS"
+    },
+    {
+      "id": "Fb0",
+      "x": 50.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "Ft0",
+      "x": 50.0,
+      "y": 3.0,
+      "z": 0.0
+    },
+    {
+      "id": "Fb1",
+      "x": 51.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "Ft1",
+      "x": 51.0,
+      "y": 3.0,
+      "z": 0.0
+    },
+    {
+      "id": "Fb2",
+      "x": 52.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "Ft2",
+      "x": 52.0,
+      "y": 3.0,
+      "z": 0.0
+    },
+    {
+      "id": "Fb3",
+      "x": 53.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "Ft3",
+      "x": 53.0,
+      "y": 3.0,
+      "z": 0.0
+    },
+    {
+      "id": "Fb4",
+      "x": 54.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "id": "Ft4",
+      "x": 54.0,
+      "y": 3.0,
+      "z": 0.0
+    }
+  ],
+  "areas": [
+    {
+      "id": "VM1",
+      "nodes": [
+        "VMb0",
+        "VMb1",
+        "VMt1",
+        "VMt0"
+      ],
+      "section": "MEM"
+    },
+    {
+      "id": "VM2",
+      "nodes": [
+        "VMb1",
+        "VMb2",
+        "VMt2",
+        "VMt1"
+      ],
+      "section": "MEM"
+    },
+    {
+      "id": "VM3",
+      "nodes": [
+        "VMb2",
+        "VMb3",
+        "VMt3",
+        "VMt2"
+      ],
+      "section": "MEM"
+    },
+    {
+      "id": "VM4",
+      "nodes": [
+        "VMb3",
+        "VMb4",
+        "VMt4",
+        "VMt3"
+      ],
+      "section": "MEM"
+    },
+    {
+      "id": "VT1",
+      "nodes": [
+        "VTb0",
+        "VTb1",
+        "VTt1",
+        "VTt0"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "VT2",
+      "nodes": [
+        "VTb1",
+        "VTb2",
+        "VTt2",
+        "VTt1"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "VT3",
+      "nodes": [
+        "VTb2",
+        "VTb3",
+        "VTt3",
+        "VTt2"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "VT4",
+      "nodes": [
+        "VTb3",
+        "VTb4",
+        "VTt4",
+        "VTt3"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "VK1",
+      "nodes": [
+        "VKb0",
+        "VKb1",
+        "VKt1",
+        "VKt0"
+      ],
+      "section": "THICK"
+    },
+    {
+      "id": "VK2",
+      "nodes": [
+        "VKb1",
+        "VKb2",
+        "VKt2",
+        "VKt1"
+      ],
+      "section": "THICK"
+    },
+    {
+      "id": "VK3",
+      "nodes": [
+        "VKb2",
+        "VKb3",
+        "VKt3",
+        "VKt2"
+      ],
+      "section": "THICK"
+    },
+    {
+      "id": "VK4",
+      "nodes": [
+        "VKb3",
+        "VKb4",
+        "VKt4",
+        "VKt3"
+      ],
+      "section": "THICK"
+    },
+    {
+      "id": "S1",
+      "nodes": [
+        "Sb0",
+        "Sb1",
+        "St1",
+        "St0"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "S2",
+      "nodes": [
+        "Sb1",
+        "Sb2",
+        "St2",
+        "St1"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "S3",
+      "nodes": [
+        "Sb2",
+        "Sb3",
+        "St3",
+        "St2"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "S4",
+      "nodes": [
+        "Sb3",
+        "Sb4",
+        "St4",
+        "St3"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "F1",
+      "nodes": [
+        "Fb0",
+        "Fb1",
+        "Ft1",
+        "Ft0"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "F2",
+      "nodes": [
+        "Fb1",
+        "Fb2",
+        "Ft2",
+        "Ft1"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "F3",
+      "nodes": [
+        "Fb2",
+        "Fb3",
+        "Ft3",
+        "Ft2"
+      ],
+      "section": "THIN"
+    },
+    {
+      "id": "F4",
+      "nodes": [
+        "Fb3",
+        "Fb4",
+        "Ft4",
+        "Ft3"
+      ],
+      "section": "THIN"
+    }
+  ],
+  "supports": [
+    {
+      "node": "VMb0",
+      "fix": "fixed"
+    },
+    {
+      "node": "VMt0",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VMb1",
+      "fix": "fixed"
+    },
+    {
+      "node": "VMt1",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VMb2",
+      "fix": "fixed"
+    },
+    {
+      "node": "VMt2",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VMb3",
+      "fix": "fixed"
+    },
+    {
+      "node": "VMt3",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VMb4",
+      "fix": "fixed"
+    },
+    {
+      "node": "VMt4",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VTb0",
+      "fix": "fixed"
+    },
+    {
+      "node": "VTt0",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VTb1",
+      "fix": "fixed"
+    },
+    {
+      "node": "VTt1",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VTb2",
+      "fix": "fixed"
+    },
+    {
+      "node": "VTt2",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VTb3",
+      "fix": "fixed"
+    },
+    {
+      "node": "VTt3",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VTb4",
+      "fix": "fixed"
+    },
+    {
+      "node": "VTt4",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VKb0",
+      "fix": "fixed"
+    },
+    {
+      "node": "VKt0",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VKb1",
+      "fix": "fixed"
+    },
+    {
+      "node": "VKt1",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VKb2",
+      "fix": "fixed"
+    },
+    {
+      "node": "VKt2",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VKb3",
+      "fix": "fixed"
+    },
+    {
+      "node": "VKt3",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "VKb4",
+      "fix": "fixed"
+    },
+    {
+      "node": "VKt4",
+      "fix": [
+        "ux",
+        "uy"
+      ]
+    },
+    {
+      "node": "Sb0",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "rz"
+      ]
+    },
+    {
+      "node": "St0",
+      "fix": [
+        "uy",
+        "uz",
+        "rz"
+      ]
+    },
+    {
+      "node": "Sb1",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "rz"
+      ]
+    },
+    {
+      "node": "St1",
+      "fix": [
+        "uz"
+      ]
+    },
+    {
+      "node": "Sb2",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "rz"
+      ]
+    },
+    {
+      "node": "St2",
+      "fix": [
+        "uz"
+      ]
+    },
+    {
+      "node": "Sb3",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "rz"
+      ]
+    },
+    {
+      "node": "St3",
+      "fix": [
+        "uz"
+      ]
+    },
+    {
+      "node": "Sb4",
+      "fix": [
+        "ux",
+        "uy",
+        "uz",
+        "rx",
+        "rz"
+      ]
+    },
+    {
+      "node": "St4",
+      "fix": [
+        "uz"
+      ]
+    },
+    {
+      "node": "Fb0",
+      "fix": "fixed"
+    },
+    {
+      "node": "Ft0",
+      "fix": [
+        "ux",
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "Fb1",
+      "fix": "fixed"
+    },
+    {
+      "node": "Ft1",
+      "fix": [
+        "ux",
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "Fb2",
+      "fix": "fixed"
+    },
+    {
+      "node": "Ft2",
+      "fix": [
+        "ux",
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "Fb3",
+      "fix": "fixed"
+    },
+    {
+      "node": "Ft3",
+      "fix": [
+        "ux",
+        "uz",
+        "rx",
+        "ry"
+      ]
+    },
+    {
+      "node": "Fb4",
+      "fix": "fixed"
+    },
+    {
+      "node": "Ft4",
+      "fix": [
+        "ux",
+        "uz",
+        "rx",
+        "ry"
+      ]
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "V",
+      "node_loads": [
+        {
+          "node": "VMt0",
+          "fz": -150.0
+        },
+        {
+          "node": "VMt1",
+          "fz": -300.0
+        },
+        {
+          "node": "VMt2",
+          "fz": -300.0
+        },
+        {
+          "node": "VMt3",
+          "fz": -300.0
+        },
+        {
+          "node": "VMt4",
+          "fz": -150.0
+        },
+        {
+          "node": "VTt0",
+          "fz": -150.0
+        },
+        {
+          "node": "VTt1",
+          "fz": -300.0
+        },
+        {
+          "node": "VTt2",
+          "fz": -300.0
+        },
+        {
+          "node": "VTt3",
+          "fz": -300.0
+        },
+        {
+          "node": "VTt4",
+          "fz": -150.0
+        },
+        {
+          "node": "VKt0",
+          "fz": -150.0
+        },
+        {
+          "node": "VKt1",
+          "fz": -300.0
+        },
+        {
+          "node": "VKt2",
+          "fz": -300.0
+        },
+        {
+          "node": "VKt3",
+          "fz": -300.0
+        },
+        {
+          "node": "VKt4",
+          "fz": -150.0
+        }
+      ]
+    },
+    {
+      "id": "S",
+      "node_loads": [
+        {
+          "node": "St4",
+          "fx": 500.0
+        }
+      ]
+    },
+    {
+      "id": "F",
+      "node_loads": [
+        {
+          "node": "Ft0",
+          "fy": 150.0
+        },
+        {
+          "node": "Ft1",
+          "fy": 300.0
+        },
+        {
+          "node": "Ft2",
+          "fy": 300.0
+        },
+        {
+          "node": "Ft3",
+          "fy": 300.0
+        },
+        {
+          "node": "Ft4",
+          "fy": 150.0
+        }
+      ]
+    }
+  ],
+  "mesh": "off",
+  "wall_poisson": "off"
+}

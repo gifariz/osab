@@ -486,6 +486,60 @@ fn member_inside_a_rigid_body_carries_only_its_own_load() {
     );
 }
 
+/// A rigid body may have restraints at several joints when one joint's restraints hold every other's
+/// (u = u_m + θ_m × r): the results are those of that joint's restraints alone, and the other joints'
+/// reactions are zero.
+#[test]
+fn rigid_body_restraints_the_master_holds_may_be_repeated() {
+    // Column 1-2 on a rigid base plate 1-4 (joint 4 one metre along X), sideways and down at the top.
+    let with = |supports: &str| {
+        run(&format!(
+            r#""nodes": [{{"id": "1"}}, {{"id": "2", "z": 3}}, {{"id": "4", "x": 1}}],
+            "frames": [{{"id": "C1", "type": "frame", "nodes": ["1", "2"], "material": "m", "section": "s"}}],
+            "links": [{{"id": "L1", "type": "rigid", "nodes": ["1", "4"]}}],
+            "supports": [{supports}],
+            "load_cases": [{{"id": "LC", "node_loads": [{{"node": "2", "fx": 5, "fy": 2, "fz": -12}}]}}]"#
+        ))
+        .unwrap()
+    };
+    let top = |r: &Results| -> [f64; 6] {
+        let d = r.cases[0].displacement(&"2".into()).unwrap();
+        [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz]
+    };
+    let reaction = |r: &Results, node: &str| -> [f64; 6] {
+        r.cases[0]
+            .reaction(&node.into())
+            .map_or([0.0; 6], |f| [f.fx, f.fy, f.fz, f.mx, f.my, f.mz])
+    };
+    let one = with(r#"{"node": "1", "fix": "fixed"}"#);
+    let both = with(r#"{"node": "1", "fix": "fixed"}, {"node": "4", "fix": "fixed"}"#);
+    assert_eq!(top(&one), top(&both));
+    assert_eq!(reaction(&one, "1"), reaction(&both, "1"));
+    assert_eq!(reaction(&both, "4"), [0.0; 6]);
+    assert!(
+        both.cases[0].equilibrium_ok(),
+        "{:?}",
+        both.cases[0].equilibrium
+    );
+    // The joint whose restraints hold the others' is the master, wherever it is in the list: joint 1 held in
+    // UZ alone holds nothing else, joint 4 fixed holds joint 1's UZ (u_z = u_z4 + θx r_y - θy r_x).
+    let later = with(r#"{"node": "4", "fix": "fixed"}"#);
+    let both = with(r#"{"node": "1", "fix": ["uz"]}, {"node": "4", "fix": "fixed"}"#);
+    assert_eq!(top(&later), top(&both));
+    assert_eq!(reaction(&both, "1"), [0.0; 6]);
+    // Joint 1 free about Y cannot hold joint 4's UZ (u_z4 = u_z1 - θy r_x, r_x = 1), nor joint 4 joint 1's.
+    let no_ry = r#"{"node": "1", "fix": ["ux", "uy", "uz", "rx", "rz"]}"#;
+    let refused = run(&format!(
+        r#""nodes": [{{"id": "1"}}, {{"id": "4", "x": 1}}],
+        "links": [{{"id": "L1", "type": "rigid", "nodes": ["1", "4"]}}],
+        "supports": [{no_ry}, {{"node": "4", "fix": ["uz"]}}]"#
+    ));
+    assert!(
+        matches!(&refused, Err(Error::Invalid(m)) if m.contains("restraints at one joint only")),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn bad_springs_and_links_are_rejected() {
     let col = r#""nodes": [{"id": "1"}, {"id": "2", "z": 3}, {"id": "3", "x": 1, "z": 3}, {"id": "4", "x": 1}],
@@ -516,7 +570,7 @@ fn bad_springs_and_links_are_rejected() {
         ),
         (
             r#""links": [{"id": "L1", "type": "rigid", "nodes": ["1", "4"]}],
-                "supports": [{"node": "1", "fix": "fixed"}, {"node": "4", "fix": ["uz"]}]"#,
+                "supports": [{"node": "1", "fix": ["ux"]}, {"node": "4", "fix": ["uz"]}]"#,
             "restraints at one joint only",
         ),
         (
@@ -665,4 +719,335 @@ fn a_shell_warped_by_a_hair_moving_far_on_soft_springs_is_in_equilibrium() {
     let eq = c.equilibrium.as_ref().unwrap();
     assert!(eq.relative_error < 1e-10, "error {:e}", eq.relative_error);
     assert!(c.equilibrium_ok());
+}
+
+fn analyze_on_threads(model: &Model, threads: usize) -> Results {
+    let mut opts = crate::RunOptions::default();
+    opts.resources.threads = crate::Setting::Value(threads);
+    let mut cases = Vec::new();
+    let mut results = super::analyze_with(model, &opts, &mut |case| {
+        cases.push(case);
+        Ok(())
+    })
+    .unwrap();
+    results.cases = cases;
+    results
+}
+
+fn assert_results_bit_equal(one: &Results, four: &Results) {
+    assert_eq!(
+        one.notes, four.notes,
+        "notes differ between 1 and 4 threads"
+    );
+    assert_eq!(
+        one.cases.len(),
+        four.cases.len(),
+        "case count differs between 1 and 4 threads"
+    );
+    for (k, (a, b)) in one.cases.iter().zip(&four.cases).enumerate() {
+        assert_eq!(
+            (&a.id, a.step, a.saved, &a.stopped),
+            (&b.id, b.step, b.saved, &b.stopped),
+            "case {k} metadata differs"
+        );
+        let va = crate::combine::values(a);
+        let vb = crate::combine::values(b);
+        assert_eq!(
+            va.len(),
+            vb.len(),
+            "case {k} ({}) value count differs",
+            a.id
+        );
+        for (i, (&x, &y)) in va.iter().zip(&vb).enumerate() {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "case {k} ({}, {:?}) value[{i}] differs: {x:.17e} vs {y:.17e}",
+                a.id,
+                a.step
+            );
+        }
+        match (&a.history, &b.history) {
+            (None, None) => {}
+            (Some(ha), Some(hb)) => {
+                assert_eq!(ha.columns, hb.columns, "case {k} history columns differ");
+                assert_eq!(
+                    ha.rows.len(),
+                    hb.rows.len(),
+                    "case {k} history row count differs"
+                );
+                for (r, (ra, rb)) in ha.rows.iter().zip(&hb.rows).enumerate() {
+                    assert_eq!(
+                        (
+                            ra.number,
+                            ra.flags,
+                            ra.level.to_bits(),
+                            ra.time.to_bits(),
+                            ra.stage,
+                            ra.substep
+                        ),
+                        (
+                            rb.number,
+                            rb.flags,
+                            rb.level.to_bits(),
+                            rb.time.to_bits(),
+                            rb.stage,
+                            rb.substep
+                        ),
+                        "case {k} history row {r} differs"
+                    );
+                }
+                assert_eq!(ha.history.len(), hb.history.len());
+                for (r, (row_a, row_b)) in ha.history.iter().zip(&hb.history).enumerate() {
+                    assert_eq!(row_a.len(), row_b.len());
+                    for (c, (&x, &y)) in row_a.iter().zip(row_b).enumerate() {
+                        assert_eq!(
+                            x.to_bits(),
+                            y.to_bits(),
+                            "case {k} ({}) history[{r}][{c}] differs: {x:.17e} vs {y:.17e}",
+                            a.id
+                        );
+                    }
+                }
+            }
+            _ => panic!("case {k} ({}) history presence differs", a.id),
+        }
+        assert_eq!(a.fiber_walls.len(), b.fiber_walls.len());
+        for (w, (fa, fb)) in a.fiber_walls.iter().zip(&b.fiber_walls).enumerate() {
+            assert_eq!(
+                (&fa.element, fa.steps, fa.between_steps),
+                (&fb.element, fb.steps, fb.between_steps),
+                "case {k} fiber wall {w} metadata differs"
+            );
+            for (slot, (&x, &y)) in fa.values().iter().zip(fb.values().iter()).enumerate() {
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "case {k} ({}) fiber wall {} slot {slot} differs: {x:.17e} vs {y:.17e}",
+                    a.id,
+                    fa.element
+                );
+            }
+            assert_eq!(
+                fa.governing
+                    .map(|g| g.map(|e| e.map(|x| (x.fiber, x.position.to_bits())))),
+                fb.governing
+                    .map(|g| g.map(|e| e.map(|x| (x.fiber, x.position.to_bits())))),
+                "case {k} fiber wall {} governing differs",
+                fa.element
+            );
+        }
+        assert_eq!(a.components.len(), b.components.len());
+        for (c, (ca, cb)) in a.components.iter().zip(&b.components).enumerate() {
+            assert_eq!(
+                (
+                    &ca.element,
+                    &ca.direction,
+                    ca.deformation.to_bits(),
+                    ca.force.to_bits(),
+                    ca.plastic.to_bits(),
+                    ca.tangent.to_bits(),
+                    ca.branch,
+                    ca.steps
+                ),
+                (
+                    &cb.element,
+                    &cb.direction,
+                    cb.deformation.to_bits(),
+                    cb.force.to_bits(),
+                    cb.plastic.to_bits(),
+                    cb.tangent.to_bits(),
+                    cb.branch,
+                    cb.steps
+                ),
+                "case {k} ({}) component {c} differs",
+                a.id
+            );
+        }
+        match (&a.equilibrium, &b.equilibrium) {
+            (None, None) => {}
+            (Some(ea), Some(eb)) => {
+                for d in 0..6 {
+                    assert_eq!(ea.applied[d].to_bits(), eb.applied[d].to_bits());
+                    assert_eq!(ea.reactions[d].to_bits(), eb.reactions[d].to_bits());
+                }
+                assert_eq!(ea.relative_error.to_bits(), eb.relative_error.to_bits());
+            }
+            _ => panic!("case {k} ({}) equilibrium presence differs", a.id),
+        }
+    }
+}
+
+/// Enough independent plastic links to cross the normal four-thread cutoff.
+#[test]
+fn nonlinear_static_link_trials_do_not_depend_on_threads() {
+    use serde_json::json;
+    let links: Vec<_> = (0..1024)
+        .map(|i| {
+            json!({
+                "id":format!("L{i}"), "type":"linear", "nodes":["A","B"], "property":"PL"
+            })
+        })
+        .collect();
+    let model = Model::from_json(&json!({
+        "version":5, "materials":[], "sections":[], "frames":[],
+        "nodes":[{"id":"A"},{"id":"B","x":1}],
+        "supports":[{"node":"A","fix":"fixed"},{"node":"B","fix":["uy","uz","rx","ry","rz"]}],
+        "links":links,
+        "link_properties":[{"id":"PL","stiffness":{"U1":2000},"nonlinear":{"U1":{
+            "law":"plastic","hysteresis":"kinematic",
+            "points":[[-0.04,-50],[-0.01,-20],[0,0],[0.01,20],[0.04,50]]
+        }}}],
+        "load_patterns":[{"id":"P","node_loads":[{"node":"B","fx":25600}]}],
+        "load_cases":[{"id":"PUSH","loads":[{"pattern":"P"}],"nonlinear":{"save":{"min_steps":4}}}]
+    }).to_string()).unwrap();
+    let one = analyze_on_threads(&model, 1);
+    let four = analyze_on_threads(&model, 4);
+    assert_results_bit_equal(&one, &four);
+    assert!(one.cases.iter().any(|c| c.components.len() == 1024
+        && c.components
+            .iter()
+            .all(|component| component.plastic.abs() > 0.0)));
+}
+
+#[test]
+fn direct_history_estimate_counts_the_cases_at_once() {
+    use crate::{RunOptions, Setting};
+    let mut model = small_wall_history();
+    let mut options = RunOptions::default();
+    options.resources.threads = Setting::Value(16);
+    options.resources.available = Setting::Value(Some(8 << 30));
+    let one = crate::estimate_with(&model, &options).unwrap();
+    let bytes = one.need.histories.per_case;
+    assert!(bytes > 0);
+    assert_eq!(one.need.histories.at_once, 1);
+    for i in 1..14 {
+        let mut case = model.history_cases[0].clone();
+        case.id = crate::Id(format!("H{i}"));
+        model.history_cases.push(case);
+    }
+    for (setting, count) in [(0, 14), (3, 3), (1, 1)] {
+        options.history_side_by_side = Setting::Value(setting);
+        let e = crate::estimate_with(&model, &options).unwrap();
+        assert_eq!(e.need.histories.at_once, count);
+        assert_eq!(
+            e.need.fixed(),
+            one.need.fixed() + (count as u64 - 1) * bytes
+        );
+        assert!(e
+            .describe()
+            .contains(&format!("{count} at once, {bytes} bytes per case")));
+        eprintln!("histories {count}, each {bytes}, peak {}", e.need.fixed());
+    }
+    options.history_side_by_side = Setting::Value(0);
+    options.resources.available = Setting::Value(Some(crate::memory::free_for_usable(
+        one.need.fixed() + bytes,
+    )));
+    let tight = crate::estimate_with(&model, &options).unwrap();
+    assert_eq!(tight.plan.history_limit, 2);
+    model.history_cases.clear();
+    options.resources.available = Setting::Value(Some(8 << 30));
+    let none = crate::estimate_with(&model, &options).unwrap();
+    assert_eq!(none.need.histories.at_once, 0);
+    assert_eq!(none.need.describe(Some(8 << 30)), "memory needed, GB: held before the factor 0.00, factor 0.00, factorizing work 0.00, cases 0.03, modal 0.00, combinations 0.00, their parts 0.00 (0.00 of it in memory, the rest in a file)\n  by phase, GB: factorizing 0.00, modal 0.00, cases 0.03; 0.03 at most, 8.00 free");
+}
+
+/// Guard for side-by-side direct histories: a nonlinear fiber-wall direct history gives the exact
+/// same values (`f64::to_bits`) and notes on 1 and 4 threads.
+#[test]
+fn fiber_wall_direct_history_does_not_depend_on_threads() {
+    let model = small_wall_history();
+    check_wall_threads(&model);
+}
+
+fn small_wall_history() -> Model {
+    let json = r#"{
+        "version": 5,
+        "title": "Small fiber wall direct history thread guard",
+        "dimension": "3D",
+        "units": {"force": "kN", "length": "m"},
+        "materials": [
+            {"id": "EL", "E": 25000000.0, "nu": 0.2, "weight": 0},
+            {
+                "id": "C30", "E": 30000000.0, "nu": 0.2, "weight": 0,
+                "nonlinear": {
+                    "points": [[-0.006, -18000.0], [-0.002, -30000.0], [-0.0005, -15000.0], [0.0, 0.0], [0.0001, 3000.0], [0.001, 0.0]],
+                    "hysteresis": "concrete",
+                    "energy_factor": 0.0
+                }
+            },
+            {
+                "id": "R400", "E": 200000000.0, "nu": 0.3, "weight": 0,
+                "nonlinear": {
+                    "points": [[-0.005, -407000.0], [-0.002, -400000.0], [0.0, 0.0], [0.002, 400000.0], [0.005, 407000.0]],
+                    "hysteresis": "kinematic"
+                }
+            }
+        ],
+        "sections": [],
+        "area_sections": [{
+            "id": "W200", "type": "shell-thin", "material": "C30", "thickness": 0.2,
+            "property_type": "wall",
+            "wall_reinforcement": {
+                "concrete": "C30",
+                "steel": "R400",
+                "vertical": 0.005,
+                "fibers": {"concrete": 6, "steel": 6}
+            }
+        }],
+        "nodes": [
+            {"id": "1", "x": 0, "y": 0, "z": 0},
+            {"id": "2", "x": 2, "y": 0, "z": 0},
+            {"id": "3", "x": 2, "y": 0, "z": 3},
+            {"id": "4", "x": 0, "y": 0, "z": 3}
+        ],
+        "areas": [{
+            "id": "W1", "nodes": ["1", "2", "3", "4"], "section": "W200"
+        }],
+        "supports": [
+            {"node": "1", "fix": "fixed"},
+            {"node": "2", "fix": "fixed"},
+            {"node": "3", "fix": ["uy", "rx", "rz"]},
+            {"node": "4", "fix": ["uy", "rx", "rz"]}
+        ],
+        "masses": [
+            {"node": "3", "ux": 25.0},
+            {"node": "4", "ux": 25.0}
+        ],
+        "monitors": [
+            {"id": "top_ux", "joint": "3", "dof": "UX"}
+        ],
+        "time_functions": [{
+            "id": "pulse",
+            "points": [[0.0, 0.0], [0.05, 6.0], [0.15, -6.0], [0.25, 4.0], [0.30, 0.0]]
+        }],
+        "history_cases": [{
+            "id": "NLTH",
+            "type": "direct",
+            "nonlinear": true,
+            "loads": [{"dir": "X", "function": "pulse", "scale": 1.0}],
+            "steps": {"count": 30, "dt": 0.01},
+            "integration": {"method": "newmark", "gamma": 0.5, "beta": 0.25},
+            "substeps": {"max": 0.01, "min": 1e-6},
+            "tolerance": 1e-6,
+            "damping": {"rayleigh": {"mass": 0.1, "stiffness": 0.005, "fibers": "initial"}},
+            "output": {"snapshots": {"at_peak_of": ["top_ux"], "times": [0.15]}}
+        }]
+    }"#;
+    Model::from_json(json).unwrap()
+}
+
+fn check_wall_threads(model: &Model) {
+    let one = analyze_on_threads(model, 1);
+    let four = analyze_on_threads(model, 4);
+    assert_results_bit_equal(&one, &four);
+    assert!(
+        one.cases.iter().any(|c| !c.fiber_walls.is_empty()),
+        "expected fiber wall results"
+    );
+    assert!(
+        one.notes.iter().any(|n| n.contains("direct nonlinear")),
+        "{:?}",
+        one.notes
+    );
 }

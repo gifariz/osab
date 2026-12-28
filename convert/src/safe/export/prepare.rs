@@ -12,8 +12,10 @@ use super::super::rules::UNUSED_FLOOR_CRACKING;
 use super::defs::REBAR_E_KN_M2;
 use super::{units_text, DOFS, WRITTEN};
 use crate::core::export_prep::{
-    cases_into_patterns, keep_fields, reason, self_weight_as_modifiers, springs,
+    cases_into_patterns, drawing_only_offsets, keep_fields, object_frame_mass, reason,
+    self_weight_as_modifiers, springs,
 };
+use crate::core::spring_sides::point_side;
 use crate::etabs::labels::frame_prefix;
 use crate::report::Report;
 use crate::ExportOptions;
@@ -21,7 +23,9 @@ use crate::ExportOptions;
 /// The model the exporter writes and the report so far.
 pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Report) {
     let mut report = Report::default();
-    let (mut m, _) = model.oriented();
+    // Cracking marks as file format 4 has them (an older file's unmarked floors and beams marked considered).
+    let (mut m, _) = model.with_explicit_cracking().oriented();
+    crate::fill_output_stations(&mut m);
     if units_text(&m).is_none() {
         report.note(format!(
             "units {}, {}: not units of the text model: written as kN, m without converting",
@@ -32,7 +36,22 @@ pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Report) {
     }
     cases_into_patterns(&mut m, &mut report);
     stories(&mut m, opts, &mut report);
+    drawing_only_offsets(&mut m, &mut report);
+    object_frame_mass(&mut m, &mut report);
+    w4_limits(&m, &mut report);
+    grid(&mut m, &mut report);
     top_level(&mut m, &mut report);
+    let mass_loads = m.mass_sources.iter().map(|source| source.loads.len()).sum();
+    if mass_loads > 0 {
+        report.not_written(
+            "mass_sources[].loads",
+            "the text has no known fields for a mass source's load patterns and factors",
+            mass_loads,
+        );
+        for source in &mut m.mass_sources {
+            source.loads.clear();
+        }
+    }
     materials(&mut m, &mut report);
     sections(&mut m, &mut report);
     area_sections(&mut m, &mut report);
@@ -65,21 +84,28 @@ fn torsion(m: &Model, report: &mut Report) {
     }
 }
 
-/// Cracked cases without settings are written as the linear sum of their loads. Floor and frame
-/// exclusions are reported because the cracking analysis does not use them.
+/// Cracked cases without settings are written as the linear sum of their loads. Floors and beams left out of
+/// cracking (not marked `true`) are reported because the cracking analysis does not use the marks: it cracks
+/// them all.
 fn cracking(m: &mut Model, report: &mut Report) {
+    let floor = |m: &Model, a: &osab_solver::model::Area| {
+        !a.opening
+            && m.area_section(&a.section).is_some_and(|s| {
+                s.property_type != Some(osab_solver::model::AreaPropertyType::Wall)
+            })
+    };
     let floor_exclusions = m
         .areas
-        .iter_mut()
-        .filter_map(|a| a.cracking.take())
-        .filter(|&included| !included)
+        .iter()
+        .filter(|a| a.cracking != Some(true) && floor(m, a))
         .count();
     let frame_exclusions = m
         .frames
-        .iter_mut()
-        .filter_map(|f| f.cracking.take())
-        .filter(|&included| !included)
+        .iter()
+        .filter(|f| f.cracking != Some(true) && !f.section.0.is_empty() && m.is_beam(f))
         .count();
+    m.areas.iter_mut().for_each(|a| a.cracking = None);
+    m.frames.iter_mut().for_each(|f| f.cracking = None);
     let has = m.load_cases.iter().any(|c| c.cracked.is_some());
     // Exclusions matter only to cracked cases: without one they are dropped silently.
     if has {
@@ -100,16 +126,25 @@ fn cracking(m: &mut Model, report: &mut Report) {
         return;
     }
     let Some(c) = m.cracking.as_mut() else {
-        let n = m
-            .load_cases
-            .iter_mut()
-            .filter_map(|c| c.cracked.take())
-            .count();
+        let linear: HashSet<Id> = (m.load_cases.iter_mut())
+            .filter_map(|c| c.cracked.take().map(|_| c.id.clone()))
+            .collect();
         report.not_written(
             "load_cases[].cracked (no cracking settings: written as linear cases)",
             &reason("S3"),
-            n,
+            linear.len(),
         );
+        // A linear case has no stiffness to give.
+        let n = (m.load_cases.iter_mut())
+            .filter_map(|c| c.stiffness_from.take_if(|id| linear.contains(id)))
+            .count();
+        if n > 0 {
+            report.not_written(
+                "stiffness_from (a cracked case written as a linear one)",
+                "the cases on its stiffness are written on the model's",
+                n,
+            );
+        }
         return;
     };
     let mut n = 0;
@@ -174,12 +209,11 @@ fn cracking(m: &mut Model, report: &mut Report) {
     }
 }
 
-/// The chosen stories (`--stories`; CONVERTER_PLAN section 5): each story's floors, beams and null objects at its
+/// The chosen stories (`--stories`): each story's floors, beams and null objects at its
 /// level, with the columns, braces and walls directly below and above it (attached at the level, on one side of
 /// it); their far ends get fixed supports where they have none. Everything else is not written, counted by kind
 /// and story (an object's story: the highest at or below its top). Several stories go into one file: the
-/// program analyses every level of it together (measured 2026-11-21, SAFE 23.3.2: two slabs on columns, and a
-/// slab with columns below and above, gave OSAB's reactions and deflections).
+/// program analyses every level of it together.
 fn stories(m: &mut Model, opts: &ExportOptions, report: &mut Report) {
     if opts.stories.is_empty() {
         return;
@@ -342,7 +376,17 @@ fn stories(m: &mut Model, opts: &ExportOptions, report: &mut Report) {
 /// program (`"Vertical Stffness"`, `"Rotational Stffness"`, its spellings): the frame's U2 and R1, so U1 and U3
 /// are not written, nor a line spring on a frame that is not level (its local 2 is not vertical).
 fn safe_springs(m: &mut Model, report: &mut Report) {
-    springs(m);
+    springs(m, report);
+    for spring in &mut m.springs {
+        if point_side(spring).is_err() {
+            report.not_written(
+                "springs[].one_sided (point spring directions)",
+                "the text uses one option for all active translations; the spring acts both ways",
+                1,
+            );
+            spring.one_sided.clear();
+        }
+    }
     let lateral = m
         .line_spring_props
         .iter()
@@ -357,6 +401,13 @@ fn safe_springs(m: &mut Model, report: &mut Report) {
         for p in &mut m.line_spring_props {
             p.u1 = 0.0;
             p.u3 = 0.0;
+            if p.one_sided.remove("u3").is_some() {
+                report.not_written(
+                    "line_spring_props[].one_sided.u3",
+                    "the text has only a vertical translational line spring",
+                    1,
+                );
+            }
         }
     }
     let z: HashMap<Id, f64> = m.nodes.iter().map(|n| (n.id.clone(), n.z)).collect();
@@ -377,6 +428,79 @@ fn safe_springs(m: &mut Model, report: &mut Report) {
 }
 
 /// Top-level parts the exporter does not write: reported and taken out.
+fn w4_limits(m: &Model, report: &mut Report) {
+    let mat_extra: usize = m
+        .materials
+        .iter()
+        .filter_map(|mat| mat.nonlinear.as_ref().and_then(|nl| nl.limits.as_ref()))
+        .flat_map(|lims| lims.keys())
+        .filter(|k| !matches!(k.0.as_str(), "IO" | "LS" | "CP"))
+        .count();
+    if mat_extra > 0 {
+        report.not_written(
+            "materials[].nonlinear.limits",
+            "SAFE text has no material strain limits",
+            mat_extra,
+        );
+    }
+    let hinge_extra: usize = m
+        .hinge_properties
+        .iter()
+        .flat_map(|hp| hp.limits.keys())
+        .filter(|k| !matches!(k.as_str(), "IO" | "LS" | "CP"))
+        .count();
+    if hinge_extra > 0 {
+        report.not_written(
+            "hinge_properties[].limits",
+            "SAFE text has no hinge limits",
+            hinge_extra,
+        );
+    }
+    for lp in &m.link_properties {
+        for (dof, law) in &lp.nonlinear {
+            if law.limits.is_empty() {
+                continue;
+            }
+            let extra = law
+                .limits
+                .keys()
+                .filter(|k| !matches!(k.as_str(), "IO" | "LS" | "CP"))
+                .count();
+            if extra > 0 {
+                report.not_written(
+                    &format!("link_properties[].nonlinear.{dof}.limits (other than IO, LS and CP)"),
+                    "SAFE text has no link deformation limits",
+                    extra,
+                );
+            }
+            let standard = law.limits.len() - extra;
+            if standard > 0 {
+                report.not_written(
+                    &format!("link_properties[].nonlinear.{dof}.limits"),
+                    "SAFE text has no plastic link deformation limits",
+                    standard,
+                );
+            }
+        }
+    }
+}
+
+fn grid(m: &mut Model, report: &mut Report) {
+    let Some(gui) = m.gui.take() else {
+        return;
+    };
+    let other: Vec<&String> = gui
+        .as_object()
+        .map(|o| o.keys().filter(|k| *k != "grid").collect())
+        .unwrap_or_default();
+    if !other.is_empty() {
+        report.not_written("gui (views and app settings)", &reason(""), other.len());
+    }
+    if let Some(g) = gui.get("grid").cloned() {
+        m.gui = Some(json!({ "grid": g }));
+    }
+}
+
 fn top_level(m: &mut Model, report: &mut Report) {
     let (Ok(Value::Object(mut v)), Ok(Value::Object(empty))) = (
         serde_json::to_value(&*m),
@@ -394,7 +518,20 @@ fn top_level(m: &mut Model, report: &mut Report) {
             continue;
         }
         let n = v[&key].as_array().map_or(1, Vec::len);
-        report.not_written(&key, &reason("S2"), n);
+        let why = match key.as_str() {
+            "acceptance" => "the text has no acceptance checks".into(),
+            "limit_states" => "the text has no limit states".into(),
+            "modal_cases" => "the text has no modal case definitions".into(),
+            "time_functions" => "the table text has no known time function table".into(),
+            "history_cases" => "the table text has no known history case tables".into(),
+            "buckling_cases" => "the table text has no known buckling case tables".into(),
+            "ground_motions" | "record_sets" => "the table text has no known record tables".into(),
+            "wall_element" | "slab_element" => {
+                "OSAB-only element formulation setting: the text has no key for it".into()
+            }
+            _ => reason("S2"),
+        };
+        report.not_written(&key, &why, n);
         match empty.get(&key) {
             Some(e) => v.insert(key, e.clone()),
             None => v.remove(&key),
@@ -819,8 +956,8 @@ fn objects(m: &mut Model, report: &mut Report) {
         report,
     );
     // Insertion points: the program's analysis keeps a frame's and a floor's stiffness at its axis or mid-plane
-    // whatever the transform option says (measured 2026-11-22: b62's members and floors with the transform give
-    // the results of those without it), so the transform is not written; an area keeps only its cardinal point.
+    // whatever the transform option says,
+    // so the transform is not written; an area keeps only its cardinal point.
     let mut transformed = 0;
     for f in &mut m.frames {
         if let Some(ins) = &mut f.insertion {
@@ -856,8 +993,7 @@ fn objects(m: &mut Model, report: &mut Report) {
             }
         }
     }
-    // The program keeps no joint that no frame or area uses (measured 2026-11-21: it drops it with its
-    // restraint and loads).
+    // The program keeps no joint that no frame or area uses.
     let used: HashSet<Id> = m
         .frames
         .iter()
@@ -936,7 +1072,7 @@ fn mesh(m: &mut Model, report: &mut Report) {
                 walls += 1;
                 a.mesh = None;
             }
-            // A sloping area on a slab property: the program ignores its "No Auto Mesh" (measured 2026-11-21).
+            // A sloping area on a slab property: the program ignores its "No Auto Mesh".
             Some(AreaMesh::Word(_))
                 if {
                     let pts: Vec<[f64; 3]> =
@@ -1155,14 +1291,86 @@ fn cases(m: &mut Model, report: &mut Report) {
     keep_fields(
         &mut m.load_cases,
         "load_cases",
-        &["id", "loads", "cracked"],
+        &["id", "loads", "cracked", "nonlinear", "stiffness_from"],
         &[],
         json!({ "id": "x" }),
         report,
     );
+    let mut dropped_staged = 0usize;
+    m.load_cases.retain(|c| {
+        if c.nonlinear
+            .as_ref()
+            .and_then(|n| n.stages.as_ref())
+            .is_some()
+        {
+            dropped_staged += 1;
+            false
+        } else {
+            true
+        }
+    });
+    if dropped_staged > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.stages",
+            "SAFE text has no known staged construction spelling: case and its combinations not written",
+            dropped_staged,
+        );
+    }
     let patterns: HashSet<Id> = m.load_patterns.iter().map(|p| p.id.clone()).collect();
+    let (mut controls, mut save, mut events, mut tolerance, mut iterations) = (0, 0, 0, 0, 0);
+    let mut max_steps = 0;
     for c in &mut m.load_cases {
         c.loads.retain(|l| patterns.contains(&l.pattern));
+        if let Some(nonlinear) = &mut c.nonlinear {
+            controls += usize::from(nonlinear.control.take().is_some());
+            save += usize::from(nonlinear.save.take().is_some());
+            events += usize::from(nonlinear.events.take().is_some());
+            tolerance += usize::from(nonlinear.tolerance.take().is_some());
+            iterations += usize::from(nonlinear.iterations.take().is_some());
+            max_steps += usize::from(nonlinear.max_steps.take().is_some());
+        }
+    }
+    if controls > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.control",
+            "SAFE text has no known displacement-control fields",
+            controls,
+        );
+    }
+    if save > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.save",
+            "SAFE text has no verified multiple-state result option",
+            save,
+        );
+    }
+    if events > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.events",
+            "SAFE text has no key for disabling event-to-event stepping",
+            events,
+        );
+    }
+    if tolerance > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.tolerance",
+            "SAFE text import does not read static nonlinear convergence tolerance",
+            tolerance,
+        );
+    }
+    if iterations > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.iterations",
+            "SAFE text import does not read static nonlinear iteration limits",
+            iterations,
+        );
+    }
+    if max_steps > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.max_steps",
+            "SAFE text import does not read a limit on the steps of a static nonlinear case",
+            max_steps,
+        );
     }
     // Combinations naming something left out go too, until none does.
     loop {
@@ -1170,16 +1378,22 @@ fn cases(m: &mut Model, report: &mut Report) {
             .load_cases
             .iter()
             .map(|c| c.id.clone())
-            .chain(m.load_combinations.iter().map(|c| c.id.clone()))
+            .chain(
+                m.load_combinations
+                    .iter()
+                    .filter(|c| c.kind != osab_solver::model::ComboType::Mean)
+                    .map(|c| c.id.clone()),
+            )
             .collect();
         let before = m.load_combinations.len();
         m.load_combinations.retain(|c| {
-            c.items.iter().all(|i| {
-                i.case
-                    .as_ref()
-                    .or(i.combo.as_ref())
-                    .is_some_and(|n| names.contains(n))
-            })
+            c.kind == osab_solver::model::ComboType::Mean
+                || c.items.iter().all(|i| {
+                    i.case
+                        .as_ref()
+                        .or(i.combo.as_ref())
+                        .is_some_and(|n| names.contains(n))
+                })
         });
         let n = before - m.load_combinations.len();
         if n == 0 {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { savedFile } from "../model/test/savedFile";
+import { withFileFormat } from "../model/io/normalize";
 import { withEnglishEditError, checkModelText as checkModel, englishText } from "./modelText";
 
 import { areaAxes, areaOf, insidePoints, isFloor, labelPoint, shapeProblem, triangulate } from "../model/area";
@@ -432,26 +433,49 @@ describe("cracked load cases", () => {
     expect(m.load_cases.find((x) => x.id === "CR")?.cracked).toBeUndefined();
     expect(setCracking(m, null).cracking).toBeUndefined();
   });
-  it("keep convergence by story and the floors left out of cracking through a file", () => {
+  it("keep convergence by story and the floors considered in cracking through a file", () => {
     let m = newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] });
     const corners = m.nodes.slice(0, 4).map((n) => n.id);
     m = { ...m, areas: ["F1", "F2"].map((id) => ({ id, nodes: corners, section: m.area_sections[0]?.id ?? "S" })) };
     const floors = m.areas.map((a) => a.id);
     m = setCracking(m, { ...settings, by_story: true });
-    m = setAreaCracking(m, [floors[0]], false);
-    expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBe(false);
+    // A new floor is not considered (absent); Yes writes true.
+    expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBeUndefined();
+    m = setAreaCracking(m, [floors[0]], true);
+    expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBe(true);
     expect(m.areas.find((a) => a.id === floors[1])?.cracking).toBeUndefined();
-    const raw = savedFile(m);
+    const raw = savedFile(withFileFormat(m));
+    expect(raw.version).toBe(4);
     raw.load_cases.push({ id: "CR", loads: [{ pattern: m.load_patterns[0].id, scale: 1 }], cracked: { tolerance: 0.01, by_story: true } });
     const again = normalizeModel(raw);
     expect(again.cracking?.by_story).toBe(true);
-    expect(again.areas.find((a) => a.id === floors[0])?.cracking).toBe(false);
+    expect(again.areas.find((a) => a.id === floors[0])?.cracking).toBe(true);
+    expect(again.areas.find((a) => a.id === floors[1])?.cracking).toBeUndefined();
     expect(again.load_cases.find((x) => x.id === "CR")?.cracked).toEqual({ tolerance: 0.01, by_story: true });
-    // Considered again: the default, not written.
-    m = setAreaCracking(m, [floors[0]], true);
+    // Left out again: the default, not written.
+    m = setAreaCracking(m, [floors[0]], false);
     expect(m.areas.find((a) => a.id === floors[0])?.cracking).toBeUndefined();
   });
-  it("keep cracking beams, their bars and the beams left out through a file", () => {
+  it("read a file older than format 4 with its meaning: an area or frame without cracking was considered", () => {
+    let m = newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] });
+    const corners = m.nodes.slice(0, 4).map((n) => n.id);
+    m = { ...m, areas: ["F1", "F2", "O"].map((id) => ({ id, nodes: corners, section: m.area_sections[0]?.id ?? "S", ...(id === "O" ? { opening: true } : {}) })) };
+    m = { ...m, nodes: [...m.nodes, { id: "A", x: 0, y: 0, z: 4 }, { id: "B", x: 6, y: 0, z: 4 }], frames: [{ id: "B1", type: "frame" as const, nodes: ["A", "B"] as [string, string], material: "Concrete", section: "FSEC1" }] };
+    m = setCracking(m, settings);
+    const raw = savedFile(withFileFormat(m));
+    raw.version = 3;
+    raw.areas[1].cracking = false;
+    const old = normalizeModel(raw);
+    expect(old.areas.map((a) => a.cracking)).toEqual([true, undefined, undefined]);
+    expect(old.frames[0].cracking).toBe(true);
+    // Saved again it is format 4 and keeps those marks.
+    expect(savedFile(withFileFormat(old)).version).toBe(4);
+    // A file that does not use cracking gets no marks; a format-4 file only its own true marks.
+    const plain = savedFile(withFileFormat(newModel({ xSpacings: [6], ySpacings: [6], storyHeights: [4] })));
+    expect(plain.version).toBeLessThan(4);
+    expect(normalizeModel({ ...raw, version: 4 }).areas.map((a) => a.cracking)).toEqual([undefined, undefined, undefined]);
+  });
+  it("keep cracking beams, their bars and the beams considered through a file", () => {
     let m = newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] });
     m = { ...m, nodes: [{ id: "A", x: 0, y: 0, z: 4 }, { id: "B", x: 6, y: 0, z: 4 }, { id: "C", x: 6, y: 6, z: 4 }], frames: [{ id: "B1", type: "frame" as const, nodes: ["A", "B"] as [string, string], material: "Concrete", section: "FSEC1" }, { id: "B2", type: "frame" as const, nodes: ["B", "C"] as [string, string], material: "Concrete", section: "FSEC1" }] };
     m = setCracking(m, { ...settings, crack_beams: true, beam_cover_top: 0.06, beam_cover_bottom: 0.065 });
@@ -461,17 +485,18 @@ describe("cracked load cases", () => {
     expect(m.sections.find((s) => s.id === sec.id)?.beam_bars).toEqual({ cover_top: 0.05, cover_bottom: 0.06, top: 6e-4, bottom: 9e-4 });
     expect(() => upsertSection(m, sec.id, { ...sec, beam_bars: { cover_top: -0.05, cover_bottom: 0.06 } })).toThrow(EditError);
     const beams = ["B1", "B2"];
-    m = setFrameCracking(m, [beams[0]], false);
-    expect(m.frames.find((f) => f.id === beams[0])?.cracking).toBe(false);
+    m = setFrameCracking(m, [beams[0]], true);
+    expect(m.frames.find((f) => f.id === beams[0])?.cracking).toBe(true);
     expect(m.frames.find((f) => f.id === beams[1])?.cracking).toBeUndefined();
-    const again = normalizeModel(savedFile(m));
+    const again = normalizeModel(savedFile(withFileFormat(m)));
     expect(again.cracking?.crack_beams).toBe(true);
     expect(again.cracking?.beam_cover_top).toBe(0.06);
     expect(again.cracking?.beam_cover_bottom).toBe(0.065);
     expect(again.sections.find((s) => s.id === sec.id)?.beam_bars).toEqual({ cover_top: 0.05, cover_bottom: 0.06, top: 6e-4, bottom: 9e-4 });
-    expect(again.frames.find((f) => f.id === beams[0])?.cracking).toBe(false);
-    // Considered again: the default, not written.
-    m = setFrameCracking(m, [beams[0]], true);
+    expect(again.frames.find((f) => f.id === beams[0])?.cracking).toBe(true);
+    expect(again.frames.find((f) => f.id === beams[1])?.cracking).toBeUndefined();
+    // Left out again: the default, not written.
+    m = setFrameCracking(m, [beams[0]], false);
     expect(m.frames.find((f) => f.id === beams[0])?.cracking).toBeUndefined();
   });
   it("keep designed floor bars and refuse a design without its combinations", () => {

@@ -4,7 +4,7 @@
 //! factors, one per local direction, starting at 1. After each analysis each factor moves 30% of the way
 //! towards the cracked-section value given by the element's moment in that analysis; the case stops when the
 //! largest vertical displacement changes by less than the tolerance (relative), or after the most analyses
-//! allowed. The case's results are those of its last analysis (docs/phases/CRACKED_FLOOR_STUDY.md; the rules
+//! allowed. The case's results are those of its last analysis (the rules
 //! and where they come from are listed in docs/SOURCES.md).
 //!
 //! The cracked-section value of one direction, per unit width, with h the thickness, d the depth of the bars
@@ -28,6 +28,7 @@
 
 mod case;
 mod combos;
+mod dependents;
 mod design;
 mod elements;
 mod rigid_vertical;
@@ -35,12 +36,12 @@ mod together;
 
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::model::{ComboType, LoadCase};
+use osab_solver::model::LoadCase;
 use osab_solver::results::CaseResults;
 use osab_solver::{Error, Id, Model, Results, RunOptions};
 
-use combos::{cracked_combos, linear_add, others_run, CRACKED_ONLY};
-use design::design_floors;
+use combos::{cracked_combos, linear_add, others_run, plan_combos, CRACKED_ONLY};
+use design::{design_floors, design_parts, with_sources};
 use elements::{elements, BEAM_FACE_RATIO};
 use rigid_vertical::rigid_vertical;
 use together::solve_all;
@@ -64,13 +65,40 @@ pub fn replay(
     }
     let expanded = model.with_patterns()?;
     let model = &*expanded;
+    let named = model.named_by_running();
     let cases: Vec<&LoadCase> = model
         .load_cases
         .iter()
-        .filter(|c| c.cracked.is_some() && !model.not_run.contains(&c.id))
+        .filter(|c| {
+            c.cracked.is_some() && (!model.not_run.contains(&c.id) || named.contains(&c.id))
+        })
         .collect();
     let rest = others_run(model, &cases);
-    osab_solver::replay(&rest, replay, &mut |c| {
+    // The folder's `modes` holds the full model's first running modal case, and `other_modes` holds
+    // the rest. When `others_run` drops dependent modal cases, align `modes` and `other_modes` to
+    // `rest`'s own modal cases so a dependent first modal case cannot be fed into an uncracked
+    // spectrum case.
+    let (rest_run, _) = rest.for_run()?;
+    let rest_other_modes: Vec<(Id, Vec<osab_solver::later::ModeState>)> = replay
+        .other_modes
+        .iter()
+        .filter(|(id, _)| model.on_cracked(id).is_none())
+        .cloned()
+        .collect();
+    let rest_modes: &[osab_solver::later::ModeState] = match rest_run.first_modal() {
+        None => &[],
+        Some(first) => rest_other_modes
+            .iter()
+            .find(|(id, _)| id == &first.id)
+            .map(|(_, s)| s.as_slice())
+            .unwrap_or(replay.modes),
+    };
+    let rest_replay = osab_solver::later::Replay {
+        modes: rest_modes,
+        other_modes: &rest_other_modes,
+        ..replay
+    };
+    osab_solver::replay(&rest, rest_replay, &mut |c| {
         if c.id.0 == CRACKED_ONLY {
             Ok(())
         } else {
@@ -101,8 +129,19 @@ pub fn analyze_each(
     analyze_with(model, &RunOptions::from_setters(), out)
 }
 
-/// Streams an analysis, including its cracked cases, with the supplied run settings.
+/// Streams an analysis, including its cracked cases, with the supplied run settings. The cases this version
+/// does not analyse are left out first (`osab_solver::leaving_out_not_analysed`), so neither the cracked
+/// cases' combinations nor the other cases' run meet them.
 pub fn analyze_with(
+    model: &Model,
+    options: &RunOptions,
+    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
+) -> Result<Results, Error> {
+    osab_solver::leaving_out_not_analysed(model, |m| analyze_all(m, options, out))
+}
+
+/// [`analyze_with`] for a model whose cases this version analyses.
+fn analyze_all(
     model: &Model,
     options: &RunOptions,
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
@@ -119,68 +158,159 @@ pub fn analyze_with(
                 .into(),
         )
     })?;
+    let named = model.named_by_running();
     let cases: Vec<&LoadCase> = model
         .load_cases
         .iter()
-        .filter(|c| c.cracked.is_some() && !model.not_run.contains(&c.id))
+        .filter(|c| {
+            c.cracked.is_some() && (!model.not_run.contains(&c.id) || named.contains(&c.id))
+        })
         .collect();
     let cracked: HashSet<&Id> = cases.iter().map(|c| &c.id).collect();
-    let combos = cracked_combos(model, &cracked);
-    for c in &combos {
-        if c.kind != ComboType::LinearAdd {
-            return Err(Error::Invalid(format!(
-                "combination {}: a combination using a cracked case must be Linear Add",
-                c.id
-            )));
-        }
+    let mut combos = cracked_combos(model, &cracked);
+    // Those with a case that does not run have no results; the run's note names them.
+    let unsolved = model.unsolved_combinations();
+    combos.retain(|c| !unsolved.contains(&c.id));
+    let combo_plan = plan_combos(model, &combos)?;
+    if let Some(d) = &settings.designed {
+        let _ = design_parts(model, d)?;
     }
-    // Results the combinations need, kept from the run of the other cases.
+    // Post-run combinations that are not in `not_run` (plus any nested combo they need).
+    let after_combos = {
+        let mut active: HashSet<&Id> = combo_plan
+            .after
+            .iter()
+            .filter(|c| !model.not_run.contains(&c.id))
+            .map(|c| &c.id)
+            .collect();
+        loop {
+            let before = active.len();
+            for c in &combo_plan.after {
+                if !active.contains(&c.id) {
+                    continue;
+                }
+                for i in &c.items {
+                    if let Some(id) = &i.combo {
+                        if combo_plan.after.iter().any(|x| &x.id == id) {
+                            active.insert(id);
+                        }
+                    }
+                }
+            }
+            if active.len() == before {
+                break;
+            }
+        }
+        combo_plan
+            .after
+            .iter()
+            .copied()
+            .filter(|c| active.contains(&c.id))
+            .collect::<Vec<_>>()
+    };
+    // Results the post-run combinations need, kept from the earlier runs.
     let mut needed: HashSet<Id> = HashSet::new();
-    for c in &combos {
+    for c in &after_combos {
         for i in &c.items {
             if let Some(id) = i.case.as_ref().or(i.combo.as_ref()) {
                 needed.insert(id.clone());
             }
         }
     }
-    let mut kept: HashMap<Id, CaseResults> = HashMap::new();
-    let rest = others_run(model, &cases);
-    let empty = Id(CRACKED_ONLY.to_string());
-    let mut results = osab_solver::analyze_with(&rest, options, &mut |c| {
-        if c.id == empty {
-            return Ok(());
-        }
-        if c.step.is_none() && needed.contains(&c.id) {
-            kept.insert(c.id.clone(), c.clone());
-        }
-        out(c)
-    })?;
     // Rigid vertical elements: the cracked cases and their slab design on a model whose columns, braces and
-    // walls do not shorten (the other cases ran as modelled).
+    // walls do not shorten (the other cases and the dependents run as modelled).
+    let raw_model = model;
     let stiffened;
-    let model = if settings.rigid_vertical {
+    let stiff = if settings.rigid_vertical {
         stiffened = rigid_vertical(model);
         &stiffened
     } else {
         model
     };
+    let mut design_notes: Vec<String> = Vec::new();
+    let mut slab_design = None;
+    let mut beam_design = None;
     // Designed bars: the slab design of the floors first (its own analysis of the design combinations).
     let (designed, designed_beams) = match &settings.designed {
         Some(d) => {
-            let (floors, _, _) = elements(model, &settings, None, None)?;
-            let (steel, beams) = design_floors(options, model, &settings, d, &floors)?;
+            let (floors, _, _, _) = elements(stiff, &settings, None, None)?;
+            let (steel, beams) = design_floors(options, stiff, &settings, d, &floors)?;
             let combos = d
                 .combos
                 .iter()
                 .map(|c| c.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            results.notes.push(format!(
+            design_notes.push(format!(
                 "Cracked cases: floor bars from the slab design ({} floor elements, combinations {combos})",
                 steel.len(),
             ));
+            let (_, design_cases) = design_parts(stiff, d)?;
+            let design_cases = with_sources(stiff, design_cases);
+            let floor_areas: HashSet<&Id> = floors
+                .iter()
+                .filter_map(|e| match e {
+                    elements::Element::Floor { area, .. } => Some(&stiff.areas[*area].id),
+                    _ => None,
+                })
+                .collect();
+            let beam_frames: HashSet<&Id> = floors
+                .iter()
+                .filter_map(|e| match e {
+                    elements::Element::Beam { frame, .. } => Some(&stiff.frames[*frame].id),
+                    _ => None,
+                })
+                .collect();
+            for c in &stiff.load_cases {
+                if !design_cases.contains(&c.id) {
+                    continue;
+                }
+                let stages = c.stages();
+                if stages.is_empty() {
+                    continue;
+                }
+                let mut changed_areas: HashSet<&Id> = HashSet::new();
+                let mut changed_beams: HashSet<&Id> = HashSet::new();
+                for stage in stages {
+                    let Some(parts) = &stage.parts else {
+                        continue;
+                    };
+                    for (ch, part) in stage.change.iter().zip(&parts.change) {
+                        if stiff.area_section(&ch.section).is_some() {
+                            for id in &part.areas {
+                                if floor_areas.contains(id) {
+                                    changed_areas.insert(id);
+                                }
+                            }
+                        }
+                        if !beam_frames.is_empty() && stiff.section(&ch.section).is_some() {
+                            for id in &part.frames {
+                                if beam_frames.contains(id) {
+                                    changed_beams.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !changed_areas.is_empty() {
+                    let n = changed_areas.len();
+                    design_notes.push(format!(
+                        "Warning: slab design: a stage of {} changes the section of {n} {}; their bars are designed with the section the model gives them",
+                        c.id,
+                        if n == 1 { "area" } else { "areas" },
+                    ));
+                }
+                if !changed_beams.is_empty() {
+                    let n = changed_beams.len();
+                    design_notes.push(format!(
+                        "Warning: slab design: a stage of {} changes the section of {n} {}; their bars are designed with the section the model gives them",
+                        c.id,
+                        if n == 1 { "beam" } else { "beams" },
+                    ));
+                }
+            }
             if !beams.is_empty() {
-                results.notes.push(format!(
+                design_notes.push(format!(
                     "Cracked cases: beam bars from the beam design at the middle of each beam element's clear part, or at the output station nearest the middle of an element partly inside an end offset when its frame has output stations ({} beam elements, combinations {combos}; pattern live load factor {})",
                     beams.len(),
                     d.pattern_live_factor,
@@ -190,7 +320,7 @@ pub fn analyze_with(
                     .filter_map(|b| b.failed.as_ref().map(|w| format!("{} ({w})", b.element)))
                     .collect();
                 if !failed.is_empty() {
-                    results.notes.push(format!(
+                    design_notes.push(format!(
                         "Warning: cracked cases: {} beam element{} cannot carry the forces of every design combination (bars from the others; a face left without bars cracks with {} x b x h): {}{}",
                         failed.len(),
                         if failed.len() == 1 { "" } else { "s" },
@@ -204,8 +334,8 @@ pub fn analyze_with(
                     ));
                 }
             }
-            results.slab_design = steel.clone();
-            results.beam_design = beams.clone();
+            slab_design = Some(steel.clone());
+            beam_design = Some(beams.clone());
             (
                 Some(
                     steel
@@ -223,8 +353,90 @@ pub fn analyze_with(
         }
         None => (None, None),
     };
-    let (elems, left_out, beams_left_out) =
+    let mut kept: HashMap<Id, CaseResults> = HashMap::new();
+    let rest = others_run(model, &cases);
+    let empty = Id(CRACKED_ONLY.to_string());
+    let asked = match &options.at_run {
+        osab_solver::Setting::Live => osab_solver::later::at_run(),
+        osab_solver::Setting::Value(kinds) => kinds.clone(),
+    };
+    let all_asked = osab_solver::later::Kind::ALL
+        .iter()
+        .all(|k| asked.contains(k));
+    let mut results = if !after_combos.is_empty() && !all_asked {
+        options.with_all_results(|full_opts| {
+            osab_solver::analyze_with(&rest, full_opts, &mut |mut c| {
+                if c.id == empty {
+                    return Ok(());
+                }
+                if c.step.is_none() && needed.contains(&c.id) {
+                    kept.insert(c.id.clone(), c.clone());
+                }
+                if !asked.contains(&osab_solver::later::Kind::Frames) {
+                    c.frames.clear();
+                }
+                if !asked.contains(&osab_solver::later::Kind::Shells) {
+                    c.shells.clear();
+                }
+                if !asked.contains(&osab_solver::later::Kind::Stories) {
+                    c.joint_drifts.clear();
+                    c.story_drifts.clear();
+                    c.story_forces.clear();
+                    c.diaphragm_cm.clear();
+                    c.diaphragm_accelerations.clear();
+                }
+                if !asked.contains(&osab_solver::later::Kind::Piers) {
+                    c.pier_forces.clear();
+                    c.spandrel_forces.clear();
+                }
+                out(c)
+            })
+        })?
+    } else {
+        osab_solver::analyze_with(&rest, options, &mut |c| {
+            if c.id == empty {
+                return Ok(());
+            }
+            if c.step.is_none() && needed.contains(&c.id) {
+                kept.insert(c.id.clone(), c.clone());
+            }
+            out(c)
+        })?
+    };
+    let ran_cracked: Vec<String> = cases
+        .iter()
+        .filter(|c| model.not_run.contains(&c.id))
+        .map(|c| c.id.to_string())
+        .collect();
+    if !ran_cracked.is_empty() {
+        let note = format!(
+            "Load cases set not to run that run for the cases that continue them or take their stiffness: {}",
+            ran_cracked.join(", ")
+        );
+        if !results.notes.contains(&note) {
+            results.notes.push(note);
+        }
+    }
+    let model = stiff;
+    results.notes.extend(design_notes);
+    if let Some(steel) = slab_design {
+        results.slab_design = steel;
+    }
+    if let Some(beams) = beam_design {
+        results.beam_design = beams;
+    }
+    let (elems, left_out, beams_left_out, not_considered) =
         elements(model, &settings, designed.as_ref(), designed_beams.as_ref())?;
+    if elems.is_empty() && not_considered > 0 {
+        let what = if settings.crack_beams {
+            "floors and beams"
+        } else {
+            "floors"
+        };
+        return Err(Error::Invalid(format!(
+            "cracked cases: none of the {what} is considered in cracking ({not_considered} could crack). Select the              {what} that should crack and set Assign > Floor / Beam Cracking to Yes (in a model file:              \"cracking\": true on those areas and frames)"
+        )));
+    }
     if elems.is_empty() {
         return Err(Error::Invalid(format!(
             "cracked cases: no floor or beam can crack (cracking needs horizontal concrete shell floors, or with crack_beams horizontal rectangular concrete beams, whose material has type concrete and f'c){}",
@@ -248,6 +460,7 @@ pub fn analyze_with(
             beams_left_out.join(", ")
         ));
     }
+    let mut ends = HashMap::new();
     // The factors need each analysis's shell forces, and results worked out later from displacements
     // would use the uncracked stiffness: a cracked case's results are all made at the run.
     options.with_all_results(|options| {
@@ -259,20 +472,34 @@ pub fn analyze_with(
             &settings,
             &needed,
             &mut kept,
+            &mut ends,
             &mut results,
             out,
         )
     })?;
-    // Combinations using cracked cases, each after the combinations it uses (model order otherwise).
+    dependents::run_dependents(
+        options,
+        raw_model,
+        &cases,
+        &elems,
+        &ends,
+        &combo_plan.in_dep_run,
+        &needed,
+        &mut kept,
+        &mut results,
+        out,
+    )?;
+    // Combinations using cracked cases or mixing dependents with other cases, each after the
+    // combinations it uses (model order otherwise).
     let mut done: HashSet<Id> = HashSet::new();
-    while done.len() < combos.len() {
+    while done.len() < after_combos.len() {
         let before = done.len();
-        for c in &combos {
+        for c in &after_combos {
             if done.contains(&c.id) {
                 continue;
             }
             let ready = c.items.iter().all(|i| match (&i.case, &i.combo) {
-                (_, Some(id)) => !combos.iter().any(|x| &x.id == id) || done.contains(id),
+                (_, Some(id)) => !after_combos.iter().any(|x| &x.id == id) || done.contains(id),
                 _ => true,
             });
             if !ready {
@@ -290,4 +517,41 @@ pub fn analyze_with(
         }
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn others_run_leaves_station_cases_empty_without_dependents() {
+        let model: Model = serde_json::from_value(json!({
+            "version": 3,
+            "materials": [{"id": "C", "E": 30000.0, "nu": 0.2, "fc": 30.0}],
+            "sections": [],
+            "frames": [],
+            "area_sections": [{"id": "S", "type": "shell-thin", "material": "C", "thickness": 0.2}],
+            "nodes": [
+                {"id": "1", "x": 0.0, "y": 0.0, "z": 0.0, "restraints": [true, true, true, true, true, true]},
+                {"id": "2", "x": 4.0, "y": 0.0, "z": 0.0, "restraints": [true, true, true, true, true, true]},
+                {"id": "3", "x": 4.0, "y": 4.0, "z": 0.0, "restraints": [true, true, true, true, true, true]},
+                {"id": "4", "x": 0.0, "y": 4.0, "z": 0.0, "restraints": [true, true, true, true, true, true]}
+            ],
+            "areas": [{"id": "A1", "nodes": ["1", "2", "3", "4"], "section": "S"}],
+            "load_patterns": [{"id": "D", "type": "dead"}],
+            "load_cases": [
+                {"id": "OTHER", "loads": [{"pattern": "D", "scale": 1.0}]},
+                {"id": "CR", "cracked": {}, "loads": [{"pattern": "D", "scale": 1.0}]}
+            ]
+        }))
+        .unwrap();
+        let cases: Vec<&LoadCase> = model
+            .load_cases
+            .iter()
+            .filter(|c| c.cracked.is_some())
+            .collect();
+        let rest = others_run(&model, &cases);
+        assert!(rest.station_cases.is_empty());
+    }
 }

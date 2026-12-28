@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "title": "ST combinations",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "MAT",
+      "E": 24000000,
+      "nu": 0.25,
+      "weight": 0
+    }
+  ],
+  "sections": [
+    {
+      "id": "ST_RECT",
+      "A": 0.12,
+      "I22": 0.0008999999999999999,
+      "I33": 0.0016000000000000005,
+      "J": 0.0019438505859374995,
+      "depth": 0.4,
+      "width": 0.3,
+      "As2": 0.09999999999999999,
+      "As3": 0.09999999999999999
+    }
+  ],
+  "nodes": [
+    {
+      "id": "1",
+      "x": 0.0,
+      "y": 1.1,
+      "z": 3.0
+    },
+    {
+      "id": "2",
+      "x": 8.0,
+      "y": 1.1,
+      "z": 3.0
+    }
+  ],
+  "supports": [
+    {
+      "node": "1",
+      "fix": "fixed"
+    }
+  ],
+  "frames": [
+    {
+      "id": "B1",
+      "type": "frame",
+      "nodes": [
+        "1",
+        "2"
+      ],
+      "material": "MAT",
+      "section": "ST_RECT",
+      "output_stations": {
+        "min_number": 4
+      }
+    }
+  ],
+  "load_patterns": [
+    {
+      "id": "A",
+      "type": "other",
+      "node_loads": [
+        {
+          "node": "2",
+          "fx": 6.0,
+          "fz": -3.0
+        }
+      ],
+      "frame_loads": [
+        {
+          "frame": "B1",
+          "dir": "Z",
+          "type": "point",
+          "p": -17.0,
+          "at": 1.9
+        }
+      ],
+      "self_weight": 0
+    },
+    {
+      "id": "B",
+      "type": "other",
+      "node_loads": [
+        {
+          "node": "2",
+          "fx": -4.0,
+          "fz": 9.0
+        }
+      ],
+      "frame_loads": [
+        {
+          "frame": "B1",
+          "dir": "Z",
+          "type": "uniform",
+          "w": -5,
+          "from": 3.7,
+          "to": 6.1
+        }
+      ],
+      "self_weight": 0
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "A",
+      "loads": [
+        {
+          "pattern": "A",
+          "scale": 1
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "loads": [
+        {
+          "pattern": "B",
+          "scale": 1
+        }
+      ]
+    }
+  ],
+  "mesh": "off",
+  "on_instability": "stop",
+  "load_combinations": [
+    {
+      "id": "ST_SUM",
+      "type": "linear-add",
+      "items": [
+        {
+          "case": "A",
+          "scale": 1.25
+        },
+        {
+          "case": "B",
+          "scale": 0.6
+        }
+      ]
+    },
+    {
+      "id": "ST_ENV",
+      "type": "envelope",
+      "items": [
+        {
+          "case": "A",
+          "scale": 1
+        },
+        {
+          "case": "B",
+          "scale": 1
+        }
+      ]
+    }
+  ]
+}

@@ -177,7 +177,7 @@ pub enum DirectionalCombination {
     Cqc3,
 }
 
-/// A linear response spectrum case on the model's modal case.
+/// A linear response spectrum case on a modal case.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpectrumCase {
     pub id: Id,
@@ -195,4 +195,7 @@ pub struct SpectrumCase {
     /// Diaphragm eccentricity as a ratio of the diaphragm's width.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub eccentricity: f64,
+    /// The modal case whose modes it combines; missing = the first modal case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modal: Option<Id>,
 }

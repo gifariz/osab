@@ -1,33 +1,16 @@
+use super::drawn::some_row_fits;
 use crate::model::lateral::seismic::{
     EccOverride, PeriodKind, SeismicCode, SpectrumCode, SpectrumSeismic,
 };
 use crate::model::Model;
 
-/// Checks a pattern's eccentricity overwrites: lengths of 0 or more, one per story and diaphragm, each naming a
-/// story and a diaphragm of the model.
+/// Checks a pattern's eccentricity overwrites: lengths of 0 or more, one per story and diaphragm. Rows of a story or a
+/// diaphragm the model does not have (left over when it was deleted) are left out with a note
+/// ([`crate::loads::left_over_rows`]) while others fit; when none does, the names are wrong.
 fn check_overrides(list: &[EccOverride], model: &Model, what: &str) -> Result<(), String> {
+    let rows: Vec<_> = list.iter().map(|o| (&o.story, &o.diaphragm)).collect();
+    some_row_fits(&rows, model, what, "eccentricity overwrites")?;
     for (k, o) in list.iter().enumerate() {
-        if !model.stories.iter().any(|s| s.id == o.story) {
-            return Err(format!(
-                "{what}: the eccentricity overwrite names story {}, which the model does not have",
-                o.story
-            ));
-        }
-        let known = model.diaphragms.iter().any(|d| d.id == o.diaphragm)
-            || model
-                .areas
-                .iter()
-                .any(|a| a.diaphragm.as_ref() == Some(&o.diaphragm))
-            || model
-                .nodes
-                .iter()
-                .any(|n| n.diaphragm.as_ref() == Some(&o.diaphragm));
-        if !known {
-            return Err(format!(
-                "{what}: the eccentricity overwrite names diaphragm {}, which the model does not have",
-                o.diaphragm
-            ));
-        }
         if !(o.distance.is_finite() && o.distance >= 0.0) {
             return Err(format!(
                 "{what}: the eccentricity overwrite of {} at {} must be a length of 0 or more",
@@ -62,6 +45,11 @@ impl SeismicCode {
         positive(self.tl, "TL")?;
         if !(self.ss.is_finite() && self.ss >= 0.0 && self.s1.is_finite() && self.s1 >= 0.0) {
             return Err(format!("{what}: Ss and S1 must be 0 or more"));
+        }
+        for (v, name) in [(self.fa, "Fa"), (self.fv, "Fv")] {
+            if let Some(v) = v {
+                positive(v, name)?;
+            }
         }
         if self.site_coefficients().is_none() {
             return Err(format!(
@@ -139,7 +127,7 @@ impl SpectrumSeismic {
                     ));
                 }
                 // A spectrum may rise again after its peak: Sa is the highest point's value up to its period and
-                // the spectrum's own beyond (probe al); the period from the modes without SD1 takes Cu 1.4.
+                // the spectrum's own beyond; the period from the modes without SD1 takes Cu 1.4.
             }
             (false, 2) => {
                 positive(self.sds.unwrap_or(0.0), "SDS")?;

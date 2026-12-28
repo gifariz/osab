@@ -23,6 +23,7 @@ fn active_cracked_cases_require_the_engine() {
         kind: Kind::Frames,
         state: None,
         modes: &[],
+        other_modes: &[],
         torques: &[],
         displacements: &|_| panic!("a refused replay must not read displacements"),
     };

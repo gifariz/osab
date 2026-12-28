@@ -1,6 +1,6 @@
 //! Combinations with a maximum and a minimum are worked out from a store of their parts' values, in
 //! memory up to an allowance and beyond it in a temporary file, a piece of the values at a time
-//! (docs/phases/MEMORY_DESIGN.md, Part B). Where the parts are kept, the size of the pieces and the
+//!. Where the parts are kept, the size of the pieces and the
 //! number of threads change no result: every benchmark model with such combinations gives the same
 //! results byte for byte. One test: the settings are the whole process's.
 

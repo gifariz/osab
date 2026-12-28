@@ -25,7 +25,7 @@ const PIVOT_TOL: f64 = 1e-12;
 /// diagonal (the stiffness its own joint's elements give that direction), when the factorization is
 /// asked to go on: small enough that a load on the direction shows as an absurd displacement, large
 /// enough that round-off left on it moves nothing visibly.
-const MEND: f64 = 1e-8;
+pub(crate) const MEND: f64 = 1e-8;
 
 /// The limit in place of `PIVOT_TOL` for the pivots that follow one that failed and was replaced, within
 /// `NEXT` equations of it in the same block of the factor (the other directions of that joint, or the
@@ -61,6 +61,14 @@ const RELAX: Relax = Relax {
     small: 32,
     fraction: 0.1,
 };
+
+/// How many of the smallest pivot ratios a factor keeps for the run log ([`Factor::worst_equations`]).
+pub const WORST_KEPT: usize = 8;
+
+/// Minimum factor entries ([`Pattern::factor_entries`]) for a multithreaded sparse factorization or
+/// solve: below this size, spawning worker threads costs more than splitting the elimination tree
+/// saves, so both run on one thread.
+pub const MIN_FACTOR_ENTRIES: usize = 200_000;
 
 /// Smallest pivot ratio d_j / K_jj seen while factorizing, and its equation.
 /// `-log10(worst_ratio)` is roughly the number of digits lost.
@@ -302,6 +310,17 @@ impl Pattern {
         *self.offset.last().unwrap_or(&0)
     }
 
+    /// Threads a factorization or solve on this pattern uses, given the run's thread budget
+    /// `threads`: one thread when [`Pattern::factor_entries`] is below [`MIN_FACTOR_ENTRIES`],
+    /// else `threads.max(1)`.
+    pub fn sparse_threads(&self, threads: usize) -> usize {
+        if self.factor_entries() < MIN_FACTOR_ENTRIES {
+            1
+        } else {
+            threads.max(1)
+        }
+    }
+
     /// The most memory the factorization's work takes at one time besides the factor, in bytes: the
     /// front being eliminated and the update matrices waiting for their parents. Exact for one thread
     /// (it walks the supernodes as the factorization does); for more threads, the fronts the threads
@@ -441,6 +460,40 @@ impl SymMatrix {
         (0..p.n).map(|j| self.val[p.col[j]]).collect()
     }
 
+    /// Computes `y = A * x` for this symmetric matrix (`x.len() == pattern.len()`).
+    pub fn mul_vec(&self, x: &[f64]) -> Vec<f64> {
+        let p = &self.pattern;
+        debug_assert_eq!(x.len(), p.n);
+        let mut y = vec![0.0; p.n];
+        for j in 0..p.n {
+            let xj = x[j];
+            let mut sum = 0.0;
+            for idx in p.col[j]..p.col[j + 1] {
+                let i = p.row[idx];
+                let v = self.val[idx];
+                if i == j {
+                    sum += v * xj;
+                } else {
+                    y[i] += v * xj;
+                    sum += v * x[i];
+                }
+            }
+            y[j] += sum;
+        }
+        y
+    }
+
+    /// Adds `scale * other` in place (both matrices must share the same [`Pattern`]).
+    pub fn add_scaled(&mut self, other: &SymMatrix, scale: f64) {
+        debug_assert!(Arc::ptr_eq(&self.pattern, &other.pattern));
+        if scale == 0.0 {
+            return;
+        }
+        for (a, &b) in self.val.iter_mut().zip(&other.val) {
+            *a += scale * b;
+        }
+    }
+
     /// Takes the equations marked in `held` out of the matrix: their rows and columns become zero with
     /// one on the diagonal, the matrix of the structure with those directions restrained.
     pub fn isolate(&mut self, held: &[bool]) {
@@ -455,10 +508,16 @@ impl SymMatrix {
         }
     }
 
+    /// Threads used when factorizing this matrix: one below [`MIN_FACTOR_ENTRIES`], else the run's
+    /// capped factorization thread budget.
+    fn factor_threads(&self) -> usize {
+        self.pattern.sparse_threads(self.resources.factor_threads())
+    }
+
     /// Factorizes K = L D Lᵀ for a K that should be positive definite. On failure returns the equation
     /// whose pivot vanished (or turned negative): the structure is unstable there.
     pub fn factorize(&self) -> Result<(Factor, Conditioning), usize> {
-        self.factorize_on(self.resources.factor_threads())
+        self.factorize_on(self.factor_threads())
     }
 
     fn factorize_on(&self, threads: usize) -> Result<(Factor, Conditioning), usize> {
@@ -471,6 +530,7 @@ impl SymMatrix {
                 resources: self.resources,
                 l,
                 diag0,
+                worst: pivots.worst_list,
             },
             Conditioning {
                 worst_ratio,
@@ -485,14 +545,8 @@ impl SymMatrix {
     /// those equations in elimination order; the conditioning leaves them out.
     pub fn factorize_mended(&self) -> (Factor, Conditioning, Vec<Mended>) {
         let diag0 = self.diagonal();
-        let (l, pivots) = numeric(
-            self,
-            Check::Definite,
-            true,
-            &diag0,
-            self.resources.factor_threads(),
-        )
-        .expect("no pivot fails when they are mended");
+        let (l, pivots) = numeric(self, Check::Definite, true, &diag0, self.factor_threads())
+            .expect("no pivot fails when they are mended");
         let (worst_ratio, worst_equation) = pivots.worst.unwrap_or((1.0, 0));
         (
             Factor {
@@ -500,6 +554,7 @@ impl SymMatrix {
                 resources: self.resources,
                 l,
                 diag0,
+                worst: pivots.worst_list,
             },
             Conditioning {
                 worst_ratio,
@@ -525,13 +580,7 @@ impl SymMatrix {
 
     fn factorize_indefinite_on(&self, mend: bool) -> Result<(Indefinite, Vec<Mended>), usize> {
         let diag0 = self.diagonal();
-        let (l, pivots) = numeric(
-            self,
-            Check::Indefinite,
-            mend,
-            &diag0,
-            self.resources.factor_threads(),
-        )?;
+        let (l, pivots) = numeric(self, Check::Indefinite, mend, &diag0, self.factor_threads())?;
         let (worst_ratio, worst_equation) = pivots.worst.unwrap_or((1.0, 0));
         Ok((
             (
@@ -540,6 +589,7 @@ impl SymMatrix {
                     resources: self.resources,
                     l,
                     diag0,
+                    worst: pivots.worst_list,
                 },
                 Conditioning {
                     worst_ratio,
@@ -562,14 +612,34 @@ impl SymMatrix {
     /// [`SymMatrix::negative_pivots`] with the equation of the first negative pivot (elimination order).
     pub fn inertia(&self) -> Result<(usize, Option<usize>), usize> {
         let diag0 = self.diagonal();
-        let (_, pivots) = numeric(
-            self,
-            Check::Inertia,
-            false,
-            &diag0,
-            self.resources.factor_threads(),
-        )?;
+        let (_, pivots) = numeric(self, Check::Inertia, false, &diag0, self.factor_threads())?;
         Ok((pivots.negative, pivots.first_negative))
+    }
+}
+
+/// Entries by their place in the storage, for a matrix remade many times on one pattern: the places are
+/// looked up once ([`SymMatrix::position`]) and the values added there ([`SymMatrix::add_at`]), the
+/// storage kept and cleared between uses ([`SymMatrix::clear`]).
+impl SymMatrix {
+    /// Where entry (i, j) (and so (j, i)) is stored, if the pattern holds it.
+    pub(crate) fn position(&self, i: usize, j: usize) -> Option<usize> {
+        if i < self.pattern.n && j < self.pattern.n {
+            self.pattern.find(i, j)
+        } else {
+            None
+        }
+    }
+
+    /// Adds `v` to the entry stored at `k` (from [`SymMatrix::position`]): what [`SymMatrix::add`] does
+    /// once it has found the entry.
+    #[inline]
+    pub(crate) fn add_at(&mut self, k: usize, v: f64) {
+        self.val[k] += v;
+    }
+
+    /// Every entry back to zero, as a new matrix on the pattern has it.
+    pub(crate) fn clear(&mut self) {
+        self.val.fill(0.0);
     }
 }
 
@@ -597,6 +667,9 @@ struct Pivots {
     first_negative: Option<usize>,
     /// The pivots that failed and were replaced.
     mended: Vec<Mended>,
+    /// The [`WORST_KEPT`] smallest pivot ratios below 1 with their equations, ascending by ratio, then by
+    /// equation (so the list does not depend on how the work was split between threads). Bookkeeping only.
+    worst_list: Vec<(f64, usize)>,
 }
 
 impl Pivots {
@@ -657,6 +730,22 @@ impl Pivots {
         if ratio < self.worst.map_or(1.0, |w| w.0) {
             self.worst = Some((ratio, eq));
         }
+        self.keep_worst(ratio, eq);
+    }
+
+    /// Puts (`ratio`, `eq`) in the list of the smallest ratios when it is among them.
+    fn keep_worst(&mut self, ratio: f64, eq: usize) {
+        if !(ratio < 1.0) {
+            return;
+        }
+        let list = &mut self.worst_list;
+        let before = |a: &(f64, usize)| a.0.total_cmp(&ratio).then(a.1.cmp(&eq)).is_lt();
+        if list.len() == WORST_KEPT && list.last().is_some_and(before) {
+            return;
+        }
+        let at = list.partition_point(before);
+        list.insert(at, (ratio, eq));
+        list.truncate(WORST_KEPT);
     }
 
     /// Adds the pivots that came after these.
@@ -666,7 +755,12 @@ impl Pivots {
             self.first_negative = later.first_negative;
         }
         if let Some((ratio, eq)) = later.worst {
-            self.note_ratio(ratio, eq);
+            if ratio < self.worst.map_or(1.0, |w| w.0) {
+                self.worst = Some((ratio, eq));
+            }
+        }
+        for &(ratio, eq) in &later.worst_list {
+            self.keep_worst(ratio, eq);
         }
         self.mended.extend(&later.mended);
     }
@@ -715,6 +809,9 @@ fn on_subtrees<D: Send, S, T: Send>(
     init: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, Range<usize>, &mut [D]) -> T + Sync,
 ) -> Vec<T> {
+    if split.tasks.is_empty() {
+        return Vec::new();
+    }
     let mut pieces: Vec<Option<&mut [D]>> = carve(data, split.tasks.iter().map(&span))
         .into_iter()
         .map(Some)
@@ -724,6 +821,7 @@ fn on_subtrees<D: Send, S, T: Send>(
         let handles: Vec<_> = split
             .shares
             .iter()
+            .filter(|share| !share.is_empty())
             .map(|share| {
                 let mine: Vec<(usize, &mut [D])> = share
                     .iter()
@@ -757,9 +855,18 @@ pub struct Factor {
     /// Supernode blocks, (k + m) x k column-major: unit L below the diagonal, D on it.
     l: Vec<f64>,
     diag0: Vec<f64>,
+    /// The smallest pivot ratios (see `Pivots::worst_list`): what the run log names. No solve reads it.
+    worst: Vec<(f64, usize)>,
 }
 
 impl Factor {
+    /// The equations that lost the most digits in this factorization: at most [`WORST_KEPT`] pairs of the
+    /// pivot ratio d_j / K_jj (below 1; `-log10` of it is about the digits lost) and the equation, smallest
+    /// ratio first. Mended equations are not among them.
+    pub fn worst_equations(&self) -> &[(f64, usize)] {
+        &self.worst
+    }
+
     pub fn len(&self) -> usize {
         self.pattern.n
     }
@@ -778,17 +885,37 @@ impl Factor {
         self.solve_many(b, 1);
     }
 
+    /// Threads used when solving with this factor: one below [`MIN_FACTOR_ENTRIES`], else the run's
+    /// thread budget.
+    fn solve_threads(&self) -> usize {
+        self.pattern.sparse_threads(self.resources.threads())
+    }
+
     /// Solves K X = B in place for `nrhs` right-hand sides stored equation by equation
     /// (`b[eq * nrhs + r]`). With threads ([`crate::parallel`]) subtrees of the elimination tree are
     /// solved at the same time; every value comes out the same.
     pub fn solve_many(&self, b: &mut [f64], nrhs: usize) {
-        self.solve_on(b, nrhs, self.resources.threads());
+        self.solve_on(b, nrhs, self.solve_threads());
     }
 
     fn solve_on(&self, b: &mut [f64], nrhs: usize, threads: usize) {
         let p = &*self.pattern;
         let (n, ns) = (p.n, p.below.len());
         assert_eq!(b.len(), n * nrhs);
+        if nrhs == 0 || n == 0 {
+            return;
+        }
+        if threads <= 1 {
+            let mut tmp = Vec::new();
+            let mut none = Spill::default();
+            for s in 0..ns {
+                self.forward(s, b, 0, n, nrhs, &mut tmp, &mut none);
+            }
+            for s in (0..ns).rev() {
+                self.backward(s, b, 0, n, &[], nrhs, &mut tmp);
+            }
+            return;
+        }
         let split = if threads > 1 {
             p.split(threads, |s| {
                 let k = p.first[s + 1] - p.first[s];
@@ -1656,6 +1783,11 @@ mod tests {
         k.add(e(1), e(1), kb);
         let (f, cond) = k.factorize().expect("stable structure");
         assert!(cond.worst_ratio < 1e-10 && cond.worst_ratio > 1e-12);
+        // The list for the run log: the one pivot below its diagonal (the first is its diagonal itself).
+        assert_eq!(
+            f.worst_equations(),
+            &[(cond.worst_ratio, cond.worst_equation)]
+        );
         let mut x = vec![0.0; 2];
         x[e(1)] = 1.0;
         f.solve(&mut x);
@@ -1727,6 +1859,13 @@ mod tests {
         let (four, c4) = m.factorize_on(4).unwrap();
         assert_eq!(one.l, four.l);
         assert_eq!(c1, c4);
+        // The run log's list of the worst pivots is the same however the work was split, full, ascending,
+        // and starts with the conditioning's worst.
+        assert_eq!(one.worst_equations(), four.worst_equations());
+        let worst = one.worst_equations();
+        assert_eq!(worst.len(), WORST_KEPT);
+        assert_eq!(worst[0], (c1.worst_ratio, c1.worst_equation));
+        assert!(worst.windows(2).all(|w| w[0].0 <= w[1].0));
         let diag0 = m.diagonal();
         let negative = |threads| {
             numeric(&m, Check::Inertia, false, &diag0, threads)
@@ -1779,5 +1918,118 @@ mod tests {
         // More threads: fronts of subtrees worked on at the same time are added.
         assert!(p.work_bytes(4) > one);
         assert_eq!(p.work_bytes(0), one);
+    }
+
+    /// Disconnected vertices whose dense blocks add up to `target` factor entries exactly.
+    fn pattern_with_factor_entries(target: usize) -> Arc<Pattern> {
+        let mut rem = target;
+        let mut weight = Vec::new();
+        for w in [100usize, 10, 1] {
+            let block = w * w;
+            let count = rem / block;
+            weight.extend(std::iter::repeat_n(w, count));
+            rem %= block;
+        }
+        assert_eq!(rem, 0);
+        let adj = vec![Vec::new(); weight.len()];
+        let pattern = Arc::new(Pattern::new(&adj, &weight));
+        assert_eq!(pattern.factor_entries(), target);
+        pattern
+    }
+
+    fn diagonal_matrix(pattern: &Arc<Pattern>, resources: Resources) -> SymMatrix {
+        let mut m = SymMatrix::with_resources(pattern.clone(), resources);
+        for i in 0..pattern.len() {
+            m.add(i, i, 2.0 + (i % 7) as f64);
+        }
+        m
+    }
+
+    #[test]
+    fn sparse_thread_cut_splits_at_min_factor_entries() {
+        use crate::numerics::resources::{Setting, Share};
+
+        let below = pattern_with_factor_entries(MIN_FACTOR_ENTRIES - 1);
+        let above = pattern_with_factor_entries(MIN_FACTOR_ENTRIES);
+
+        // Rule directly at the boundary: 1 below, run's threads at and above.
+        for t in [1, 4, 16] {
+            assert_eq!(below.sparse_threads(t), 1);
+            assert_eq!(above.sparse_threads(t), t);
+        }
+        assert_eq!(below.sparse_threads(0), 1);
+        assert_eq!(above.sparse_threads(0), 1);
+
+        // Explicit --threads 4 caps above the cut; below stays 1.
+        let four = Resources {
+            threads: Setting::Value(4),
+            ..Resources::default()
+        };
+        let m_below = diagonal_matrix(&below, four);
+        let m_above = diagonal_matrix(&above, four);
+        assert_eq!(m_below.factor_threads(), 1);
+        assert_eq!(m_above.factor_threads(), 4);
+
+        let (f_below, _) = m_below.factorize().unwrap();
+        let (f_above, _) = m_above.factorize().unwrap();
+        assert_eq!(f_below.solve_threads(), 1);
+        assert_eq!(f_above.solve_threads(), 4);
+
+        // Explicit --threads 1 stays 1 on both sides of the cut.
+        let one = Resources {
+            threads: Setting::Value(1),
+            ..Resources::default()
+        };
+        let m_above_one = diagonal_matrix(&above, one);
+        assert_eq!(m_above_one.factor_threads(), 1);
+        let (f_above_one, _) = m_above_one.factorize().unwrap();
+        assert_eq!(f_above_one.solve_threads(), 1);
+
+        // factor_cap and Share still cap above the cut; below stays 1.
+        let capped = Resources {
+            threads: Setting::Value(8),
+            factor_cap: Setting::Value(2),
+            ..Resources::default()
+        };
+        assert_eq!(diagonal_matrix(&below, capped).factor_threads(), 1);
+        assert_eq!(diagonal_matrix(&above, capped).factor_threads(), 2);
+        let (f_capped, _) = diagonal_matrix(&above, capped).factorize().unwrap();
+        assert_eq!(f_capped.solve_threads(), 8);
+
+        let shared = Resources {
+            threads: Setting::Value(8),
+            share: Setting::Value(Some(Share {
+                threads: 3,
+                free: None,
+            })),
+            ..Resources::default()
+        };
+        assert_eq!(diagonal_matrix(&below, shared).factor_threads(), 1);
+        assert_eq!(diagonal_matrix(&above, shared).factor_threads(), 3);
+        let (f_shared, _) = diagonal_matrix(&above, shared).factorize().unwrap();
+        assert_eq!(f_shared.solve_threads(), 3);
+
+        // Bit-for-bit equality against serial on both sides of the cut (1 and 5 RHS, plus 0 RHS).
+        for (m, f) in [(&m_below, &f_below), (&m_above, &f_above)] {
+            let (f1, _) = m.factorize_on(1).unwrap();
+            assert_eq!(
+                f.l.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                f1.l.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            for nrhs in [1, 5] {
+                let b: Vec<f64> = (0..f.len() * nrhs)
+                    .map(|k| ((k * 29 + 7) % 97) as f64 / 13.0 - 3.0)
+                    .collect();
+                let (mut x, mut x1) = (b.clone(), b);
+                f.solve_many(&mut x, nrhs);
+                f1.solve_on(&mut x1, nrhs, 1);
+                assert_eq!(
+                    x.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    x1.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                );
+            }
+            let mut empty = Vec::new();
+            f.solve_many(&mut empty, 0);
+        }
     }
 }

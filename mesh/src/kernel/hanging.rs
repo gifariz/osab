@@ -1,7 +1,7 @@
 //! Edge constraints (on by default for floors and walls): every joint lying on an
 //! edge of a shell element, between its two corners, is tied to that edge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use osab_solver::axes::Vec3;
@@ -69,8 +69,25 @@ pub fn find(m: &Model) -> Vec<EdgeConstraint> {
         .max(m.edge_tie());
     let key = |p: Vec3| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<usize>, Cells> = HashMap::default();
+    // Do not tie both coincident ends of a zero-length link (e.g. a mesh-made hinge link) to an area
+    // edge: keep the object/first joint on the edge and skip the new coincident hinge joint.
+    let skip_hinge_end: HashSet<usize> = m
+        .links
+        .iter()
+        .filter(|l| l.direction.is_some())
+        .filter_map(|l| {
+            let skip = if l.nodes[0].0.starts_with('~') && !l.nodes[1].0.starts_with('~') {
+                &l.nodes[0]
+            } else {
+                &l.nodes[1]
+            };
+            index.get(skip).copied()
+        })
+        .collect();
     for (i, p) in xyz.iter().enumerate() {
-        grid.entry(key(*p)).or_default().push(i);
+        if !skip_hinge_end.contains(&i) {
+            grid.entry(key(*p)).or_default().push(i);
+        }
     }
     let tol = m.edge_tie();
     // A joint within `tol` of an edge lies in the edge's box widened by `tol` (and the margin, far above

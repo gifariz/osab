@@ -15,7 +15,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
 import type { Vec3 } from "../../model/types";
-import { pickKey, type PickRef, type PickStyle, type SceneData } from "../../scene/types";
+import { pickKey, type PickRef, type PickStyle, type SceneData, type SceneLine, type SceneMesh, type ScenePoint } from "../../scene/types";
 import type { MaterialPool } from "./materials";
 
 /** Support symbols' size in CSS pixels. */
@@ -81,6 +81,17 @@ interface LineItem {
   opacity: number;
   pick?: PickRef;
   motion?: [Vec3, Vec3];
+  /** The scene's line it was made from (a live scene's motion is copied again from it). */
+  src?: SceneLine;
+}
+
+/** Where a live scene's items' motion goes: each item's place in a motion buffer. */
+interface LiveMotion {
+  faces: { array: Float32Array; attr: THREE.BufferAttribute; items: SceneMesh[]; at: number[] }[];
+  /** Contour faces' colour-ramp positions (a played history's areas, recoloured each step). */
+  ramps: { array: Float32Array; attr: THREE.BufferAttribute; items: SceneMesh[]; at: number[] }[];
+  lines: { array: Float32Array; buffer: THREE.InstancedInterleavedBuffer; items: SceneLine[]; at: number[] }[];
+  dots: { array: Float32Array; attr: THREE.BufferAttribute; items: ScenePoint[]; at: number[] }[];
 }
 
 interface LineBatch {
@@ -149,6 +160,8 @@ export class SceneLayer {
   private disposables: { dispose(): void }[] = [];
   private opaque = 0;
   private screen: ScreenItems = { lines: null, lineAnchor: new Float32Array(), lineOffset: new Float32Array(), cones: null, coneData: [], labels: [] };
+  /** A live scene's items with motion and their places (null: the motion is fixed once built). */
+  private live: LiveMotion | null = null;
 
   /**
    * `order`: the render order of the layer's first opaque part (the next ones follow it closely); `styled`:
@@ -161,6 +174,7 @@ export class SceneLayer {
     private styled_ = true,
   ) {
     const motion = d.lines.some((l) => l.motion) || d.points.some((p) => p.motion) || d.meshes.some((m) => m.motion);
+    if (motion && d.live) this.live = { faces: [], ramps: [], lines: [], dots: [] };
     this.buildFaces(d, motion);
     this.buildLines(d, motion);
     this.buildDots(d, motion);
@@ -195,13 +209,13 @@ export class SceneLayer {
     const kinds = new Map<string, number[]>();
     d.meshes.forEach((m, i) => {
       if (m.positions.length < 9) return;
-      const key = `${!!m.shaded}|${m.opacity < 1}|${!!m.contour}`;
+      const key = `${!!m.shaded}|${m.opacity < 1}|${!!m.contour}|${!!m.behind}`;
       const list = kinds.get(key);
       if (list) list.push(i);
       else kinds.set(key, [i]);
     });
     for (const [key, list] of kinds) {
-      const [shaded, transparent, contour] = key.split("|").map((x) => x === "true");
+      const [shaded, transparent, contour, behind] = key.split("|").map((x) => x === "true");
       let n = 0;
       for (const i of list) n += d.meshes[i].positions.length / 3;
       const position = new Float32Array(3 * n);
@@ -213,6 +227,10 @@ export class SceneLayer {
       const start: number[] = [];
       const count: number[] = [];
       const middle: number[] = [];
+      const liveItems: SceneMesh[] = [];
+      const liveAt: number[] = [];
+      const rampItems: SceneMesh[] = [];
+      const rampAt: number[] = [];
       const b = this.faces.length;
       let v = 0;
       for (const i of list) {
@@ -231,10 +249,14 @@ export class SceneLayer {
             hi[a] = Math.max(hi[a], x);
           }
         }
-        if (moved && m.motion) moved.set(m.motion, 3 * v);
+        if (moved && m.motion) {
+          moved.set(m.motion, 3 * v);
+          if (this.live) liveItems.push(m), liveAt.push(3 * v);
+        }
         if (m.contour && cuv && cramp && ctri) {
           cuv.set(m.contour.uv, 2 * v);
           cramp.set(m.contour.ramp, 4 * v);
+          if (this.live) rampItems.push(m), rampAt.push(4 * v);
           ctri.fill(m.contour.triangle ? 1 : 0, v, v + k);
         }
         // The middle of its box, where the renderer measures an object's depth.
@@ -247,10 +269,16 @@ export class SceneLayer {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(position, 3));
       g.setAttribute("color", new THREE.BufferAttribute(color, 4));
-      if (moved) g.setAttribute("motion", new THREE.BufferAttribute(moved, 3));
+      if (moved) {
+        const attr = new THREE.BufferAttribute(moved, 3);
+        g.setAttribute("motion", attr);
+        if (this.live && liveItems.length) this.live.faces.push({ array: moved, attr, items: liveItems, at: liveAt });
+      }
       if (cuv && cramp && ctri) {
         g.setAttribute("cuv", new THREE.BufferAttribute(cuv, 2));
-        g.setAttribute("cramp", new THREE.BufferAttribute(cramp, 4));
+        const rampAttr = new THREE.BufferAttribute(cramp, 4);
+        g.setAttribute("cramp", rampAttr);
+        if (this.live && rampItems.length) this.live.ramps.push({ array: cramp, attr: rampAttr, items: rampItems, at: rampAt });
         g.setAttribute("ctri", new THREE.BufferAttribute(ctri, 1));
       }
       if (shaded) g.computeVertexNormals();
@@ -262,7 +290,7 @@ export class SceneLayer {
         index = new THREE.BufferAttribute(ix, 1);
         g.setIndex(index);
       }
-      const object = new THREE.Mesh(g, this.pool.faces({ shaded, transparent, contour, motion }));
+      const object = new THREE.Mesh(g, this.pool.faces({ shaded, transparent, contour, motion, behind }));
       if (transparent) object.renderOrder = -1;
       else this.inOrder(object);
       this.group.add(object);
@@ -391,7 +419,7 @@ export class SceneLayer {
   }
 
   private buildLines(d: SceneData, motion: boolean) {
-    const items: LineItem[] = d.lines.filter((l) => !l.anchors).map((l) => ({ ...l, dashed: !!l.dashed, opacity: l.opacity ?? 1 }));
+    const items: LineItem[] = d.lines.filter((l) => !l.anchors).map((l) => ({ ...l, dashed: !!l.dashed, opacity: l.opacity ?? 1, src: l }));
     for (const ar of d.arrows) {
       if (ar.anchor || ar.tail.every((v, k) => v === ar.head[k])) continue;
       items.push({ a: ar.tail, b: ar.head, color: ar.color, width: 2, dashed: false, opacity: 1 });
@@ -452,6 +480,8 @@ export class SceneLayer {
       const dist = new Float32Array(2 * n);
       const dash = new Float32Array(n);
       const moved = motion ? new Float32Array(6 * n) : null;
+      const liveItems: SceneLine[] = [];
+      const liveAt: number[] = [];
       const b = this.lines.length;
       let k = 0;
       for (const list of parts) {
@@ -467,6 +497,7 @@ export class SceneLayer {
           if (moved && l.motion) {
             moved.set(l.motion[0], 6 * k);
             moved.set(l.motion[1], 6 * k + 3);
+            if (this.live && l.src) liveItems.push(l.src), liveAt.push(6 * k);
           }
           this.items(l.pick)?.lines.push(b, k);
           k++;
@@ -490,6 +521,7 @@ export class SceneLayer {
         const mb = new THREE.InstancedInterleavedBuffer(moved, 6, 1);
         g.setAttribute("instanceMotionStart", new THREE.InterleavedBufferAttribute(mb, 3, 0));
         g.setAttribute("instanceMotionEnd", new THREE.InterleavedBufferAttribute(mb, 3, 3));
+        if (this.live && liveItems.length) this.live.lines.push({ array: moved, buffer: mb, items: liveItems, at: liveAt });
       }
       const first = items[parts[0][0]];
       const object = new LineSegments2(g, this.pool.line(first.width, first.opacity, motion));
@@ -517,6 +549,8 @@ export class SceneLayer {
       const size = new Float32Array(n);
       const joint = new Float32Array(n);
       const moved = motion ? new Float32Array(3 * n) : null;
+      const liveItems: ScenePoint[] = [];
+      const liveAt: number[] = [];
       const gi = this.dots.length;
       list.forEach((i, k) => {
         const p = d.points[i];
@@ -524,7 +558,10 @@ export class SceneLayer {
         color.set(rgb(p.color), 3 * k);
         size[k] = p.size;
         joint[k] = p.pick?.kind === "node" ? 1 : 0;
-        if (moved && p.motion) moved.set(p.motion, 3 * k);
+        if (moved && p.motion) {
+          moved.set(p.motion, 3 * k);
+          if (this.live) liveItems.push(p), liveAt.push(3 * k);
+        }
         this.items(p.pick)?.dots.push(gi, k);
       });
       const g = new THREE.BufferGeometry();
@@ -533,7 +570,11 @@ export class SceneLayer {
       g.setAttribute("psize", new THREE.BufferAttribute(size, 1));
       // Joints grow with the zoom; other dots (release dots, centres) follow the symbol size.
       g.setAttribute("pjoint", new THREE.BufferAttribute(joint, 1));
-      if (moved) g.setAttribute("motion", new THREE.BufferAttribute(moved, 3));
+      if (moved) {
+        const attr = new THREE.BufferAttribute(moved, 3);
+        g.setAttribute("motion", attr);
+        if (this.live && liveItems.length) this.live.dots.push({ array: moved, attr, items: liveItems, at: liveAt });
+      }
       const object = new THREE.Points(g, this.pool.dots(motion));
       // Before the see-through faces, which then dim the dots behind them.
       object.renderOrder = -2;
@@ -724,6 +765,33 @@ export class SceneLayer {
     return { position: [p[3 * i], p[3 * i + 1], p[3 * i + 2]], motion: m ? [m[3 * i], m[3 * i + 1], m[3 * i + 2]] : [0, 0, 0] };
   }
 
+  /** A live scene's items' motion copied again into the buffers drawn; false when the scene is not live. */
+  refreshMotion(): boolean {
+    const L = this.live;
+    if (!L) return false;
+    for (const f of L.faces) {
+      f.items.forEach((m, i) => m.motion && f.array.set(m.motion, f.at[i]));
+      f.attr.needsUpdate = true;
+    }
+    for (const f of L.ramps) {
+      f.items.forEach((m, i) => m.contour && f.array.set(m.contour.ramp, f.at[i]));
+      f.attr.needsUpdate = true;
+    }
+    for (const l of L.lines) {
+      l.items.forEach((x, i) => {
+        if (!x.motion) return;
+        l.array.set(x.motion[0], l.at[i]);
+        l.array.set(x.motion[1], l.at[i] + 3);
+      });
+      l.buffer.needsUpdate = true;
+    }
+    for (const d of L.dots) {
+      d.items.forEach((p, i) => p.motion && d.array.set(p.motion, d.at[i]));
+      d.attr.needsUpdate = true;
+    }
+    return true;
+  }
+
   /**
    * Makes each drawn object again over the same buffers and materials (texts stay), so they come after
    * objects made since: the renderer breaks ties in its draw order by when objects were made, and the
@@ -764,6 +832,7 @@ export class SceneLayer {
     for (const o of [...this.group.children]) this.group.remove(o);
     for (const x of this.disposables) x.dispose();
     this.disposables = [];
+    this.live = null;
   }
 }
 

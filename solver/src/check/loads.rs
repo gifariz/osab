@@ -22,6 +22,7 @@ impl Model {
             .chain(
                 self.mass_source
                     .iter()
+                    .chain(&self.mass_sources)
                     .flat_map(|s| &s.loads)
                     .chain(self.p_delta.iter().flat_map(|p| &p.loads))
                     .filter_map(|l| l.loads.as_deref())

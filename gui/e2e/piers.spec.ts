@@ -1,4 +1,4 @@
-// Pier and spandrel forces by clicking (docs/phases/PIER_SPANDREL_PLAN.md): B67's wall with a door and a
+// Pier and spandrel forces by clicking: B67's wall with a door and a
 // header, its labels made in Define > Pier Labels / Spandrel Labels and given to the selected areas,
 // shown on the objects, then every benchmark value compared and the new tables read.
 

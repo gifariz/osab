@@ -1,5 +1,5 @@
 // Draw > Snap Options (what drawing snaps to; snaps only) and gluing joints to grid lines in Stories and Grid
-// (ROADMAP 19f's reference menu: snap options; glue joints to grids).
+// (snap options; glue joints to grids).
 
 import { expect, test } from "@playwright/test";
 

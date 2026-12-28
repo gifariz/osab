@@ -1,0 +1,163 @@
+{
+  "title": "B84 Edge constraints off: a meshed floor on a one-element Membrane wall and two columns",
+  "dimension": "3D",
+  "units": {
+    "force": "kN",
+    "length": "m"
+  },
+  "materials": [
+    {
+      "id": "C",
+      "E": 25000000.0,
+      "nu": 0.2
+    }
+  ],
+  "sections": [
+    {
+      "id": "COL",
+      "A": 0.16,
+      "I22": 0.0021,
+      "I33": 0.0021,
+      "J": 0.0036
+    }
+  ],
+  "area_sections": [
+    {
+      "id": "SLAB",
+      "type": "shell-thin",
+      "material": "C",
+      "thickness": 0.2
+    },
+    {
+      "id": "WALL",
+      "type": "membrane",
+      "material": "C",
+      "thickness": 0.25
+    }
+  ],
+  "nodes": [
+    {
+      "id": "1",
+      "x": 0,
+      "y": 0,
+      "z": 3
+    },
+    {
+      "id": "2",
+      "x": 4,
+      "y": 0,
+      "z": 3
+    },
+    {
+      "id": "3",
+      "x": 4,
+      "y": 4,
+      "z": 3
+    },
+    {
+      "id": "4",
+      "x": 0,
+      "y": 4,
+      "z": 3
+    },
+    {
+      "id": "5",
+      "x": 0,
+      "y": 0,
+      "z": 0
+    },
+    {
+      "id": "6",
+      "x": 4,
+      "y": 0,
+      "z": 0
+    },
+    {
+      "id": "7",
+      "x": 4,
+      "y": 4,
+      "z": 0
+    },
+    {
+      "id": "8",
+      "x": 0,
+      "y": 4,
+      "z": 0
+    }
+  ],
+  "areas": [
+    {
+      "id": "F1",
+      "nodes": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "section": "SLAB"
+    },
+    {
+      "id": "W1",
+      "nodes": [
+        "5",
+        "6",
+        "2",
+        "1"
+      ],
+      "section": "WALL"
+    }
+  ],
+  "frames": [
+    {
+      "id": "C1",
+      "type": "frame",
+      "nodes": [
+        "7",
+        "3"
+      ],
+      "material": "C",
+      "section": "COL"
+    },
+    {
+      "id": "C2",
+      "type": "frame",
+      "nodes": [
+        "8",
+        "4"
+      ],
+      "material": "C",
+      "section": "COL"
+    }
+  ],
+  "supports": [
+    {
+      "node": "5",
+      "fix": "fixed"
+    },
+    {
+      "node": "6",
+      "fix": "fixed"
+    },
+    {
+      "node": "7",
+      "fix": "fixed"
+    },
+    {
+      "node": "8",
+      "fix": "fixed"
+    }
+  ],
+  "load_cases": [
+    {
+      "id": "Q",
+      "area_loads": [
+        {
+          "area": "F1",
+          "dir": "Z",
+          "q": -10
+        }
+      ]
+    }
+  ],
+  "edge_ties": "off"
+}

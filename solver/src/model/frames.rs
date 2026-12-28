@@ -1,4 +1,4 @@
-use crate::model::{is_false, is_zero, FrameModifiers, Id, NonprismaticPart};
+use crate::model::{is_false, is_zero, FrameHinge, FrameModifiers, Id, NonprismaticPart};
 use crate::model::{length, Node};
 use serde::{Deserialize, Serialize};
 
@@ -9,13 +9,43 @@ pub enum FrameKind {
     Truss,
 }
 
-/// Output stations along each element of a frame: its clear part's two ends and that part divided into
-/// equal pieces, no longer than `max_spacing` or into at least `min_number` stations (2 at least: the ends).
+/// Output stations along a frame: its clear part's two ends and that part divided into equal pieces, no longer
+/// than `max_spacing` or into `min_number` stations (2 at least: the ends). Where the results are reported:
+/// `crate::recovery::stations`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputStations {
     MaxSpacing(f64),
     MinNumber(usize),
+}
+
+impl crate::model::Model {
+    /// The default station spacing of a beam: 0.5 m, or 24 in in a model in inches or feet, in the model's
+    /// length unit.
+    pub fn beam_station_spacing(&self) -> f64 {
+        let metres = match self.units.length.as_str() {
+            "in" | "ft" => 24.0 * 0.0254,
+            _ => 0.5,
+        };
+        metres / self.units.metres()
+    }
+
+    /// The output stations a frame between joints `a` and `b` has when it has none of its own: a beam (by
+    /// the angle limits) at most [`Self::beam_station_spacing`] apart, a column or a brace 3 stations.
+    pub fn default_output_stations(&self, a: &Node, b: &Node) -> OutputStations {
+        let lim = self.angle_limits();
+        let slope = (b.z - a.z)
+            .abs()
+            .atan2((b.x - a.x).hypot(b.y - a.y))
+            .to_degrees();
+        let column = 90.0 - slope < lim.column - 1e-9;
+        let beam = !column && slope < lim.beam_floor - 1e-9;
+        if beam {
+            OutputStations::MaxSpacing(self.beam_station_spacing())
+        } else {
+            OutputStations::MinNumber(3)
+        }
+    }
 }
 
 impl OutputStations {
@@ -73,9 +103,11 @@ pub struct Frame {
     /// shear. The default is 0 (offsets then only move the output stations and the self-weight).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rigid_zone: f64,
-    /// Output stations of each of the frame's elements ([`OutputStations`]), independent of the mesh. Used
-    /// for now only where a cracked case designs and cracks a concrete beam element partly inside an end
-    /// offset; missing: the middle of its clear part, as everywhere.
+    /// Output stations of the frame ([`OutputStations`]): where its results are reported (a number once along
+    /// the whole frame, a spacing per analysis piece and point load; `crate::recovery::stations`); missing: a beam at most 0.5 m apart
+    /// (24 in in a model in inches or feet), a column or a brace 3 stations. A cracked case designs and cracks
+    /// a concrete beam element partly inside an end offset at the station nearest its middle when they are
+    /// given (per element, `engine::cracked_floors`); missing: the middle of its clear part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_stations: Option<OutputStations>,
     /// Set by the mesh step on the pieces of a frame it split: the frame object. A frame
@@ -95,14 +127,20 @@ pub struct Frame {
     /// Spandrel label (one of `spandrel_labels`); used on horizontal frames only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spandrel: Option<Id>,
-    /// Consider in cracked load cases (a concrete beam, with the cracking settings' `crack_beams`): false
-    /// keeps this frame at its full stiffness there. Missing = yes.
+    /// Consider in cracked load cases (a concrete beam, with the cracking settings' `crack_beams`): `true`
+    /// cracks it there, `false` keeps it at its full stiffness. Missing = no from file format 4 on, yes in older
+    /// files ([`Model::cracking_by_default`]).
+    ///
+    /// [`Model::cracking_by_default`]: crate::model::Model::cracking_by_default
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cracking: Option<bool>,
     /// A piece of a nonprismatic object (the mesh step's split): the part of the object's variation it
     /// carries. Missing: the whole variation over this frame's own clear length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonprismatic_part: Option<NonprismaticPart>,
+    /// User-defined hinges assigned along this frame's clear length (file format 5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hinges: Vec<FrameHinge>,
 }
 
 fn centroid_point() -> u8 {

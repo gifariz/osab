@@ -1,4 +1,4 @@
-// Shell load sets: named lists of downward pressures by load pattern (Define > Shell Load Sets); areas name one
+// Area load sets: named lists of downward pressures by load pattern (Define > Area Load Sets); areas name one
 // (Assign > Shell Load Set) and get its pressures in those patterns (the solver adds them as area loads, -Z).
 
 import { EditError, checkNewId } from "./ops";

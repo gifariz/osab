@@ -2,7 +2,7 @@
 //! the joints add up to the floor's area load, whatever the floor's local axis angle. A one-way floor at 90 or
 //! 270 degrees has its plan axes turned by a cosine that is not exactly zero, so an edge drawn along x lies about
 //! 1e-16 off it; the strip length at its corner then came out zero and one supported edge took only half its
-//! share (real model 12: 167 such floors, 0.75 of their load each; live load -6.3 %).
+//! share (a real model: 167 such floors, 0.75 of their load each; live load -6.3 %).
 
 use osab_solver::model::{FrameLoad, LoadDir};
 use osab_solver::Model;

@@ -17,6 +17,10 @@
   --warn-bg: #fff4d6;
   --chart-curve: #1d2733;
   --chart-axis: #888888;
+  --plot-1: #1f6feb;
+  --plot-2: #d35400;
+  --plot-3: #1b7f3b;
+  --plot-4: #7e22ce;
   --viewport: #ffffff;
   --vp-hover: #0a7bd8;
   --vp-node: #1d2733;
@@ -55,6 +59,10 @@
   --warn-bg: #3b2f12;
   --chart-curve: #e6edf3;
   --chart-axis: #768390;
+  --plot-1: #4493f8;
+  --plot-2: #f0883e;
+  --plot-3: #3fb950;
+  --plot-4: #bc8cff;
   --viewport: #0d1117;
   --vp-hover: #5ce1e6;
   --vp-node: #c9d1d9;
@@ -153,6 +161,50 @@ select {
   background: var(--accent-soft);
 }
 
+/* The web version's download button, at the right end of the menu bar; on a narrow screen its icon alone. */
+.download-button,
+.notice-download,
+.welcome-download button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.download-button {
+  margin: 2px 4px 2px auto;
+  padding: 2px 10px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+@media (max-width: 860px) {
+  .download-button .label {
+    display: none;
+  }
+}
+
+/* The web version on a phone: the menus take a second row where one is too short, beside the button, and a menu opens
+   over the whole width under them, so that none is cut off at the screen's edge. */
+@media (max-width: 700px) {
+  .menubar:has(.download-button) {
+    position: relative;
+    flex-wrap: wrap;
+    padding-right: 48px;
+  }
+
+  .menubar .download-button {
+    position: absolute;
+    top: 0;
+    right: 4px;
+  }
+
+  .menubar:has(.download-button) .menu {
+    position: static;
+  }
+}
+
 .menu-items {
   position: absolute;
   top: 100%;
@@ -194,6 +246,16 @@ select {
 .menu-item .shortcut {
   color: var(--muted);
   margin-left: 24px;
+}
+
+/* A submenu: beside its item, outside the menu's scrolling list (MenuBar sets left and top). */
+.menu-items.submenu {
+  position: fixed;
+  min-width: 260px;
+}
+
+.menu-item.submenu-item.open {
+  background: var(--accent-soft);
 }
 
 .menu-sep {
@@ -267,6 +329,14 @@ select {
   justify-content: space-between;
   padding: 3px 6px 3px 8px;
   border-bottom: 1px solid var(--border);
+}
+
+/* A stacked pane's fold button: small, set apart from the pane's title. */
+.side-pane-head .pane-fold {
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+  margin-right: 8px;
 }
 
 .side-pane-head h2 {
@@ -429,6 +499,44 @@ button.side-layout:hover {
   flex: 0 0 auto;
 }
 
+.welcome-download {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.download-list {
+  list-style: none;
+  margin: 4px 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.download-file {
+  display: grid;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.download-file:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.download-file span {
+  color: var(--muted);
+}
+
+.dialog-body a:not(.download-file) {
+  color: var(--accent);
+}
+
 .example-list {
   list-style: none;
   margin: 6px 0 0;
@@ -476,6 +584,35 @@ button.side-layout:hover {
   padding-left: 16px;
 }
 
+.run-log {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  font-size: 12px;
+  white-space: pre;
+  user-select: text;
+}
+
+.analysis-messages {
+  max-height: 60vh;
+  overflow: auto;
+  user-select: text;
+}
+
+.analysis-messages li {
+  margin: 3px 0;
+}
+
+.analysis-messages li.warning {
+  background: var(--warn-bg);
+}
+
+table.data tr.warn td {
+  background: var(--warn-bg);
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .scale-value {
   min-width: 40px;
 }
@@ -514,6 +651,7 @@ button.side-layout:hover {
 .lbl {
   font-size: var(--lbl-size, 11px);
   white-space: pre;
+  user-select: text;
   pointer-events: none;
   line-height: 1.2;
 }
@@ -631,6 +769,95 @@ button.side-layout:hover {
   stroke-width: 1;
 }
 
+/* The plot panel (x against y, several curves, a cursor) */
+.plot svg[role="img"] {
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  touch-action: none;
+}
+
+.plot .grid {
+  stroke: var(--row-line);
+  stroke-width: 1;
+}
+
+.plot .axis {
+  stroke: var(--chart-axis);
+  stroke-width: 1;
+}
+
+.plot text {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.plot .axis-title {
+  fill: var(--text);
+  font-size: 11px;
+}
+
+.plot .curve {
+  fill: none;
+  stroke-width: 1.6;
+}
+
+.plot .curve.dashed {
+  stroke-dasharray: 5 3;
+}
+
+.plot .s0 { --plot: var(--plot-1); }
+.plot .s1 { --plot: var(--plot-2); }
+.plot .s2 { --plot: var(--plot-3); }
+.plot .s3 { --plot: var(--plot-4); }
+
+.plot .series .curve {
+  stroke: var(--plot);
+}
+
+.plot .series .mark,
+.plot .series .at {
+  fill: var(--plot);
+}
+
+.plot .series .at {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.plot .cursor {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.plot-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+
+.plot-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.plot-readout {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.plot-copy {
+  margin-left: auto;
+}
+
 .chart-extremes {
   color: var(--muted);
   font-size: 11px;
@@ -700,6 +927,11 @@ button.side-layout:hover {
 
 .notice.error {
   background: var(--danger);
+}
+
+.notice-download {
+  margin: 4px 0 0 12px;
+  color: var(--text);
 }
 
 /* Dialogs */
@@ -827,6 +1059,15 @@ body:not(.show-help) .side-panel p.hint:not(.note) {
 
 .field-row .field-label {
   min-width: 0;
+}
+
+/* Coordinates one per row (Edit > Move, Replicate): short labels lined up. */
+.field-stack .field {
+  margin: 3px 0;
+}
+
+.field-stack .field-label {
+  min-width: 40px;
 }
 
 .field-grid {
@@ -1591,14 +1832,23 @@ button.prop-more {
   flex-direction: column;
   padding: 0;
   position: static;
+  gap: 2px;
   border-bottom: none;
 }
 
+/* A vertical tab is a closed box: the horizontal tab's open bottom edge would show as a cut at its top. */
 .side-tabs.vertical .tab {
   writing-mode: vertical-rl;
   transform: rotate(180deg);
   padding: 8px 3px;
   margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.side-tabs.vertical .tab.active,
+.side-tabs.vertical .tab:hover:not(:disabled) {
+  border-color: var(--accent);
 }
 
 .side-tab-body {
@@ -1777,6 +2027,13 @@ button.prop-more {
   min-height: 120px;
 }
 
+/* An inactive window (the view or another window was clicked): its title bar dimmed. */
+.dialog.floating.inactive .dialog-title {
+  color: var(--muted);
+  background: var(--panel);
+  font-weight: 500;
+}
+
 .dialog.floating .dialog-title {
   cursor: move;
   user-select: none;
@@ -1911,4 +2168,212 @@ button.prop-more {
 }
 .merge-lists table {
   flex: 1;
+}
+
+/* The frame diagram window: four diagrams stacked, each with its value box on the right */
+.frame-diagram fieldset {
+  margin: 4px 0 6px;
+}
+.frame-diagram output {
+  min-width: 80px;
+  padding: 0 8px 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+.fd-panel {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin: 4px 0;
+}
+.fd-diagram {
+  flex: 1;
+}
+.fd-title {
+  font-weight: 600;
+}
+.fd-diagram svg {
+  width: 100%;
+  height: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: crosshair;
+  touch-action: none;
+}
+.fd-diagram .area-pos {
+  fill: rgba(245, 197, 66, 0.55);
+}
+.fd-diagram .area-neg {
+  fill: rgba(255, 92, 92, 0.5);
+}
+.fd-diagram .axis {
+  stroke: var(--chart-axis);
+  stroke-width: 1;
+}
+.fd-diagram .curve {
+  fill: none;
+  stroke: var(--chart-curve);
+  stroke-width: 1.5;
+}
+.fd-station {
+  stroke: var(--chart-curve);
+  stroke-width: 0.5;
+  opacity: 0.6;
+}
+.fd-cursor {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.fd-load {
+  fill: rgba(80, 140, 230, 0.35);
+  stroke: rgba(80, 140, 230, 0.9);
+}
+.fd-arrow {
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+.fd-arrowhead {
+  fill: var(--text);
+}
+.fd-note {
+  font-size: 10px;
+  fill: var(--text);
+}
+.fd-box {
+  width: 190px;
+  padding-top: 18px;
+  font-size: 12px;
+}
+.fd-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Nonlinear material curve and fiber wall groups inside Define dialogs. */
+.nl-group,
+.wr-group {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin: 6px 0;
+}
+.nl-group legend,
+.wr-group legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.nl-readonly {
+  color: var(--muted);
+  font-size: 12px;
+}
+.nl-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0;
+  font-size: 12px;
+}
+.nl-table th,
+.nl-table td {
+  padding: 2px 4px;
+  text-align: left;
+}
+.nl-table input {
+  width: 96px;
+}
+.nl-table tr.selected {
+  background: var(--accent-soft);
+}
+.nl-table.disabled {
+  opacity: 0.55;
+}
+.nl-table-buttons {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.nl-pivot-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 8px;
+}
+.wr-ratio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+
+/* Construction stages form */
+.stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.stage-block {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  background: var(--bg-soft, transparent);
+}
+.stage-block.stage-has-error {
+  border-color: var(--err, #c62828);
+}
+.stage-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stage-num {
+  font-weight: 600;
+  min-width: 18px;
+}
+.stage-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.stage-head-btns {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.stage-ops {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding-left: 14px;
+}
+.stage-op-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stage-op-kind {
+  min-width: 96px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.stage-add-ops {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-left: 14px;
+}
+.stage-add-ops button {
+  font-size: 12px;
+  padding: 2px 6px;
+}
+.stage-drop-hint {
+  margin: 2px 0 2px 102px;
+}
+.stage-inline-err {
+  margin: 4px 0 0 18px;
+}
+.stage-row-err {
+  font-size: 12px;
 }

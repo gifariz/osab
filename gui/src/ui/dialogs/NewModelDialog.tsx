@@ -33,7 +33,7 @@ function definitionsFrom(file: Model, base: Model): Model {
   m.load_patterns = file.load_patterns.map((p) => ({ ...structuredClone(p), node_loads: [], frame_loads: [], area_loads: [] }));
   m.load_cases = structuredClone(file.load_cases);
   m.load_combinations = structuredClone(file.load_combinations);
-  for (const k of ["mass_source", "modal", "diaphragms", "line_spring_props", "area_spring_props", "link_properties", "cracking", "mesh", "angle_limits", "beam_torsion_factor"] as const) {
+  for (const k of ["mass_source", "mass_sources", "modal", "modal_cases", "diaphragms", "line_spring_props", "area_spring_props", "link_properties", "cracking", "mesh", "angle_limits", "beam_torsion_factor"] as const) {
     if (file[k] !== undefined) (m as unknown as Record<string, unknown>)[k] = structuredClone(file[k]);
     else delete (m as unknown as Record<string, unknown>)[k];
   }
@@ -77,7 +77,8 @@ export function NewModelDialog() {
   const initOk = async () => {
     setError("");
     if (init === "file") {
-      const f = await backend.openModel();
+      // Only its definitions are taken: the results kept stay those of the model on screen.
+      const f = await backend.openModel(undefined, false);
       if (!f) return;
       setFromFile({ model: f.model, name: f.name });
     }

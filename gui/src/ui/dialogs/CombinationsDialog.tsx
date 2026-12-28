@@ -3,13 +3,15 @@
 
 import { useState } from "react";
 
+import { runCommand, runCommandOut } from "../../commands/registry";
 import { t, type Key } from "../../i18n";
-import { copyDefinition, deleteCombination, upsertCombination } from "../../model/ops";
+import { nonlinearCaseName } from "../../model/ops";
 import { COMBO_TYPES, type ComboItem, type ComboType, type LoadCombination } from "../../model/types";
 import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
 import { Dialog, parseNumber } from "../Dialog";
 import { ListPicker, initialItem } from "./DefineDialogs";
+import { runInForm } from "./runInForm";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -40,6 +42,8 @@ function ComboForm({ combo, onSaved }: { combo?: LoadCombination; onSaved(id: st
   const firstCase = model.load_cases[0]?.id ?? model.spectrum_cases?.[0]?.id;
   const [id, setId] = useState(combo?.id ?? "");
   const [type, setType] = useState<ComboType>(combo?.type ?? "linear-add");
+  // A mean's rule: asked, never defaulted ("" until chosen).
+  const [of, setOf] = useState<"" | "peaks" | "extremes">(combo?.of ?? "");
   const [rows, setRows] = useState<Row[]>(combo ? combo.items.map(rowOf) : firstCase ? [{ part: `case:${firstCase}`, scale: "1" }] : []);
   const [error, setError] = useState("");
   const others = model.load_combinations.filter((c) => c.id !== combo?.id);
@@ -53,24 +57,24 @@ function ComboForm({ combo, onSaved }: { combo?: LoadCombination; onSaved(id: st
       const name = rest.join(":");
       items.push(kind === "combo" ? { combo: name, scale: s } : { case: name, scale: s });
     }
-    const next: LoadCombination = { id: id.trim(), type, items };
-    if (useStore.getState().edit((m) => upsertCombination(m, combo?.id ?? null, next))) {
-      setError("");
+    const next: LoadCombination = { id: id.trim(), type, items, ...(type === "mean" && of ? { of } : {}) };
+    if (runInForm(() => runCommand("combination.set", { oldId: combo?.id ?? null, combination: next }), setError)) {
       onSaved(next.id);
     }
   };
   const remove = () => {
-    if (combo && useStore.getState().edit((m) => deleteCombination(m, combo.id))) onSaved(null);
+    if (combo && runCommand("combination.delete", { id: combo.id })) onSaved(null);
   };
   const copy = () => {
     if (!combo) return;
-    let copied = "";
-    const ok = useStore.getState().edit((m) => {
-      const r = copyDefinition(m, "combo", combo.id);
-      copied = r.id;
-      return r.model;
-    });
-    if (ok) onSaved(copied);
+    const done = runCommandOut("definition.copy", { kind: "combo", id: combo.id });
+    if (done) onSaved(done.out);
+  };
+  // A nonlinear static case of the combination's factored loads (the right answer where results do not add).
+  const makeNonlinear = () => {
+    if (!combo) return;
+    const id = nonlinearCaseName(model, combo.id);
+    if (runInForm(() => runCommand("loadCase.fromCombination", { combo: combo.id, id }), setError)) useStore.getState().notify(t("df.comboToNlDone", { id, combo: combo.id }));
   };
   const setRow = (i: number, patch: Partial<Row>) => setRows(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
 
@@ -91,6 +95,19 @@ function ComboForm({ combo, onSaved }: { combo?: LoadCombination; onSaved(id: st
           ))}
         </select>
       </label>
+      {type === "mean" && (
+        <>
+          <label className="row">
+            <span>{t("df.comboOf")}</span>
+            <select aria-label={t("df.comboOf")} value={of} onChange={(e) => setOf(e.target.value as "" | "peaks" | "extremes")}>
+              <option value="">{t("df.comboOfChoose")}</option>
+              <option value="peaks">{t("df.comboOfPeaks")}</option>
+              <option value="extremes">{t("df.comboOfExtremes")}</option>
+            </select>
+          </label>
+          <p className="hint">{t("df.comboOfHint")}</p>
+        </>
+      )}
       <table className="data combo-rows">
         <thead>
           <tr>
@@ -105,7 +122,7 @@ function ComboForm({ combo, onSaved }: { combo?: LoadCombination; onSaved(id: st
               <td>
                 <select aria-label={`${t("df.comboPart")} ${i + 1}`} value={r.part} onChange={(e) => setRow(i, { part: e.target.value })}>
                   <optgroup label={t("df.comboCases")}>
-                    {[...model.load_cases, ...(model.spectrum_cases ?? [])].map((c) => (
+                    {[...model.load_cases, ...(model.spectrum_cases ?? []), ...(model.history_cases ?? [])].map((c) => (
                       <option key={c.id} value={`case:${c.id}`}>
                         {c.id}
                       </option>
@@ -147,7 +164,9 @@ function ComboForm({ combo, onSaved }: { combo?: LoadCombination; onSaved(id: st
         </button>
         {combo && <button onClick={copy}>{t("ex.copy")}</button>}
         {combo && <button onClick={remove}>{t("dlg.delete")}</button>}
+        {combo && <button onClick={makeNonlinear}>{t("df.comboToNl")}</button>}
       </div>
+      {combo && <p className="hint">{t("df.comboToNlHint")}</p>}
     </div>
   );
 }

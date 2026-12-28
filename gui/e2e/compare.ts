@@ -58,6 +58,8 @@ export interface Check {
   want: number;
   /** Largest allowed |got - want|. */
   tolerance: number;
+  /** A member force at a place between the member's output stations: read at the nearest station. */
+  between?: boolean;
 }
 
 /**
@@ -112,6 +114,7 @@ export function referenceChecks(results: Results, refs: RefValue[], ids: IdMap =
     const c = results.cases.find((x) => x.id === v.case && (x.step ?? null) === (v.step ?? null))!;
     const tb = tables(c);
     let got: number;
+    let between = false;
     const d = v.dir?.toLowerCase() === "y" ? 1 : 0;
     if (v.kind === "base_reaction") got = c.base_reaction?.[["fx", "fy", "fz", "mx", "my", "mz"].indexOf(v.dof!)] ?? NaN;
     // Joint drifts by size (a spectrum case's are sizes, a static case's signed).
@@ -149,8 +152,9 @@ export function referenceChecks(results: Results, refs: RefValue[], ids: IdMap =
             ? er.stations[er.stations.length - 1]
             : er.stations.reduce((best, st) => (Math.abs(st.x - Number(v.at)) < Math.abs(best.x - Number(v.at)) ? st : best));
       got = (s as unknown as Record<string, number>)[v.comp!];
+      between = v.at !== "i" && v.at !== "j" && Math.abs(s.x - Number(v.at)) > 1e-6 * Math.max(er.length, 1);
     }
     const label = `${v.case}${v.step ? ` (${v.step})` : ""} ${v.kind} ${v.label ?? ""} ${v.story ?? ""} ${v.at ?? ""} ${v.area ?? ""} ${v.element ?? ""} ${v.node ?? ""} ${v.dof ?? v.comp ?? v.dir}`;
-    return { label, got, want: v.value, tolerance: 1e-3 * Math.abs(v.value) + 1e-5 * largest.get(quantityClass(v))! + 1e-9 };
+    return { label, got, want: v.value, tolerance: 1e-3 * Math.abs(v.value) + 1e-5 * largest.get(quantityClass(v))! + 1e-9, between };
   });
 }

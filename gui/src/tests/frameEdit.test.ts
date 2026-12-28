@@ -38,7 +38,7 @@ describe("Divide Frames into n pieces", () => {
           end_offsets: { i: 0.3, j: 0.4 },
           rigid_zone: 0.5,
           pier: "P1",
-          cracking: false,
+          cracking: true,
         },
         { nodes: ["1", "3"] },
       ],
@@ -57,7 +57,7 @@ describe("Divide Frames into n pieces", () => {
     ]);
     const [a, b, c] = ["M3", "M4", "M5"].map((id) => frame(r.model, id));
     for (const p of [a, b, c]) {
-      expect(p).toMatchObject({ angle: 30, modifiers: { I33: 0.5 }, rigid_zone: 0.5, pier: "P1", cracking: false, section: "FSEC1", material: "Concrete" });
+      expect(p).toMatchObject({ angle: 30, modifiers: { I33: 0.5 }, rigid_zone: 0.5, pier: "P1", cracking: true, section: "FSEC1", material: "Concrete" });
     }
     expect([a.releases, b.releases, c.releases]).toEqual([{ i: ["T"] }, undefined, { j: ["M2", "M3"] }]);
     expect([a.end_offsets, b.end_offsets, c.end_offsets]).toEqual([{ i: 0.3, j: 0 }, undefined, { i: 0, j: 0.4 }]);

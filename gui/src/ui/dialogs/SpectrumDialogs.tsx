@@ -21,6 +21,7 @@ import {
   type SpectrumFunction,
   type SpectrumLoad,
 } from "../../model/types";
+import { firstModal, modalIds } from "../../model/caseSet";
 import { inputNumber } from "../../units/numbers";
 import { useStore } from "../../state/store";
 import { useUnits } from "../../units/useUnits";
@@ -384,6 +385,8 @@ export function SpectrumCaseForm({ spectrumCase, onSaved, typeSelect }: { spectr
   const [dirRule, setDirRule] = useState<SpectrumCase["directional_combination"]>(c?.directional_combination ?? "srss");
   const [absFactor, setAbsFactor] = useState(inputNumber(c?.abs_factor ?? 1));
   const [ecc, setEcc] = useState(inputNumber(c?.eccentricity ?? 0));
+  // The modal case it uses: "" the first one.
+  const [modalCase, setModalCase] = useState(c?.modal ?? "");
   const [error, setError] = useState("");
   const setRow = (i: number, patch: Partial<LoadRow>) => setRows(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
 
@@ -397,7 +400,7 @@ export function SpectrumCaseForm({ spectrumCase, onSaved, typeSelect }: { spectr
     }
     const [d, af, e] = [parseNumber(damping), parseNumber(absFactor), parseNumber(ecc, true)];
     if (d === null || af === null || e === null) return setError(t("dlg.enterNumbers"));
-    const next: SpectrumCase = { id: id.trim(), loads, damping: d, modal_combination: modalRule, directional_combination: dirRule, abs_factor: af, eccentricity: e };
+    const next: SpectrumCase = { id: id.trim(), loads, damping: d, modal_combination: modalRule, directional_combination: dirRule, abs_factor: af, eccentricity: e, ...(modalCase ? { modal: modalCase } : {}) };
     if (useStore.getState().edit((m) => setSpectrumCase(m, c?.id ?? null, next))) {
       setError("");
       onSaved(next.id);
@@ -491,9 +494,22 @@ export function SpectrumCaseForm({ spectrumCase, onSaved, typeSelect }: { spectr
         </label>
         {dirRule === "absolute" && <NumberField label={t("rs.absFactor")} value={absFactor} onChange={setAbsFactor} width={70} />}
         <NumberField label={t("rs.eccentricity")} value={ecc} onChange={setEcc} width={70} />
+        {(modalIds(model).length > 1 || modalCase) && (
+          <label className="row">
+            <span>{t("rs.modal")}</span>
+            <select aria-label={t("rs.modal")} value={modalCase} onChange={(e) => setModalCase(e.target.value)}>
+              <option value="">{t("rs.modalFirst", { id: firstModal(model)?.id ?? "" })}</option>
+              {[...new Set([...modalIds(model).slice(1), ...(modalCase ? [modalCase] : [])])].map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <p className="hint">{t("rs.caseHint", { g: U.show(G, "acceleration"), unit: U.label("acceleration") })}</p>
-      {!model.modal && <p className="hint note">{t("rs.modalOn", { n: DEFAULT_MODES })}</p>}
+      {!firstModal(model) && <p className="hint note">{t("rs.modalOn", { n: DEFAULT_MODES })}</p>}
       {error && <p className="error">{error}</p>}
       <div className="buttons">
         <button className="primary" onClick={save}>

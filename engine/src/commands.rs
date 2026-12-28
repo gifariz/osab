@@ -9,17 +9,20 @@
 use serde::Serialize;
 
 pub use osab_mesh::section::{section_list, section_value, SectionProps};
-pub use osab_solver::api::{orient_value, spectrum_value, Oriented, SpectrumPoints};
+pub use osab_solver::api::{
+    orient_value, record_spectrum_value, spectrum_value, Oriented, RecordSpectrum, SpectrumPoints,
+};
 use osab_solver::api::{reply, ErrorReport};
 use osab_solver::results::{CaseResults, MeshInfo};
 use osab_solver::{Error, Model, Results};
 
 /// The commands of [`call`].
-pub const COMMANDS: [&str; 8] = [
+pub const COMMANDS: [&str; 9] = [
     "analyze",
     "mesh",
     "orient",
     "spectrum",
+    "record_spectrum",
     "section",
     "section_list",
     "stiff_zones",
@@ -34,6 +37,8 @@ pub const COMMANDS: [&str; 8] = [
 /// - `mesh`: the analysis mesh only.
 /// - `orient`: the frames' end order.
 /// - `spectrum`: a spectrum function's points; the input is the function.
+/// - `record_spectrum`: a record's response spectrum; the input is
+///   `{functions: [one or a pair], rule: "maximum-direction" | "srss", damping, periods}`.
 /// - `section`: a section shape's properties and outline; the input is `{shape, materials, length}`.
 /// - `section_list`: the steel list's names and types; any input.
 /// - `stiff_zones`: the automatic stiff zones' outlines.
@@ -41,12 +46,43 @@ pub const COMMANDS: [&str; 8] = [
 ///
 /// Used by `osab api` and the browser build, so both answer alike.
 pub fn call(command: &str, input: &str, max_joints: Option<usize>) -> String {
+    call_logged(
+        command,
+        input,
+        max_joints,
+        &osab_solver::log::RunLog::default(),
+    )
+}
+
+/// [`call`] with `analyze` writing the run log to `log` (the browser build keeps it for its download); the
+/// reply is the same.
+pub fn call_logged(
+    command: &str,
+    input: &str,
+    max_joints: Option<usize>,
+    log: &osab_solver::log::RunLog,
+) -> String {
+    if command == "analyze" && log.is_on() {
+        let model = serde_json::from_str(input).map_err(|e| ErrorReport::from(Error::Json(e)));
+        return reply(model.and_then(|m: serde_json::Value| {
+            let model: Model = serde_json::from_value(m).map_err(Error::Json)?;
+            let mut options = osab_solver::RunOptions::from_setters();
+            options.log = log.clone();
+            Ok(crate::run_with(
+                &osab_mesh::StandardMesher,
+                &model,
+                max_joints,
+                &options,
+            )?)
+        }));
+    }
     let model = serde_json::from_str(input).map_err(|e| ErrorReport::from(Error::Json(e)));
     match command {
         "analyze" => reply(model.and_then(|m| analyze_value_limited(m, max_joints))),
         "mesh" => reply(model.and_then(mesh_value)),
         "orient" => reply(model.and_then(orient_value)),
         "spectrum" => reply(model.and_then(spectrum_value)),
+        "record_spectrum" => reply(model.and_then(record_spectrum_value)),
         "section" => reply(model.and_then(section_value)),
         "section_list" => reply(Ok(section_list())),
         "stiff_zones" => reply(model.and_then(stiff_zones_value)),
@@ -72,6 +108,25 @@ pub fn analyze_value_limited(
     Ok(crate::run_limited(&model, max_joints)?)
 }
 
+/// Parses a model JSON string without pre-validating shape-derived section properties, runs it with `log`,
+/// and returns the [`Results`] directly (used by `osab-web` so it can keep `Results` in memory for `acceptance`).
+pub fn analyze_json_logged(
+    input: &str,
+    max_joints: Option<usize>,
+    log: &osab_solver::log::RunLog,
+) -> Result<Results, ErrorReport> {
+    let model: Model = serde_json::from_str(input).map_err(Error::Json)?;
+    Ok(crate::run_logged(&model, max_joints, log)?)
+}
+
+/// Evaluates [`crate::acceptance::acceptance`] from a combined `{ model, results }` JSON payload
+/// (used by `osab-web` so the browser worker holds the single copy of `Results`).
+pub fn acceptance_pair_json(
+    input: &str,
+) -> Result<osab_design::acceptance::AcceptanceResults, ErrorReport> {
+    Ok(crate::acceptance::acceptance_from_json_pair(input)?)
+}
+
 /// [`analyze_value_limited`] handing each case's results to `out` as soon as they are known (see
 /// [`crate::run_each`]); returns the rest, `cases` empty.
 pub fn analyze_value_each(
@@ -95,7 +150,7 @@ pub struct MeshView {
 /// Meshes a model given as JSON with the standard mesher, without solving it.
 pub fn mesh_value(model: serde_json::Value) -> Result<MeshView, ErrorReport> {
     let model: Model = serde_json::from_value(model).map_err(Error::Json)?;
-    let meshed = osab_mesh::mesh(&model)?;
+    let meshed = crate::mesh_drawn(&osab_mesh::StandardMesher, &model)?;
     Ok(MeshView {
         notes: meshed.notes,
         mesh: meshed.info,
@@ -125,7 +180,7 @@ pub struct MemoryEstimate {
 pub fn estimate_value(model: serde_json::Value) -> Result<MemoryEstimate, ErrorReport> {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     let model: Model = serde_json::from_value(model).map_err(Error::Json)?;
-    let meshed = osab_mesh::mesh(&model)?;
+    let meshed = crate::mesh_drawn(&osab_mesh::StandardMesher, &model)?;
     match osab_solver::estimate(&meshed.model) {
         Ok(estimate) => {
             // The cases' phase, with the combinations' parts kept in memory up to the plan's allowance
@@ -229,7 +284,7 @@ mod tests {
     #[test]
     fn default_mesh_is_an_equal_grid_and_results_name_the_area() {
         let r = analyze_value(slab(json!({}))).unwrap();
-        // 5 x 4 m at 1.25 m: 4 x 4 elements (probe case f_rect).
+        // 5 x 4 m at 1.25 m: 4 x 4 elements.
         let mesh = r.mesh.as_ref().unwrap();
         assert_eq!(mesh.shells.len(), 16);
         assert_eq!(mesh.joints.len(), 21);

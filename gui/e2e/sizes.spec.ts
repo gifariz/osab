@@ -92,5 +92,5 @@ test("Preferences: sizes of texts, joint dots, lines and symbols, checked and ke
   await menu(page, "Options", "Preferences");
   await dlg.getByRole("button", { name: "Default Sizes" }).click();
   await dlg.getByRole("button", { name: "OK" }).click();
-  expect(await page.evaluate(() => window.__osab!.prefs().sizes)).toEqual({ text: [8, 12], joint: 3, line: 1, symbol: 20 });
+  expect(await page.evaluate(() => window.__osab!.prefs().sizes)).toEqual({ text: [8, 12], joint: 3, line: 1, symbol: 10 });
 });

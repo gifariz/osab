@@ -1,5 +1,5 @@
-//! Property modifiers on frames (closed-form cantilever, section times object:
-//! docs/phases/PHASE4_PLAN.md), the Stiff slab type expressed as modifiers, the JSON format
+//! Property modifiers on frames (closed-form cantilever, section times object),
+//! the Stiff slab type expressed as modifiers, the JSON format
 //! and the validation messages.
 
 use osab_solver::model::{AreaModifiers, FrameModifiers};

@@ -429,8 +429,8 @@ describe("areas in the drawing", () => {
       frames: [],
       edge_constraints: [],
     };
-    // Seven distinct edges, the shared one once.
-    expect(buildModelScene(m, { ...base, mesh }).scene.lines.filter((l) => l.color === COLORS.mesh)).toHaveLength(7);
+    // Seven distinct edges, the shared one once (the area's own edges are picked; mesh lines are not).
+    expect(buildModelScene(m, { ...base, mesh }).scene.lines.filter((l) => l.color === COLORS.mesh && !l.pick)).toHaveLength(7);
     expect(meshEdges(m, mesh, () => true)).toHaveLength(7);
     expect(meshEdges(m, mesh, () => false)).toHaveLength(0);
     expect(jointPositions(m, mesh).get("~2")).toEqual([3, 6, 4]);
@@ -563,7 +563,8 @@ describe("floor cracking texts", () => {
   it("tag floors that crack and floors left out", () => {
     let m = addAreaAt(newModel({ xSpacings: [6, 6], ySpacings: [6], storyHeights: [4] }), [[0, 0, 4], [6, 0, 4], [6, 6, 4], [0, 6, 4]], "Slab1").model;
     m = addAreaAt(m, [[6, 0, 4], [12, 0, 4], [12, 6, 4], [6, 6, 4]], "Slab1").model;
-    m = { ...m, areas: m.areas.map((a, i) => (i === 1 ? { ...a, cracking: false } : a)) };
+    // A floor cracks only when it says so; the other is left out (the default).
+    m = { ...m, areas: m.areas.map((a, i) => (i === 0 ? { ...a, cracking: true } : a)) };
     const options = withItems(defaultViewOptions(), "area", { cracking: true });
     const texts = buildModelScene(m, { view: { kind: "3d", at: 0 }, selection: {}, highlight: {}, loadsPattern: null, dimmed: false, options }).scene.labels.map((l) => l.text).sort();
     expect(texts).toEqual(["Cracks", "No cracking"]);

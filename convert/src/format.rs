@@ -7,7 +7,8 @@
 use osab_solver::Model;
 
 use crate::{
-    etabs, safe, text, ExportError, ExportOptions, Format, ImportError, ImportOptions, Report,
+    etabs, opensees, safe, text, ExportError, ExportOptions, Format, ImportError, ImportOptions,
+    Report,
 };
 
 /// One text format: how to recognize, read and write it.
@@ -34,7 +35,7 @@ pub(crate) trait TextFormat {
 /// Every format, in detection order: each line of a file is tried against the formats in this
 /// order, and the first format that recognizes a line wins. A format whose deciding line is more
 /// specific goes earlier.
-pub(crate) const FORMATS: &[&dyn TextFormat] = &[&Safe, &Etabs];
+pub(crate) const FORMATS: &[&dyn TextFormat] = &[&Safe, &Etabs, &OpenSees];
 
 /// The SAFE text model (.f2k): tables, each starting with a `TABLE:` line.
 struct Safe;
@@ -106,5 +107,34 @@ impl TextFormat for Etabs {
 
     fn export(&self, model: &Model, opts: &ExportOptions) -> Result<(String, Report), ExportError> {
         Ok(etabs::export::export(model, opts))
+    }
+}
+
+/// An OpenSeesPy script (.py): written only.
+struct OpenSees;
+
+impl TextFormat for OpenSees {
+    fn kind(&self) -> Format {
+        Format::OpenSees
+    }
+
+    fn names(&self) -> &'static [&'static str] {
+        &["opensees", "py"]
+    }
+
+    fn extension(&self) -> &'static str {
+        "py"
+    }
+
+    fn recognizes_line(&self, line: &str) -> bool {
+        line.starts_with("# OSAB -> OpenSees") || line.starts_with("import openseespy.opensees")
+    }
+
+    fn import(&self, _text: &str, _opts: &ImportOptions) -> Result<(Model, Report), ImportError> {
+        Err(ImportError::WriteOnly)
+    }
+
+    fn export(&self, model: &Model, opts: &ExportOptions) -> Result<(String, Report), ExportError> {
+        opensees::export(model, opts)
     }
 }

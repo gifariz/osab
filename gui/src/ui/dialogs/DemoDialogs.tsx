@@ -1,12 +1,14 @@
-// File > Open Example, and the web demo's welcome (first visit in a browser, Help > Web Demo).
+// File > Open Example, and the web demo's welcome (Help > Web Demo) and download window (the Windows app).
 
 import { openExample } from "../../actions";
 import { LANGUAGES, t, type Lang } from "../../i18n";
 import { BROWSER_MAX_JOINTS } from "../../ipc/backend";
 import { EXAMPLES } from "../../examples/examples";
 import { usePrefs } from "../../state/prefs";
+import { RELEASE, megabytes } from "../../release";
 import { useStore } from "../../state/store";
 import { Dialog } from "../Dialog";
+import { DownloadButton } from "../DownloadButton";
 
 const close = () => useStore.getState().openDialog(null);
 
@@ -62,10 +64,39 @@ export function WelcomeDialog() {
         <p>{t("demo.welcomeLine1")}</p>
         <p>{t("demo.welcomeLine2", { limit: BROWSER_MAX_JOINTS })}</p>
         <p>{t("md2.aboutWarning")}</p>
+        <p className="welcome-download">
+          <span>{t("demo.downloadLine")}</span>
+          <DownloadButton className="" />
+        </p>
         <h4>{t("demo.examplesHeading")}</h4>
         <p className="hint">{t("demo.examplesHint")}</p>
         <ExampleList />
       </div>
+    </Dialog>
+  );
+}
+
+/** The Windows app of this version's release: its two files and the release page, each in a tab of its own, so the model stays open. */
+export function DownloadDialog() {
+  const files = [
+    { file: RELEASE.portable, title: t("dl.portable"), hint: t("dl.portableHint") },
+    { file: RELEASE.installer, title: t("dl.installer"), hint: t("dl.installerHint") },
+  ];
+  return (
+    <Dialog title={t("dl.title", { version: RELEASE.version })} buttons={<button onClick={close}>{t("dlg.close")}</button>}>
+      <ul className="download-list">
+        {files.map(({ file, title, hint }) => (
+          <li key={file.name}>
+            <a className="download-file" href={file.url} target="_blank" rel="noopener">
+              <strong>{file.bytes === null ? title : t("dl.withSize", { title, mb: megabytes(file.bytes) })}</strong>
+              <span>{hint}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      <a href={RELEASE.page} target="_blank" rel="noopener">
+        {t("dl.more")}
+      </a>
     </Dialog>
   );
 }

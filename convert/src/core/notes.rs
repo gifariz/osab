@@ -91,8 +91,7 @@ pub(crate) fn misaligned_null_lines(m: &Model, report: &mut Report) {
     if !found.is_empty() {
         report.note(format!(
             "loaded null lines along floor edges misaligned with each other by less than the joining distance \
-             (1 mm): {}. OSAB spreads each line's load along it; the program that wrote the file may carry it \
-             unevenly there (aligned edges avoid the difference)",
+             (1 mm): {}. OSAB spreads each line's load along it",
             found.join("; ")
         ));
     }

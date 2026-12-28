@@ -118,7 +118,7 @@ describe("Merge Frames", () => {
       expect(r.model).toBe(m);
     }
     // The defaults written out count as the defaults.
-    expect(mergeFrames(line(2, (k) => (k === 1 ? { angle: 0, in_mesh: true, cracking: true, modifiers: { I33: 1 } } : {})), ["M1", "M2"]).merged).toBe(1);
+    expect(mergeFrames(line(2, (k) => (k === 1 ? { angle: 0, in_mesh: true, cracking: false, modifiers: { I33: 1 } } : {})), ["M1", "M2"]).merged).toBe(1);
     // The same values in another order are the same.
     expect(mergeFrames(line(2, (k) => ({ modifiers: k === 1 ? { I22: 0.35, I33: 0.5 } : { I33: 0.5, I22: 0.35 } })), ["M1", "M2"]).merged).toBe(1);
     // A frame drawn the other way (end j at the joint) is not joined.

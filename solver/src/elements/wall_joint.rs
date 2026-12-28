@@ -1,5 +1,4 @@
-//! Frame-to-wall joint term (B25's open problem, found in the Phase 3b probe:
-//! `checks/wall_joint_probe.py`).
+//! Frame-to-wall joint term.
 //!
 //! Where a frame meets a 4-node wall element at one of its corners J, a rotational spring is added
 //! between J's rotation about the wall's normal and the rotation of the element's edge at J that is
@@ -10,9 +9,9 @@
 //! element's closing edge (from its last corner back to its first, in corner order: the first
 //! lowest corner first), the edge's own length is used in place of K's other edge. One spring per
 //! joint and element, the same for any number, direction or stiffness of frames, for Shell-Thin and
-//! Membrane walls alike; triangles and floors get none. Exact to round-off on 45 cases.
+//! Membrane walls alike; triangles and floors get none.
 //! With property modifiers E is scaled by the smallest of the wall's f11, f22 and f12 (bending
-//! modifiers do nothing; Phase 4, probe group M of `checks/wall_joint_probe.py`).
+//! modifiers do nothing).
 
 use crate::axes::{self, Vec3};
 
@@ -38,7 +37,7 @@ pub fn springs(p: &[Vec3; 4], e: f64, t: f64, framed: [bool; 4]) -> Vec<(usize, 
             (prev, next)
         };
         // K's other edge, away from J. On the closing edge (between the last and the first corner,
-        // in corner order) that edge itself is taken instead (an indexing quirk, measured).
+        // in corner order) that edge itself is taken instead.
         let nk = if k == next { (k + 1) % 4 } else { (k + 3) % 4 };
         let l = len(p[j], p[k]);
         let closing = (j == 3 && k == 0) || (j == 0 && k == 3);
@@ -109,10 +108,10 @@ mod tests {
         }
     }
 
-    /// B25's smallest case (the hand-off's thin_x): a 3 x 3 m wall, t = 0.25, E = 25e6, a beam at the top
-    /// right corner: the reference adds 195312.5 (uz3 - uz4 + 3 ry3)^2 / 2.
+    /// B25's smallest case: a 3 x 3 m wall, t = 0.25, E = 25e6, a beam at the top
+    /// right corner: the rule above gives 195312.5 (uz3 - uz4 + 3 ry3)^2 / 2.
     #[test]
-    fn thin_x_reference() {
+    fn a_beam_on_a_square_wall_by_hand() {
         let p = [
             [0.0, 0.0, 0.0],
             [3.0, 0.0, 0.0],

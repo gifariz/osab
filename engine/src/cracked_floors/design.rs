@@ -112,20 +112,13 @@ fn pattern_variant(
     None
 }
 
-/// The slab design of the floor elements (see [`osab_design::concrete`]): the design combinations analysed in a
-/// model of their own (the linear cases they use, every result made at the run), then each floor element's
-/// bars from its corners' forces.
-#[allow(clippy::needless_range_loop)]
-pub(super) fn design_floors(
-    options: &RunOptions,
-    model: &Model,
-    settings: &Cracking,
+/// The combinations (and the combinations they use) and the load cases under them for a slab design.
+pub(super) fn design_parts<'a>(
+    model: &'a Model,
     d: &SlabDesign,
-    floors: &[Element],
-) -> Result<(Vec<DesignedSteel>, Vec<DesignedBeam>), Error> {
-    // The combinations (and the combinations they use) and the load cases under them.
-    let mut combos: Vec<&LoadCombination> = Vec::new();
-    let mut cases: HashSet<&Id> = HashSet::new();
+) -> Result<(Vec<&'a LoadCombination>, HashSet<&'a Id>), Error> {
+    let mut combos: Vec<&'a LoadCombination> = Vec::new();
+    let mut cases: HashSet<&'a Id> = HashSet::new();
     let mut todo: Vec<&Id> = d.combos.iter().collect();
     while let Some(id) = todo.pop() {
         if let Some(c) = model.load_combinations.iter().find(|c| &c.id == id) {
@@ -145,14 +138,53 @@ pub(super) fn design_floors(
                     }
                 }
             }
-        } else if model.load_cases.iter().any(|c| &c.id == id) {
-            cases.insert(id);
+        } else if let Some(c) = model.load_cases.iter().find(|c| &c.id == id) {
+            if model.has_steps(&c.id) {
+                return Err(Error::Invalid(format!(
+                    "slab design: load case {} saves several steps, a combination of the design takes one value: save its last step only",
+                    c.id
+                )));
+            }
+            cases.insert(&c.id);
         } else {
             return Err(Error::Invalid(format!(
                 "slab design: no load case or combination {id}"
             )));
         }
     }
+    Ok((combos, cases))
+}
+
+/// `cases` together with every load case they take their stiffness from, transitively.
+pub(super) fn with_sources<'a>(model: &'a Model, mut cases: HashSet<&'a Id>) -> HashSet<&'a Id> {
+    loop {
+        let added: Vec<&'a Id> = model
+            .load_cases
+            .iter()
+            .filter(|c| cases.contains(&c.id))
+            .filter_map(Model::case_source)
+            .filter(|src| !cases.contains(src))
+            .collect();
+        if added.is_empty() {
+            break;
+        }
+        cases.extend(added);
+    }
+    cases
+}
+
+/// The slab design of the floor elements (see [`osab_design::concrete`]): the design combinations analysed in a
+/// model of their own (the linear cases they use, every result made at the run), then each floor element's
+/// bars from its corners' forces.
+#[allow(clippy::needless_range_loop)]
+pub(super) fn design_floors(
+    options: &RunOptions,
+    model: &Model,
+    settings: &Cracking,
+    d: &SlabDesign,
+    floors: &[Element],
+) -> Result<(Vec<DesignedSteel>, Vec<DesignedBeam>), Error> {
+    let (combos, mut cases) = design_parts(model, d)?;
     // The beam design's pattern live load: each design combination's live part, a load case of its own made
     // when the patterns were written into the cases (`live_part_cases`).
     let live_parts: HashMap<&Id, Id> = if settings.crack_beams {
@@ -164,9 +196,27 @@ pub(super) fn design_floors(
     } else {
         HashMap::new()
     };
+    let mut own: HashSet<Id> = cases
+        .iter()
+        .map(|id| (*id).clone())
+        .chain(live_parts.values().cloned())
+        .collect();
+    // A case also carries the loads of the case it continues (listed earlier), so that one must reach its end
+    // too; a case that only lends its stiffness need not.
+    for c in model.load_cases.iter().rev() {
+        let before = c.nonlinear.as_ref().and_then(|n| n.continue_from.as_ref());
+        if let Some(before) = before.filter(|_| own.contains(&c.id)) {
+            own.insert(before.clone());
+        }
+    }
+    for c in &model.load_cases {
+        if live_parts.values().any(|x| x == &c.id) {
+            cases.insert(&c.id);
+        }
+    }
+    let cases = with_sources(model, cases);
     let mut m = model.clone();
-    m.load_cases
-        .retain(|c| cases.contains(&c.id) || live_parts.values().any(|x| x == &c.id));
+    m.load_cases.retain(|c| cases.contains(&c.id));
     if let Some(c) = m.load_cases.iter().find(|c| c.cracked.is_some()) {
         return Err(Error::Invalid(format!(
             "slab design: load case {} is cracked; the design uses linear cases",
@@ -175,14 +225,29 @@ pub(super) fn design_floors(
     }
     m.load_combinations = combos.into_iter().cloned().collect();
     m.spectrum_cases.clear();
-    m.modal = None;
+    m.buckling_cases.clear();
+    m.history_cases.clear();
+    m.clear_modal();
     m.not_run.clear();
     let mut shells: HashMap<Id, Vec<ShellResults>> = HashMap::new();
     let mut frames: HashMap<Id, Vec<ElementResults>> = HashMap::new();
     let mut wanted: HashSet<&Id> = d.combos.iter().collect();
     wanted.extend(live_parts.values());
-    options.with_all_results(|options| {
+    let mut stopped: Option<(Id, String)> = None;
+    // The design's own analysis writes nothing to the run log.
+    let mut quiet = options.clone();
+    quiet.log = Default::default();
+    quiet.with_all_results(|options| {
         osab_solver::analyze_with(&m, options, &mut |c| {
+            if own.contains(&c.id) {
+                let short = c
+                    .level
+                    .filter(|l| *l < 1.0)
+                    .map(|l| format!("at load level {l:.4}"));
+                if let Some(why) = c.stopped.clone().or(short) {
+                    stopped.get_or_insert_with(|| (c.id.clone(), why));
+                }
+            }
             if c.step.is_none() && wanted.contains(&c.id) {
                 shells.insert(c.id.clone(), c.shells);
                 frames.insert(c.id.clone(), c.frames);
@@ -190,6 +255,19 @@ pub(super) fn design_floors(
             Ok(())
         })
     })?;
+    if let Some((id, why)) = stopped {
+        return Err(Error::Invalid(
+            if let Some(reason) = osab_solver::results::combine::not_run_why(Some(why.as_str())) {
+                format!(
+                    "slab design: load case {id} was not run ({reason}): bars would come from a part of its loads; to see its results, set the cracked cases not to run"
+                )
+            } else {
+                format!(
+                    "slab design: load case {id} stopped ({why}): bars would come from a part of its loads; to see its results, set the cracked cases not to run"
+                )
+            },
+        ));
+    }
     let unit = stress_unit(model);
     let psi = PSI / unit;
     let es = settings.rebar_e.unwrap_or(29.0e6 * PSI / unit);

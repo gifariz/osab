@@ -7,7 +7,7 @@
 import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 
-import { CONTOUR_RGB, CONTOUR_BANDS } from "../../scene/areas";
+import { CONTOUR_BANDS, CONTOUR_COLORS } from "../../scene/areas";
 import { dotTexture, glyphTexture } from "./icons";
 import type { SceneGlyph } from "../../scene/types";
 
@@ -23,6 +23,11 @@ export interface Shared {
   jointScale: { value: number };
   /** Symbols (supports, springs, release dots and other dots that are not joints) at this many times their size. */
   symbolScale: { value: number };
+  /**
+   * Contour colours following the swing (scene/contourSwing.ts): x 0 (they stay as built), 1 (a direction: swing
+   * times the value) or 2 (the size: |swing| times it); y the range's low end over its span.
+   */
+  contourSwing: { value: THREE.Vector2 };
 }
 
 /** Replaces `find` in a shader (it must be there: a newer three.js with other shader text fails loudly). */
@@ -141,16 +146,18 @@ export function glyphMaterial(shared: Shared, kind: SceneGlyph["kind"], color: s
   return m;
 }
 
+/** GLSL of a colour "#rrggbb": linear, as three.js's shaders work with colours, so the screen shows the legend's. */
+const glsl = (color: string) => `vec3( ${new THREE.Color(color).toArray().map((x) => x.toFixed(6)).join(", ")} )`;
+
 /** GLSL of the contour colours in bands (`contourBand` and CONTOUR_COLORS). */
 function rampGlsl(): string {
-  const v = (c: readonly number[]) => `vec3( ${c.map((x) => x.toFixed(6)).join(", ")} )`;
-  const n = CONTOUR_RGB.length;
-  const inside = CONTOUR_RGB.slice(1, n - 1)
-    .map((c, i) => (i < n - 3 ? `b < ${i}.5 ? ${v(c)} : ` : v(c)))
+  const n = CONTOUR_COLORS.length;
+  const inside = CONTOUR_COLORS.slice(1, n - 1)
+    .map((c, i) => (i < n - 3 ? `b < ${i}.5 ? ${glsl(c)} : ` : glsl(c)))
     .join("");
   return `vec3 owRamp( float t ) {
-\tif ( t < -1e-9 ) return ${v(CONTOUR_RGB[0])};
-\tif ( t > 1.0 + 1e-9 ) return ${v(CONTOUR_RGB[n - 1])};
+\tif ( t < -1e-9 ) return ${glsl(CONTOUR_COLORS[0])};
+\tif ( t > 1.0 + 1e-9 ) return ${glsl(CONTOUR_COLORS[n - 1])};
 \tfloat b = clamp( floor( t * ${CONTOUR_BANDS.toFixed(1)} ), 0.0, ${(CONTOUR_BANDS - 1).toFixed(1)} );
 \treturn ${inside};
 }`;
@@ -162,6 +169,8 @@ export interface FaceKind {
   /** Contours coloured per pixel (`cuv`, `cramp`, `ctri` attributes). */
   contour: boolean;
   motion: boolean;
+  /** A step further back than other faces, so faces at the same place (a beam's top in a floor's) win without flicker. */
+  behind?: boolean;
 }
 
 /** Faces with an RGBA colour per vertex (or contour colours), drawn on both sides in one pass. */
@@ -175,17 +184,19 @@ export function faceMaterial(shared: Shared, k: FaceKind): THREE.Material {
     forceSinglePass: true,
     // Keep lines drawn on the faces (edges, outlines) visible.
     polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
+    polygonOffsetFactor: k.behind ? 4 : 1,
+    polygonOffsetUnits: k.behind ? 4 : 1,
   };
   const m = k.shaded ? new THREE.MeshLambertMaterial(common) : new THREE.MeshBasicMaterial(common);
   if (k.contour || k.motion) {
     m.onBeforeCompile = (shader) => {
       if (k.motion) withMotion(shader, shared);
       if (k.contour) {
+        shader.uniforms.swing = shared.swing;
+        shader.uniforms.contourSwing = shared.contourSwing;
         shader.vertexShader = edit(shader.vertexShader, "#include <common>", "#include <common>\nattribute vec2 cuv;\nattribute vec4 cramp;\nattribute float ctri;\nvarying vec2 vCuv;\nvarying vec4 vCramp;\nvarying float vCtri;");
         shader.vertexShader = edit(shader.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\n\tvCuv = cuv;\n\tvCramp = cramp;\n\tvCtri = ctri;");
-        shader.fragmentShader = edit(shader.fragmentShader, "#include <common>", `#include <common>\nvarying vec2 vCuv;\nvarying vec4 vCramp;\nvarying float vCtri;\n${rampGlsl()}`);
+        shader.fragmentShader = edit(shader.fragmentShader, "#include <common>", `#include <common>\nvarying vec2 vCuv;\nvarying vec4 vCramp;\nvarying float vCtri;\nuniform float swing;\nuniform vec2 contourSwing;\n${rampGlsl()}`);
         // The element's field: linear over a triangle, bilinear over a quad, from the corners' ramp positions.
         shader.fragmentShader = edit(
           shader.fragmentShader,
@@ -196,6 +207,9 @@ export function faceMaterial(shared: Shared, k: FaceKind): THREE.Material {
 \tfloat ct = vCtri > 0.5
 \t\t? ( 1.0 - cu - cv ) * vCramp.x + cu * vCramp.y + cv * vCramp.z
 \t\t: ( 1.0 - cu ) * ( 1.0 - cv ) * vCramp.x + cu * ( 1.0 - cv ) * vCramp.y + cu * cv * vCramp.z + ( 1.0 - cu ) * cv * vCramp.w;
+\t// A swinging shape's values are the swing factor times the built ones (scene/contourSwing.ts, swingRamp).
+\tif ( contourSwing.x > 1.5 ) ct = abs( swing ) * ( ct + contourSwing.y ) - contourSwing.y;
+\telse if ( contourSwing.x > 0.5 ) ct = swing * ct + ( swing - 1.0 ) * contourSwing.y;
 \tdiffuseColor.rgb = owRamp( ct );`,
         );
       }
@@ -247,7 +261,7 @@ export class MaterialPool {
   }
 
   faces(k: FaceKind): THREE.Material {
-    return this.get(`faces|${k.shaded}|${k.transparent}|${k.contour}|${k.motion}`, () => faceMaterial(this.shared, k));
+    return this.get(`faces|${k.shaded}|${k.transparent}|${k.contour}|${k.motion}|${!!k.behind}`, () => faceMaterial(this.shared, k));
   }
 
   cones(): THREE.MeshBasicMaterial {

@@ -8,6 +8,9 @@ use super::{Build, Meshed};
 use crate::hanging;
 use crate::nulls;
 
+/// The loose joints a warning names at most.
+const LISTED: usize = 50;
+
 /// Edge constraints, null objects, the "Meshed" note; the analysis model and where its parts came from.
 pub(super) fn finish(build: Build<'_>) -> Meshed {
     let Build {
@@ -22,11 +25,42 @@ pub(super) fn finish(build: Build<'_>) -> Meshed {
         pieces,
         frame_info,
         split_offsets,
+        hinge_links,
         added_supports,
         ..
     } = build;
     let mut am = am.unwrap();
     am.edge_constraints = hanging::find(&am);
+    if am.edge_ties == osab_solver::model::EdgeTies::Off && !am.edge_constraints.is_empty() {
+        let required: HashSet<_> = am
+            .areas
+            .iter()
+            .filter(|a| {
+                am.area_section(&a.section)
+                    .is_some_and(|s| am.area_has_fiber_wall(a, s))
+            })
+            .map(|a| &a.id)
+            .collect();
+        // No edge constraints: the joints they would tie are left loose, and listed.
+        let mut seen = HashSet::new();
+        let loose: Vec<&str> = am
+            .edge_constraints
+            .iter()
+            .filter(|e| !required.contains(&e.area))
+            .map(|e| e.node.0.as_str())
+            .filter(|n| seen.insert(*n))
+            .collect();
+        if !loose.is_empty() {
+            let shown = loose.len().min(LISTED);
+            notes.push(format!(
+            "Warning: edge constraints are off: {} joints lie on an edge of a shell element they are not tied to (loose): {}{}",
+            loose.len(),
+            loose[..shown].join(", "),
+            if loose.len() > shown { ", ..." } else { "" }
+        ));
+        }
+        am.edge_constraints.retain(|e| required.contains(&e.area));
+    }
     clock.lap("mesh: joints tied to area edges");
     let (left_out, null_notes) = nulls::transfer(obj, &mut am, tol);
     clock.lap("mesh: null objects");
@@ -69,6 +103,7 @@ pub(super) fn finish(build: Build<'_>) -> Meshed {
             shells: shell_info,
             frames: frame_info,
             edge_constraints: am.edge_constraints.clone(),
+            hinge_links: hinge_links.clone(),
         },
         model: am,
         pieces,
@@ -76,5 +111,6 @@ pub(super) fn finish(build: Build<'_>) -> Meshed {
         parent,
         notes,
         left_out,
+        hinge_links,
     }
 }

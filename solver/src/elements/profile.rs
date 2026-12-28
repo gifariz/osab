@@ -1,4 +1,4 @@
-//! Nonprismatic frame members (docs/phases/NONPRISMATIC_SECTIONS_NOTE.md): rigidities that vary along the
+//! Nonprismatic frame members: rigidities that vary along the
 //! element. Each stretch runs from a start to an end section: EA, GJ and the shear rigidities G As vary
 //! linearly, the n-th root of each bending rigidity EI linearly (n = 1, 2 or 3: linear, parabolic, cubic).
 //! The member's stiffness, fixed-end forces and deflections come from integrating its flexibility along it
@@ -226,6 +226,18 @@ impl Profile {
         })
     }
 
+    /// Bending and shear in the 1-2 and the 1-3 plane `by` times stiffer everywhere.
+    pub(crate) fn stiffen(&mut self, by: [f64; 2]) {
+        for s in &mut self.stretches {
+            for r in [&mut s.r0, &mut s.r1] {
+                r.ei33 *= by[0];
+                r.gas2 *= by[0];
+                r.ei22 *= by[1];
+                r.gas3 *= by[1];
+            }
+        }
+    }
+
     /// Local stiffness (12 x 12, the frame DOF order) of the part from `x0` to `x0 + l`, from its
     /// integrated flexibility; `parts` as for [`Profile::flexibility`].
     pub fn stiffness(&self, x0: f64, l: f64, parts: [bool; 4]) -> [[f64; 12]; 12] {
@@ -343,8 +355,18 @@ impl Profile {
         }
         // End i by statics: forces, then moments about end i.
         let total = |d: usize| beyond(d, 0.0);
+        // A force right at end i is beyond no cut, and goes to that end whole.
+        let at_start = |d: usize| -> f64 {
+            loads
+                .iter()
+                .map(|ld| match *ld {
+                    LocalLoad::Point { dir, p, at } if dir == d && at <= 0.0 => p,
+                    _ => 0.0,
+                })
+                .fold(0.0, |a, b| a + b)
+        };
         for d in 0..3 {
-            f[d] = -f[6 + d] - total(d).0;
+            f[d] = -f[6 + d] - total(d).0 - at_start(d);
         }
         f[3] = -f[9];
         // About +3: a local-2 force at s gives s F2; about +2: a local-3 force at s gives -s F3.
@@ -401,6 +423,7 @@ mod tests {
             oi: 0.0,
             oj: 0.0,
             pd: 0.0,
+            geometric_stiffness: crate::elements::FrameGeometric::Consistent,
             profile: None,
             x0: 0.0,
         };

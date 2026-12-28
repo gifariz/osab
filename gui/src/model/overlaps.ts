@@ -1,5 +1,4 @@
-// Openings and overlapping areas, by the mesh step's rules (mesh/src/build.rs, probes 2c and
-// docs/elements/STIFF_AREA.md): an opening cuts every floor or wall it overlaps in its plane; where areas overlap in
+// Openings and overlapping areas, by the mesh step's rules (mesh/src/build.rs): an opening cuts every floor or wall it overlaps in its plane; where areas overlap in
 // one plane only one gets elements: the one inside the other, else the higher slab type (Stiff, Drop,
 // Slab), else the smaller one. Null areas never get elements and do not take part.
 

@@ -163,7 +163,17 @@ pub(crate) fn factors<'a, const N: usize, C>(
     report: &mut Report,
     fields: &[&str; N],
 ) -> Option<[f64; N]> {
-    let mut out = [1.0; N];
+    factors_from(reader, units, report, fields, [1.0; N])
+}
+
+/// Updates the factors named in a record, returning `None` when no factor was read.
+pub(crate) fn factors_from<'a, const N: usize, C>(
+    reader: &mut impl RuleRecord<'a, C>,
+    units: &Units,
+    report: &mut Report,
+    fields: &[&str; N],
+    mut out: [f64; N],
+) -> Option<[f64; N]> {
     let mut any = false;
     for (i, field) in fields.iter().enumerate() {
         if let Some(value) = reader.take_number(field, units, report) {

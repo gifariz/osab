@@ -1,4 +1,4 @@
-// Section shapes by clicking (docs/phases/SECTION_SHAPES_PLAN.md): B65 opened with five of its sections as
+// Section shapes by clicking: B65 opened with five of its sections as
 // plain numbers, then made again in Define > Frame Sections from their shapes (a channel, a mirrored angle
 // with a product of inertia, a tapered concrete L, a filled tube and an encased circle); every benchmark value
 // still matches. The dialog draws each shape and shows its numbers; the Frame Sections table lists them.

@@ -1,5 +1,5 @@
 // Plan views: the columns and walls of the story below, drawn with their outlines at the plan's level. A
-// column is its section's outline at its joint; a wall is a band as thick as its section along its plan line.
+// column is its section's outline at its joint, filled; a wall is a band as thick as its section along its plan line.
 // Wall pieces on one line are joined into one band, and bands meeting at a corner or crossing each other are
 // drawn as one outline (the edges inside another band are left out).
 
@@ -8,7 +8,7 @@ import { frameCentroidOffsets } from "../model/insertion";
 import { objectTypes } from "../model/objectTypes";
 import type { Id, Model, Vec3 } from "../model/types";
 import { endOffsets } from "../model/offsets";
-import { frameEndFaces, sectionFaces } from "./areas";
+import { capTriangles, frameEndFaces, sectionFaces } from "./areas";
 import { nodeOf } from "./lookup";
 
 type P = [number, number];
@@ -18,6 +18,12 @@ export interface BelowEdge {
   a: Vec3;
   b: Vec3;
   kind: "frame" | "area";
+  id: Id;
+}
+
+/** A column's filled section in plan: triangles (x, y, z per corner) at the plan's level. */
+export interface BelowFill {
+  positions: number[];
   id: Id;
 }
 
@@ -39,9 +45,9 @@ const len = (u: P) => Math.hypot(u[0], u[1]);
 /**
  * The story below a plan at height `at`: objects reaching into the space between the next lower story level
  * (`below`; none: everything lower) and `at`. Returns the outline edges at height `at`. `tol`: the length
- * under which points are the same.
+ * under which points are the same. `fills`, when given, receives each column's section as filled triangles.
  */
-export function storyBelowEdges(m: Model, at: number, below: number | null, tol: number, skipFrame: (id: Id) => boolean, skipArea: (id: Id) => boolean): BelowEdge[] {
+export function storyBelowEdges(m: Model, at: number, below: number | null, tol: number, skipFrame: (id: Id) => boolean, skipArea: (id: Id) => boolean, fills?: BelowFill[]): BelowEdge[] {
   const types = objectTypes(m);
   const lo = below ?? -Infinity;
   const inStory = (zs: number[]) => Math.min(...zs) < at - tol && Math.max(...zs) > lo + tol;
@@ -71,6 +77,10 @@ export function storyBelowEdges(m: Model, at: number, below: number | null, tol:
       return [q[0], q[1], at];
     };
     for (const face of faces) {
+      if (fills) {
+        const corners = [face.outer, ...face.holes].flat();
+        fills.push({ positions: capTriangles(face).flatMap((tri) => tri.flatMap((i) => place(corners[i]))), id: f.id });
+      }
       for (const ring of [face.outer, ...face.holes]) {
         for (let k = 0; k < ring.length; k++) out.push({ a: place(ring[k]), b: place(ring[(k + 1) % ring.length]), kind: "frame", id: f.id });
       }

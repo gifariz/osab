@@ -3,7 +3,7 @@
 //! for every section with a `shape` before the analysis; the app asks for the same numbers (command
 //! `section`) to show them and to draw the shape.
 //!
-//! The rules (docs/phases/SECTION_SHAPES_PLAN.md, checks in docs/SOURCES.md):
+//! The rules:
 //! - A, I22, I33, I23 and the centroid are the exact integrals of the shape (circles exact).
 //! - Shear areas: As = I² / ∫ Q²/b, integrated over 50 strips across the shape, each strip with its
 //!   own area (its width averaged over the strip).

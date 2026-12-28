@@ -87,6 +87,8 @@ export interface SceneMesh {
   colors?: number[];
   /** Draw it lit and shaded (extruded solids) instead of flat. */
   shaded?: boolean;
+  /** Drawn a step behind other faces at the same place (extruded floors and walls under the members flush with them). */
+  behind?: boolean;
   pick?: PickRef;
   /** Mode animation: the displacement of each vertex drawn at full swing (3 per vertex). */
   motion?: number[];
@@ -112,6 +114,11 @@ export interface SceneData {
   arrows: SceneArrow[];
   glyphs: SceneGlyph[];
   meshes: SceneMesh[];
+  /**
+   * Its items' `motion` changes after it is drawn (a history case played step by step): the view keeps the items
+   * and copies their motion again on `Viewport.refreshMotion`, nothing else built again.
+   */
+  live?: boolean;
 }
 
 export const emptyScene = (): SceneData => ({ points: [], lines: [], labels: [], arrows: [], glyphs: [], meshes: [] });

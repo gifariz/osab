@@ -1,5 +1,5 @@
-//! One kind of a case's results as the window asks for it (docs/phases/RESULTS_DESIGN.md, *The app's
-//! interface*): `primary` (displacements, reactions), `frames` (frames then links), `shells`, `stories`
+//! One kind of a case's results as the window asks for it:
+//! `primary` (displacements, reactions), `frames` (frames then links), `shells`, `stories`
 //! (story forces and drifts, joint drifts, the diaphragms' motion at their centres of mass) or `piers`
 //! (pier and spandrel forces), made from the results folder's fields and the summary's geometry.
 //!
@@ -18,6 +18,17 @@ use serde_json::{json, Map, Value};
 use crate::case_codec;
 
 pub const KINDS: [&str; 5] = ["primary", "frames", "shells", "stories", "piers"];
+
+/// The JSON fields `primary` carries beside the joints' numbers: a cracked case's factors, the deformations of the
+/// links with a law, the soil pressure under one-sided area springs, component states and fiber wall strains.
+const PRIMARY_TABLES: [&str; 6] = [
+    "cracked",
+    "cracked_beams",
+    "link_deformations",
+    "soil_pressures",
+    "components",
+    "fiber_walls",
+];
 
 /// The kind's number in the block, from its name.
 pub fn number(kind: &str) -> Result<u8, ErrorReport> {
@@ -90,7 +101,7 @@ pub fn from_value(kind: Kind, v: &Value, u: Option<&[f64]>, geometry: &Value) ->
                 let mut o = Map::new();
                 o.insert("displacements".into(), json!(d));
                 o.insert("reactions".into(), json!(reactions));
-                for k in ["cracked", "cracked_beams"] {
+                for k in PRIMARY_TABLES {
                     if let Some(c) = v.get(k) {
                         o.insert(k.into(), c.clone());
                     }
@@ -102,7 +113,7 @@ pub fn from_value(kind: Kind, v: &Value, u: Option<&[f64]>, geometry: &Value) ->
                 f.extend(["fx", "fy", "fz", "mx", "my", "mz"].map(|k| num(r, k)));
             }
             let mut t = Map::new();
-            for k in ["cracked", "cracked_beams"] {
+            for k in PRIMARY_TABLES {
                 if let Some(c) = v.get(k) {
                     t.insert(k.into(), c.clone());
                 }
@@ -238,6 +249,27 @@ pub mod tests {
         (b[4], table, floats)
     }
 
+    #[test]
+    fn primary_carries_link_deformations_and_soil_pressures() {
+        let geometry = json!({ "displacements": ["1"], "reactions": [] });
+        let v = json!({
+            "reactions": [],
+            "link_deformations": [{ "element": "K1", "u": [0.002, 0.0, 0.0, 0.0, 0.0, 0.0] }],
+            "soil_pressures": [{ "element": "E1", "node": "1", "pressure": -12.5 }],
+        });
+        let u = [0.0, 0.0, -0.001, 0.0, 0.0, 0.0];
+        let (kind, table, floats) = parts(&super::from_value(
+            super::Kind::Primary,
+            &v,
+            Some(&u),
+            &geometry,
+        ));
+        assert_eq!(kind, 1);
+        assert_eq!(table["link_deformations"], v["link_deformations"]);
+        assert_eq!(table["soil_pressures"], v["soil_pressures"]);
+        assert_eq!(floats, u);
+    }
+
     /// What each kind's block must hold, straight from the solver's case.
     pub fn expected(c: &CaseResults, kind: &str) -> (Value, Vec<f64>) {
         let mut f = Vec::new();
@@ -249,10 +281,20 @@ pub mod tests {
                 for r in &c.reactions {
                     f.extend(r.values.as_array());
                 }
-                let table = if c.cracked.is_empty() {
+                let mut t = serde_json::Map::new();
+                if !c.cracked.is_empty() {
+                    t.insert("cracked".into(), json!(c.cracked));
+                }
+                if !c.link_deformations.is_empty() {
+                    t.insert("link_deformations".into(), json!(c.link_deformations));
+                }
+                if !c.soil_pressures.is_empty() {
+                    t.insert("soil_pressures".into(), json!(c.soil_pressures));
+                }
+                let table = if t.is_empty() {
                     Value::Null
                 } else {
-                    json!({ "cracked": c.cracked })
+                    Value::Object(t)
                 };
                 (table, f)
             }

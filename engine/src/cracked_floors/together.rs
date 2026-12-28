@@ -12,6 +12,14 @@ use super::elements::Element;
 
 static SIDE_BY_SIDE: AtomicUsize = AtomicUsize::new(0);
 
+/// A solved cracked case's final stiffness state, kept for its dependents.
+pub(super) struct CrackedEnd {
+    pub factors: Vec<[f64; 2]>,
+    pub below_one: usize,
+    pub total: usize,
+    pub converged: bool,
+}
+
 /// Gives how many cracked cases are solved side by side (`None`: as many as the memory allows). Results do
 /// not depend on it.
 pub fn set_side_by_side(cases: Option<usize>) {
@@ -107,8 +115,8 @@ fn solve_together(
     let lock = || window.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::scope(|s| {
         let (tx, rx) = mpsc::channel::<(usize, Result<Solved, Error>)>();
-        // Each case gets its share of the threads: all of them each oversubscribes the cores (measured a
-        // little slower, with more CPU time).
+        // Each case gets its share of the threads: all of them each oversubscribes the cores (a little
+        // slower, with more CPU time).
         let each = options.resources.threads().div_ceil(n);
         for _ in 0..n {
             let tx = tx.clone();
@@ -177,6 +185,7 @@ pub(super) fn solve_all(
     settings: &Cracking,
     needed: &HashSet<Id>,
     kept: &mut HashMap<Id, CaseResults>,
+    ends: &mut HashMap<Id, CrackedEnd>,
     results: &mut Results,
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -200,14 +209,36 @@ pub(super) fn solve_all(
             share,
             &mut |i, solved| {
                 hand_on(
-                    model, cases[i], &opts[i], elems, solved, needed, kept, results, out,
+                    &options.log,
+                    model,
+                    cases[i],
+                    &opts[i],
+                    elems,
+                    solved,
+                    needed,
+                    kept,
+                    ends,
+                    results,
+                    out,
                 )
             },
         );
     }
     for (case, opts) in cases.iter().zip(&opts) {
         let solved = solve_case(options, model, case, opts, elems)?;
-        hand_on(model, case, opts, elems, solved, needed, kept, results, out)?;
+        hand_on(
+            &options.log,
+            model,
+            case,
+            opts,
+            elems,
+            solved,
+            needed,
+            kept,
+            ends,
+            results,
+            out,
+        )?;
     }
     Ok(())
 }
@@ -215,6 +246,7 @@ pub(super) fn solve_all(
 /// A solved cracked case: its factors and its note, kept for the combinations that use it, handed on.
 #[allow(clippy::too_many_arguments)]
 fn hand_on(
+    log: &osab_solver::log::RunLog,
     model: &Model,
     case: &LoadCase,
     opts: &CrackedCase,
@@ -222,11 +254,13 @@ fn hand_on(
     solved: Solved,
     needed: &HashSet<Id>,
     kept: &mut HashMap<Id, CaseResults>,
+    ends: &mut HashMap<Id, CrackedEnd>,
     results: &mut Results,
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
 ) -> Result<(), Error> {
     {
         let (mut r, factors, n, converged, stories, moving) = solved;
+        let below_one = factors.iter().filter(|f| f[0] < 1.0 || f[1] < 1.0).count();
         for (e, f) in elems.iter().zip(&factors) {
             match e {
                 Element::Floor { .. } => r.cracked.push(CrackedFactors {
@@ -268,6 +302,7 @@ fn hand_on(
         let moving = moving.map_or(String::new(), |(count, largest, element)| {
             format!("; {count} elements still changing by the tolerance or more (the largest change {largest:.3}, element {element})")
         });
+        log.phase(|| format!("case {} (cracked static): {n} analyses", case.id));
         results.notes.push(if converged {
             format!(
                 "Cracked case {}: converged after {n} analyses{by_story}",
@@ -280,6 +315,15 @@ fn hand_on(
                 case.id, opts.tolerance
             )
         });
+        ends.insert(
+            case.id.clone(),
+            CrackedEnd {
+                factors,
+                below_one,
+                total: elems.len(),
+                converged,
+            },
+        );
         if needed.contains(&case.id) {
             kept.insert(case.id.clone(), r.clone());
         }

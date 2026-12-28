@@ -24,15 +24,19 @@ const MODEL_DARK = {
   /** Joint masses (arrows with their values). */
   mass: "#f78fb3",
   /** Lines of the analysis mesh (View > Show Analysis Mesh). */
-  mesh: "#9aa7b5",
+  mesh: "#000000",
+  /** Lines of the stored meshes (Display Options > User mesh): a grey a little darker than the floors. */
+  userMesh: "#8a94a0",
+  /** Edges of the areas drawn with a face (filled or extruded). */
+  areaEdge: "#000000",
   /** The span symbol of one-way floors in plan views. */
   span: "#e6edf3",
   /** Local axes 1, 2, 3 (red, white, cyan). */
   axes: ["#ff4d4d", "#f5f5f5", "#33d6e0"],
   sections: ["#5cc8ff", "#c56cf0", "#eccc68", "#70a1ff", "#ff6b81", "#a4b0be", "#ffa8d9", "#2ed573"],
   areas: ["#4f8fbf", "#9a7fd1", "#c9a64a", "#4fb39a", "#d07a8f", "#8796a8", "#c58ad8", "#6fbf5f"],
-  /** Colours by object type (the default): columns blue, beams purple, braces amber, floors grey, walls red. */
-  types: { column: "#5cc8ff", beam: "#c56cf0", brace: "#eccc68", floor: "#a4adb8", wall: "#e0605a", opening: "#a4adb8" },
+  /** Colours by object type (the default): frames (columns, beams, braces) yellow here and blue in the light theme, floors grey, walls red. */
+  types: { column: "#e6e619", beam: "#e6e619", brace: "#e6e619", floor: "#a4adb8", wall: "#e0605a", opening: "#a4adb8" },
 };
 
 const MODEL_LIGHT: typeof MODEL_DARK = {
@@ -51,12 +55,14 @@ const MODEL_LIGHT: typeof MODEL_DARK = {
   offset: "#b7791f",
   diaphragm: "#7e22ce",
   mass: "#c2185b",
-  mesh: "#5f6b78",
+  mesh: "#ffffff",
+  userMesh: "#a6adb5",
+  areaEdge: "#ffffff",
   span: "#1d2733",
   axes: ["#e53935", "#4a4a4a", "#00838f"],
   sections: ["#1e88e5", "#8e24aa", "#b28704", "#3949ab", "#d81b60", "#546e7a", "#c2185b", "#2e7d32"],
   areas: ["#64a6d9", "#a58fd8", "#d9b44f", "#5fbfa5", "#de8aa0", "#97a6b8", "#cf98df", "#7dc96c"],
-  types: { column: "#1e88e5", beam: "#8e24aa", brace: "#b28704", floor: "#8a949e", wall: "#c62828", opening: "#8a949e" },
+  types: { column: "#1e88e5", beam: "#1e88e5", brace: "#1e88e5", floor: "#c0c6cc", wall: "#c62828", opening: "#c0c6cc" },
 };
 
 const RESULTS_DARK = {

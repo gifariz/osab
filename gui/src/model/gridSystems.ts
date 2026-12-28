@@ -10,9 +10,17 @@ export const DEFAULT_BUBBLE = 1.25;
 /** Initial grid spacing and general line end coordinates in metres. */
 export const DEFAULT_GRID_SPACING = 6;
 
-/** The main grid as a system (global axes, every story). */
+type Rows = { length: number };
+
+/** Whether the main grid holds nothing beside further systems: no name and no lines, as an import leaves it when
+ * every grid system of the file has its own origin or rotation. The grid window does not list it. */
+export function mainUnused(g: { name?: string; x: Rows; y: Rows; general?: Rows; systems?: Rows }): boolean {
+  return !g.name && !g.x.length && !g.y.length && !g.general?.length && !!g.systems?.length;
+}
+
+/** The main grid as a system (global axes, every story); without a name when it is not used. */
 export function mainSystem(g: Grid): GridSystem {
-  return { name: g.name ?? "G1", x: g.x, y: g.y, ...(g.general?.length ? { general: g.general } : {}) };
+  return { name: g.name ?? (mainUnused(g) ? "" : "G1"), x: g.x, y: g.y, ...(g.general?.length ? { general: g.general } : {}) };
 }
 
 /** Every grid system: the main grid first, then the others. */

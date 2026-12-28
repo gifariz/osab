@@ -48,3 +48,38 @@ fn a_file_from_a_newer_osab_is_refused() {
     let err = osab_engine::run(&m).unwrap_err().to_string();
     assert!(err.contains("newer OSAB"), "{err}");
 }
+
+/// The cantilever with a nonlinear static case and a combination that uses it.
+fn with_nonlinear_case(version: Option<u32>) -> String {
+    let mut m: serde_json::Value = serde_json::from_str(&cantilever(version)).unwrap();
+    m["load_cases"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "NL", "node_loads": [{"node": "2", "fz": -10}], "nonlinear": {}}));
+    m["load_combinations"] = json!([
+        {"id": "C", "type": "linear-add", "items": [{"case": "P", "scale": 1}, {"case": "NL", "scale": 1}]}
+    ]);
+    m.to_string()
+}
+
+#[test]
+fn the_engine_runs_a_nonlinear_case_and_its_combination() {
+    let m = Model::from_json(&with_nonlinear_case(Some(2))).unwrap();
+    assert_eq!(m.format_needed(), 2);
+    let r = osab_engine::run(&m).unwrap();
+    assert!(r.failed.is_empty());
+    let ids: Vec<&str> = r.cases.iter().map(|c| c.id.0.as_str()).collect();
+    assert_eq!(ids, ["P", "NL", "C"]);
+}
+
+#[test]
+fn the_mesh_step_refuses_a_nonlinear_field_in_an_older_file() {
+    for version in [None, Some(1)] {
+        let m: Model = serde_json::from_str(&with_nonlinear_case(version)).unwrap();
+        let err = osab_engine::run(&m).unwrap_err().to_string();
+        assert!(
+            err.contains("load case NL (a nonlinear static case): this field needs file format 2"),
+            "{err}"
+        );
+    }
+}

@@ -1,10 +1,9 @@
 //! The cracked set-up (`ImportOptions::crack_setup`, `osab import --crack-setup`; opt-in): an ETABS text model's
-//! cracked cases set up as floors analysed on their own in the slab program, by the rules of the API converter
-//! (`checks/project_check.py`, `crack_setup_model` with the bending and story options it turns on):
+//! cracked cases set up as floors analysed on their own in the slab program, by the rules of the API converter:
 //! - slab properties' and floor objects' bending modifiers m11, m22, m12 set to 1 (the cracking works their
 //!   stiffness out);
-//! - convergence by story, rigid vertical elements, cracking concrete beams (frames' own cracking marks taken
-//!   away), beam torsion factor 0.1;
+//! - convergence by story, rigid vertical elements, cracking concrete beams (every frame with a section
+//!   considered, whatever its own mark), beam torsion factor 0.1;
 //! - sections used by beams only: bending modifiers I22, I33 set to 1 and the beam bar covers of the concrete
 //!   beam section (`CONCRETESECTION ... TYPE "Beam" COVERTOP COVERBOTTOM`);
 //! - designed bars: the slab design combinations (`COMBO ... DESIGN "Slab" COMBOTYPE "Strength"`, else the
@@ -97,11 +96,17 @@ pub(super) fn apply(m: &mut Model, report: &mut Report, file: &KeywordFile, unit
             other_secs.insert(f.section.clone());
         }
     }
+    // Every frame with a section considered (the analysis cracks the concrete beams among them); the beams
+    // that were not marked are counted.
     let mut marks = 0;
-    for f in &mut m.frames {
-        if f.cracking.take().is_some() {
+    for k in 0..m.frames.len() {
+        if m.frames[k].section.0.is_empty() {
+            continue;
+        }
+        if m.frames[k].cracking != Some(true) && m.is_beam(&m.frames[k]) {
             marks += 1;
         }
+        m.frames[k].cracking = Some(true);
     }
     let c = m.cracking.as_mut().expect("cracking settings");
     c.by_story = true;
@@ -115,7 +120,9 @@ pub(super) fn apply(m: &mut Model, report: &mut Report, file: &KeywordFile, unit
     if marks > 0 {
         note(
             report,
-            format!("frames' own cracking marks taken away: every concrete beam cracks ({marks})"),
+            format!(
+                "frames not marked for cracking considered: every concrete beam cracks ({marks})"
+            ),
         );
     }
     // Concrete beam sections: covers and the longitudinal bars' material.

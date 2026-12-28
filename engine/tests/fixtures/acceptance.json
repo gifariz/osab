@@ -1,0 +1,605 @@
+{
+ "version": 5,
+ "units": {
+  "force": "kN",
+  "length": "m"
+ },
+ "limit_states": [
+  {
+   "id": "IO"
+  },
+  {
+   "id": "CP"
+  },
+  {
+   "id": "LS"
+  }
+ ],
+ "materials": [
+  {
+   "id": "C",
+   "E": 30000000.0,
+   "nu": 0.2,
+   "weight": 24.0,
+   "type": "concrete",
+   "fc": 30000.0
+  },
+  {
+   "id": "SD400",
+   "type": "steel",
+   "E": 200000000.0,
+   "nu": 0.3,
+   "weight": 77.0,
+   "fy": 400000.0,
+   "fu": 560000.0
+  },
+  {
+   "id": "C99",
+   "E": 20000000.0,
+   "nu": 0.25,
+   "weight": 23.0,
+   "type": "concrete",
+   "fc": 20000.0,
+   "nonlinear": {
+    "points": [
+     [
+      -0.006,
+      -18000.0
+     ],
+     [
+      -0.002,
+      -30000.0
+     ],
+     [
+      0.0,
+      0.0
+     ],
+     [
+      0.0001,
+      3000.0
+     ],
+     [
+      0.001,
+      0.0
+     ]
+    ],
+    "from": {
+     "curve": "mander",
+     "fc": 30000.0,
+     "strain_at_fc": 0.002
+    },
+    "hysteresis": "concrete",
+    "energy_factor": 0,
+    "limits": {
+     "IO": {
+      "compression": -0.002,
+      "tension": 0.001
+     },
+     "CP": {
+      "compression": -0.006,
+      "tension": 0.005
+     }
+    }
+   }
+  }
+ ],
+ "sections": [
+  {
+   "id": "S",
+   "A": 0.25,
+   "I22": 0.005,
+   "I33": 0.005,
+   "As2": 0.2,
+   "As3": 0.2,
+   "J": 0.001,
+   "depth": 0.5,
+   "width": 0.5
+  },
+  {
+   "id": "Design",
+   "A": 0.3,
+   "I22": 0.006,
+   "I33": 0.007,
+   "As2": 0.25,
+   "As3": 0.25,
+   "J": 0.002,
+   "depth": 0.6,
+   "width": 0.5
+  }
+ ],
+ "area_sections": [
+  {
+   "id": "W",
+   "type": "shell-thin",
+   "material": "C",
+   "thickness": 0.25,
+   "hinges": []
+  },
+  {
+   "id": "W99",
+   "type": "shell-thin",
+   "material": "C99",
+   "thickness": 0.3
+  }
+ ],
+ "pier_labels": [
+  {
+   "id": "P1",
+   "color": "#ff0000"
+  }
+ ],
+ "spandrel_labels": [
+  {
+   "id": "SP1",
+   "color": "#00ff00"
+  }
+ ],
+ "groups": [
+  {
+   "id": "Lower",
+   "color": "#0000ff",
+   "frames": [
+    "F1"
+   ]
+  },
+  {
+   "id": "Free",
+   "color": "#00ffff",
+   "frames": [
+    "F2"
+   ],
+   "areas": [
+    "A1"
+   ]
+  }
+ ],
+ "link_properties": [
+  {
+   "id": "LP",
+   "stiffness": {
+    "U1": 1000.0
+   },
+   "nonlinear": {
+    "U1": {
+     "law": "plastic",
+     "hysteresis": "kinematic",
+     "points": [
+      [
+       -0.02,
+       -30.0
+      ],
+      [
+       -0.01,
+       -20.0
+      ],
+      [
+       0.0,
+       0.0
+      ],
+      [
+       0.01,
+       20.0
+      ],
+      [
+       0.02,
+       30.0
+      ]
+     ],
+     "limits": {
+      "IO": 0.02,
+      "CP": 0.06
+     }
+    }
+   }
+  },
+  {
+   "id": "LP99",
+   "stiffness": {
+    "U1": 500.0
+   }
+  }
+ ],
+ "line_spring_props": [
+  {
+   "id": "LS99",
+   "stiffness": {
+    "U1": 100.0
+   }
+  }
+ ],
+ "area_spring_props": [
+  {
+   "id": "AS99",
+   "stiffness": {
+    "U3": 100.0
+   }
+  }
+ ],
+ "hinge_properties": [
+  {
+   "id": "M3",
+   "type": "moment-rotation",
+   "direction": "M3",
+   "relative": {
+    "moment": false,
+    "rotation": false
+   },
+   "hysteresis": "kinematic",
+   "points": [
+    [
+     0.0,
+     400.0
+    ],
+    [
+     0.007,
+     450.0
+    ],
+    [
+     0.0071,
+     450.0
+    ],
+    [
+     0.009,
+     80.0
+    ],
+    [
+     0.017,
+     80.0
+    ]
+   ],
+   "limits": {
+    "IO": 0.004,
+    "CP": 0.007
+   }
+  },
+  {
+   "id": "V2cap",
+   "type": "force-deformation",
+   "behaviour": "capacity",
+   "direction": "V2",
+   "capacity": 300.0
+  }
+ ],
+ "stories": [
+  {
+   "id": "Base",
+   "z": 0.0
+  },
+  {
+   "id": "S1",
+   "z": 3.0
+  }
+ ],
+ "nodes": [
+  {
+   "id": "N1",
+   "x": 0.0,
+   "y": 0.0,
+   "z": 0.0,
+   "label": "J1",
+   "special": true
+  },
+  {
+   "id": "N2",
+   "x": 2.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  {
+   "id": "N3",
+   "x": 0.0,
+   "y": 0.0,
+   "z": 3.0
+  },
+  {
+   "id": "N4",
+   "x": 2.0,
+   "y": 0.0,
+   "z": 3.0
+  },
+  {
+   "id": "N5",
+   "x": 6.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  {
+   "id": "N6",
+   "x": 6.0,
+   "y": 0.0,
+   "z": 3.0
+  }
+ ],
+ "supports": [
+  {
+   "node": "N1",
+   "fix": "fixed"
+  },
+  {
+   "node": "N2",
+   "fix": "fixed"
+  },
+  {
+   "node": "N5",
+   "fix": "fixed"
+  }
+ ],
+ "frames": [
+  {
+   "id": "F1",
+   "type": "frame",
+   "nodes": [
+    "N5",
+    "N6"
+   ],
+   "material": "C",
+   "section": "S",
+   "label": "C1",
+   "hinges": [
+    {
+     "property": "M3",
+     "at": 0.0
+    },
+    {
+     "property": "V2cap",
+     "at": 0.0
+    }
+   ]
+  },
+  {
+   "id": "F2",
+   "type": "frame",
+   "nodes": [
+    "N4",
+    "N6"
+   ],
+   "material": "C",
+   "section": "S"
+  }
+ ],
+ "links": [
+  {
+   "id": "L1",
+   "type": "linear",
+   "nodes": [
+    "N4",
+    "N6"
+   ],
+   "property": "LP",
+   "label": "K1"
+  }
+ ],
+ "areas": [
+  {
+   "id": "A1",
+   "section": "W",
+   "nodes": [
+    "N1",
+    "N2",
+    "N4",
+    "N3"
+   ],
+   "pier": "P1",
+   "label": "W1"
+  }
+ ],
+ "mesh": "off",
+ "masses": [
+  {
+   "node": "N6",
+   "ux": 10.0
+  }
+ ],
+ "load_patterns": [
+  {
+   "id": "DL",
+   "type": "dead",
+   "node_loads": [
+    {
+     "node": "N6",
+     "fx": 10.0,
+     "fz": -50.0
+    }
+   ],
+   "frame_loads": [],
+   "self_weight": 1.0
+  },
+  {
+   "id": "H",
+   "type": "other",
+   "node_loads": [
+    {
+     "node": "N6",
+     "fx": 40.0
+    }
+   ],
+   "frame_loads": [],
+   "self_weight": 0.0
+  }
+ ],
+ "load_cases": [
+  {
+   "id": "GRAV",
+   "loads": [
+    {
+     "pattern": "DL",
+     "scale": 1.0
+    }
+   ],
+   "nonlinear": {}
+  },
+  {
+   "id": "LIN",
+   "loads": [
+    {
+     "pattern": "H",
+     "scale": 1.0
+    }
+   ]
+  },
+  {
+   "id": "OFF",
+   "loads": [
+    {
+     "pattern": "H",
+     "scale": 2.0
+    }
+   ]
+  }
+ ],
+ "not_run": [
+  "OFF"
+ ],
+ "time_functions": [
+  {
+   "id": "TF",
+   "points": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.1,
+     1.0
+    ],
+    [
+     0.2,
+     0.0
+    ]
+   ]
+  }
+ ],
+ "ground_motions": [
+  {
+   "id": "GM1",
+   "h1": "TF"
+  },
+  {
+   "id": "GM2",
+   "h1": "TF"
+  }
+ ],
+ "history_cases": [
+  {
+   "id": "R1",
+   "type": "direct",
+   "nonlinear": true,
+   "continue_from": "GRAV",
+   "steps": {
+    "count": 4,
+    "dt": 0.05
+   },
+   "loads": [
+    {
+     "pattern": "H",
+     "function": "TF",
+     "scale": 1.0
+    }
+   ]
+  },
+  {
+   "id": "R2",
+   "type": "direct",
+   "nonlinear": true,
+   "continue_from": "GRAV",
+   "steps": {
+    "count": 4,
+    "dt": 0.05
+   },
+   "loads": [
+    {
+     "pattern": "H",
+     "function": "TF",
+     "scale": -0.8
+    }
+   ]
+  }
+ ],
+ "load_combinations": [
+  {
+   "id": "SET-mean",
+   "type": "mean",
+   "of": "peaks",
+   "items": [
+    {
+     "case": "R1",
+     "scale": 1.0
+    },
+    {
+     "case": "R2",
+     "scale": 1.0
+    }
+   ]
+  }
+ ],
+ "spectrum_functions": [
+  {
+   "id": "TARGET",
+   "damping": 0.05,
+   "points": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     4.0,
+     1.0
+    ]
+   ]
+  }
+ ],
+ "record_sets": [
+  {
+   "id": "SET",
+   "target": {
+    "function": "TARGET",
+    "scale": 1.0
+   },
+   "periods": [
+    0.2,
+    2.0
+   ],
+   "motions": [
+    "GM1",
+    "GM2"
+   ],
+   "mean": "SET-mean"
+  }
+ ],
+ "acceptance": {
+  "checks": [
+   {
+    "id": "drift",
+    "quantity": "story_drift",
+    "limit": 0.02,
+    "over": "SET-mean",
+    "statistic": "mean"
+   },
+   {
+    "id": "parts",
+    "quantity": "components",
+    "limit_state": "CP",
+    "over": "SET-mean",
+    "statistic": "max"
+   },
+   {
+    "id": "shear",
+    "quantity": "force",
+    "force": "V2",
+    "at": "bottom",
+    "gamma": 1.5,
+    "phi": 0.75,
+    "factor_on": "earthquake",
+    "piers": [
+     {
+      "pier": "P1",
+      "story": "S1",
+      "capacity": 300.0
+     }
+    ],
+    "over": "SET-mean",
+    "statistic": "mean"
+   }
+  ]
+ }
+}

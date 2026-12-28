@@ -1,5 +1,5 @@
 //! The "extra" file: what an ETABS text model does not hold, read from the model through the program's API
-//! after a run (`checks/convert_extra.py`, task A3, CONVERTER_PLAN.md "API extra"). `osab import --extra` gives
+//! after a run. `osab import --extra` gives
 //! it to the import, which uses it where the text alone would leave something out:
 //!
 //! - **automatic lateral loads** of a pattern whose code OSAB does not build: the generated loads become user
@@ -184,7 +184,7 @@ impl Extra {
     }
 
     /// Names as the text reader gives them: without spaces before or after (the program's API returns some
-    /// with trailing spaces, measured 2026-11-27: diaphragm names of a real model's generated loads).
+    /// with trailing spaces).
     fn trim_names(&mut self) {
         let trim = |s: &mut String| {
             let t = s.trim();

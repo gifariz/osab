@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::model::{AreaCardinal, EndOffsets, FloorMesh, MeshSetting, OutputStations};
+use osab_solver::model::{
+    AreaCardinal, EndOffsets, FloorMesh, MeshSetting, OneSided, OutputStations,
+};
 use osab_solver::{Id, Model};
 
 pub(super) use super::super::objects::flat;
 use super::prepare::fixed;
 use super::{number, yes, Rows, DOFS};
+use crate::core::spring_sides::{point_side, spaced_option};
 use crate::etabs::labels::frame_prefix;
 use crate::report::Report;
 
@@ -122,7 +125,7 @@ pub(super) fn connectivity(
                 ("Angle", number(f.angle)),
             ]);
         }
-        // Output stations; none given: the program's default.
+        // Output stations (the prepared model gives every frame with a section its own or OSAB's default).
         match f.output_stations {
             Some(OutputStations::MaxSpacing(d)) => frame_stations.push(vec![
                 ("UniqueName", f.id.0.clone()),
@@ -148,8 +151,8 @@ pub(super) fn connectivity(
                 ("Angle", number(a.angle)),
             ]);
         }
-        // Four corners a row; more continue on rows with the same name. The wall table names it `UniqueName`
-        // (measured 2026-11-21: with "Unique Name" the program skips the wall), the others "Unique Name".
+        // Four corners a row; more continue on rows with the same name. The wall table names it `UniqueName`,
+        // the others "Unique Name".
         let name = if !a.section.0.is_empty() && walled.contains(&a.section) {
             "UniqueName"
         } else {
@@ -163,8 +166,7 @@ pub(super) fn connectivity(
             }
             rows.push(r);
         }
-        // An opening is a floor object with no property, of type Opening (the program's own rows, measured
-        // 2026-11-22 with checks/safe_opening_text.cs).
+        // An opening is a floor object with no property, of type Opening (the program's own rows).
         let target = if a.opening {
             &mut floors
         } else if a.section.0.is_empty() {
@@ -242,7 +244,7 @@ pub(super) fn connectivity(
             .to_string(),
         )];
         // OSAB's floor mesh is localized and merges joints (the import's reading); the program warns of a
-        // Rectangular row without the two fields (measured 2026-11-21).
+        // Rectangular row without the two fields.
         if s.floor == FloorMesh::Rectangular {
             r.push(("Use Localized Meshing", "Yes".into()));
             r.push(("Merge Joints", "Yes".into()));
@@ -282,14 +284,15 @@ pub(super) fn springs(m: &Model) -> Springs {
     // Springs: point spring properties one per distinct stiffness (`SP1`, ...), with the program's spellings and
     // every field written (its text leaves nothing out).
     let (mut point_props, mut joint_springs) = (Rows::new(), Rows::new());
-    let mut named: Vec<([f64; 6], String)> = Vec::new();
+    let mut named: Vec<([f64; 6], Option<OneSided>, String)> = Vec::new();
     for s in &m.springs {
         let k = s.as_array();
-        let name = match named.iter().find(|n| n.0 == k) {
-            Some(n) => n.1.clone(),
+        let side = point_side(s).unwrap_or_default();
+        let name = match named.iter().find(|n| n.0 == k && n.1 == side) {
+            Some(n) => n.2.clone(),
             None => {
                 let name = format!("SP{}", named.len() + 1);
-                named.push((k, name.clone()));
+                named.push((k, side, name.clone()));
                 let mut r = vec![("Name", name.clone())];
                 for (key, v) in [
                     "Stiffness UX",
@@ -305,7 +308,10 @@ pub(super) fn springs(m: &Model) -> Springs {
                     r.push((key, number(v)));
                 }
                 r.push(("Nonlinearity Specification", "Quick".into()));
-                r.push(("Nonlinear Option", "None (Linear)".into()));
+                r.push((
+                    "Nonlinear Option",
+                    side.map_or("None (Linear)", spaced_option).into(),
+                ));
                 point_props.push(r);
                 name
             }
@@ -319,7 +325,14 @@ pub(super) fn springs(m: &Model) -> Springs {
             ("Stiffness Option", "User".into()),
             ("Vertical Stffness", number(p.u2)),
             ("Rotational Stffness", number(p.r1)),
-            ("Nonlinear Option", "None (Linear)".into()),
+            (
+                "Nonlinear Option",
+                p.one_sided
+                    .get("u2")
+                    .copied()
+                    .map_or("None (Linear)", spaced_option)
+                    .into(),
+            ),
         ]);
     }
     let mut frame_springs = Rows::new();
@@ -339,7 +352,14 @@ pub(super) fn springs(m: &Model) -> Springs {
             ("Stiffnes U1", number(p.u1)),
             ("Stiffnes U2", number(p.u2)),
             ("Stiffnes U3", number(p.u3)),
-            ("Nonlinear Option for U3", "None".into()),
+            (
+                "Nonlinear Option for U3",
+                p.one_sided
+                    .get("u3")
+                    .copied()
+                    .map_or("None", spaced_option)
+                    .into(),
+            ),
         ]);
     }
     let mut area_springs = Rows::new();

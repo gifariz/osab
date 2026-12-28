@@ -16,7 +16,7 @@ const PRESENT: [string, Key][] = [["joint", "ex.joints"], ...TYPE_KEYS, ["link",
 
 const GENERAL_GROUPS: [Key, GeneralItem[]][] = [
   ["vo.effects", ["shrink", "fill", "extrudeFrames", "extrudeAreas"]],
-  ["vo.other", ["supports", "diaphragms", "grid", "mesh"]],
+  ["vo.other", ["supports", "diaphragms", "grid", "mesh", "userMesh"]],
 ];
 const KIND_TITLE: Record<ObjectKind, Key> = { joint: "ex.joints", frame: "ex.frames", area: "ex.areas", link: "ex.links" };
 

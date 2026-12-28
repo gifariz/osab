@@ -6,8 +6,9 @@
 //!     prepare        the model as a run analyses it (fitted loads, checks, patterns, orientation)
 //!     Setup::build   the structure (joints, elements, equations) and its stiffness, the cases to run,
 //!                    the stations
-//!     solve_setup    the memory plan; the stiffness factorized; P-Delta; the centres of the diaphragms;
-//!                    the modal case
+//!     solve_setup    the memory plan; the stiffness factorized; P-Delta (from loads: its load solved by
+//!                    the nonlinear loop, then the stiffness at its end factorized for every case); the
+//!                    centres of the diaphragms; the modal case
 //!       case_results the response spectrum cases, then the load cases and combinations, a batch at a
 //!                    time, each case handed on as soon as it is known
 //! ```
@@ -16,8 +17,10 @@
 //! displacements instead of solving. Results worked out later, kind by kind, use the run's set-up without a
 //! solve (`context.rs`); `estimate.rs` gives the memory a run needs before it starts.
 
+pub(crate) mod case_log;
 pub(crate) mod context;
 pub(crate) mod estimate;
+pub(crate) mod history_together;
 pub mod memory;
 pub mod options;
 pub(crate) mod plan;
@@ -33,10 +36,10 @@ use crate::dof::NDF;
 use crate::elements::Props;
 use crate::later::RunState;
 use crate::memory::Plan;
-use crate::model::{Id, LoadCase, Model, PDeltaMethod};
+use crate::model::{Id, LoadCase, ModalCase, Model, PDeltaMethod};
 use crate::prepare::prepare;
 use crate::recovery::{Recover, RecoveryPlan};
-use crate::results::{CaseResults, DiaphragmCentre, Instability, ModalResults, Results};
+use crate::results::{CaseResults, DiaphragmCentre, Instability, Results};
 use crate::timing::Clock;
 use crate::Error;
 use plan::memory_plan;
@@ -86,12 +89,67 @@ pub fn analyze_each(
 }
 
 /// [`analyze_each`] with its own run options (threads, memory, the kinds of results worked out at the run).
+///
+/// The cases this version does not analyse ([`not_analysed`]) are left out with the combinations that use
+/// them, and named in `failed`; the other cases run.
 pub fn analyze_with(
     model: &Model,
     options: &crate::RunOptions,
     out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
 ) -> Result<Results, Error> {
+    leaving_out_not_analysed(model, |m| analyze_linear(m, options, out))
+}
+
+/// The cases a run of this version does not analyse yet, with why, in the model's order (none in this version:
+/// every case of a valid model is analysed). Cases set not to run are not listed.
+pub fn not_analysed(_model: &Model) -> Vec<crate::results::FailedCase> {
+    Vec::new()
+}
+
+/// Runs `run` on the model with the cases this version does not analyse ([`not_analysed`]) set not to run
+/// (so the combinations that use them are left out too), then names those cases in `failed` and in a
+/// warning. A model with none runs as it is.
+pub fn leaving_out_not_analysed(
+    model: &Model,
+    run: impl FnOnce(&Model) -> Result<Results, Error>,
+) -> Result<Results, Error> {
+    let left = not_analysed(model);
+    if left.is_empty() {
+        return run(model);
+    }
+    let mut rest = model.clone();
+    rest.not_run.extend(left.iter().map(|f| f.case.clone()));
+    let ids: Vec<String> = left.iter().map(|f| f.case.to_string()).collect();
+    // Nothing else to run: say why rather than that every case is set not to run.
+    if rest.validate().is_ok() && rest.for_run().is_err() {
+        return Err(Error::Invalid(format!(
+            "load case {}: {}; the model has no other case to run",
+            left[0].case, left[0].reason
+        )));
+    }
+    let mut results = run(&rest)?;
+    results.notes.insert(
+        0,
+        format!(
+            "Warning: cases not analysed in this version (cases on a nonlinear case's stiffness): {}. \
+             They have no results; the other cases were \
+             analysed without them (the combinations that use them are left out, see below)",
+            ids.join(", ")
+        ),
+    );
+    results.failed.extend(left);
+    Ok(results)
+}
+
+/// [`analyze_with`] for a model whose cases this version analyses (a failed modal case is still handled
+/// here).
+fn analyze_linear(
+    model: &Model,
+    options: &crate::RunOptions,
+    out: &mut dyn FnMut(CaseResults) -> Result<(), Error>,
+) -> Result<Results, Error> {
     require_linear_cases(model)?;
+    require_built_case_set(model)?;
     let mut modal_failed = None;
     let first = analyze_run(model, options, out, &mut modal_failed);
     // A failed modal case: run again without it. The modal case comes before any case is handed on, so
@@ -133,23 +191,103 @@ pub(crate) fn require_linear_cases(model: &Model) -> Result<(), Error> {
     Ok(())
 }
 
+/// Stops a run given a field of the case set the run does not analyse yet: a
+/// first modal case on a nonlinear case's end tangent when a load needs periods (they come from the first
+/// modal case before any load case runs), a spectrum case on a modal case on an end tangent.
+pub(crate) fn require_built_case_set(model: &Model) -> Result<(), Error> {
+    let periods = crate::wind::needs_modes(model) || crate::seismic::needs_modes(model);
+    let what = if let Some(mc) = model
+        .first_modal()
+        .filter(|mc| mc.stiffness_from.is_some() && periods)
+    {
+        Some(format!(
+            "modal case {}: a first modal case on a nonlinear case's end tangent while a load needs periods \
+             from the modes (put a modal case on the model's stiffness first)",
+            mc.id
+        ))
+    } else {
+        model
+            .spectrum_cases
+            .iter()
+            .find(|c| {
+                model.modal_of(c).is_some_and(|mc| {
+                    mc.stiffness_from
+                        .as_ref()
+                        .is_some_and(|id| !model.is_cracked(id))
+                })
+            })
+            .map(|c| {
+                format!(
+                    "spectrum case {}: a spectrum case on a modal case on a nonlinear case's end tangent",
+                    c.id
+                )
+            })
+            .or_else(|| {
+                model
+                    .history_cases
+                    .iter()
+                    .find(|c| {
+                        c.kind == crate::model::history::HistoryType::Modal
+                            && c.uses_modal()
+                            && match &c.modal {
+                                Some(id) => model.modal_case(id),
+                                None => model.first_modal(),
+                            }
+                            .is_some_and(|mc| mc.stiffness_from.is_some())
+                    })
+                    .map(|c| {
+                        format!(
+                            "history case {}: a history case on a modal case on a nonlinear case's end tangent",
+                            c.id
+                        )
+                    })
+            })
+    };
+    match what {
+        Some(what) => Err(Error::Invalid(format!(
+            "{what} is not analysed in this version yet"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The first cracked load case a linear run of `model` would solve with its other cases: one that runs and is
 /// not solved apart. Unlike [`Model::runs_a_cracked_case`], cases solved apart (`run_apart`, where the
 /// engine's cracked-floor run puts each cracked case it solves itself) do not count.
 fn cracked_case_in_linear_run(model: &Model) -> Option<&LoadCase> {
+    let named = model.named_by_running();
     model.load_cases.iter().find(|case| {
         case.cracked.is_some()
-            && !model.not_run.contains(&case.id)
+            && (!model.not_run.contains(&case.id) || named.contains(&case.id))
             && !model.run_apart.contains(&case.id)
     })
 }
 
+/// The model a run went on with after `case` failed (a name in the results' `failed`): after the modal case
+/// failed, [`without_modal`]; any other case (one this version does not analyse, see [`not_analysed`]) set
+/// not to run. Results worked out later from such a run's results are worked out on this model.
+pub fn without_failed(model: &Model, case: &Id) -> Model {
+    if model.is_modal(case) {
+        return without_modal(model, case);
+    }
+    let mut rest = model.clone();
+    if !rest.not_run.contains(case) {
+        rest.not_run.push(case.clone());
+    }
+    rest
+}
+
 /// The model a run goes on with after its modal case `case` failed (see [`analyze_each`]): that case and
-/// the response spectrum cases set not to run, which also leaves out the combinations that need them.
+/// the response spectrum cases on it set not to run, which also leaves out the combinations that need them.
 /// Results worked out later from such a run's results are worked out on this model.
 pub fn without_modal(model: &Model, case: &Id) -> Model {
     let mut rest = model.clone();
-    let spectrum: Vec<Id> = rest.spectrum_cases.iter().map(|c| c.id.clone()).collect();
+    let spectrum: Vec<Id> = rest
+        .spectrum_cases
+        .iter()
+        .filter(|c| rest.modal_of(c).is_some_and(|mc| &mc.id == case))
+        .map(|c| c.id.clone())
+        .collect();
     for id in std::iter::once(case.clone()).chain(spectrum) {
         if !rest.not_run.contains(&id) {
             rest.not_run.push(id);
@@ -197,7 +335,9 @@ pub(crate) fn solve_setup(
     mut recovery: Option<&mut Option<RecoveryPlan>>,
 ) -> Result<Results, Error> {
     let model = setup.structure.model;
-    let (estimate, plan_note) = memory_plan(model, &setup.structure, options, &setup.points)?;
+    let (estimate, plan_note) = memory_plan(model, &setup.structure, options)?;
+    let log = setup.structure.log.clone();
+    log.header(&setup.structure, &estimate);
     let plan = estimate.plan;
     // The factorizations use the plan's threads; the results do not depend on them.
     setup.structure.resources.factor_cap = crate::Setting::Value(plan.threads);
@@ -211,15 +351,34 @@ pub(crate) fn solve_setup(
     let mut mass_springs = vec![[0.0f64; NDF]; setup.n_nodes];
     // What results worked out later need from the run's factorizations and solves (see `crate::later`).
     let mut run_state = crate::later::RunState::default();
-    let (factor, instabilities, diaphragm_centers, modal) = {
+    let (factor, mended, instabilities, diaphragm_centers, first, other_modal) = {
         let structure = &mut setup.structure;
         let mut system = setup
             .stiffness
             .factorize(structure, &mut run_state, &mut notes, clock)?;
+        log.phase(|| "the stiffness factorized".into());
+        log.factor(structure, "the stiffness", &system.factor, system.mended());
         // With P-Delta from loads the centres of rigidity come from the first-order stiffness, before
         // P-Delta changes it; otherwise from the final stiffness, below.
         let mut rigidity = (structure.pd_method == PDeltaMethod::Loads)
             .then(|| centres_of_rigidity(structure, setup.n_nodes, &system.factor));
+        // Unstressed modal cases under P-Delta from loads: on this first-order factor, before P-Delta replaces
+        // it. P-Delta from the mass stays in an unstressed case.
+        let p_delta = structure.pd_method == PDeltaMethod::Loads;
+        let early = |mc: &ModalCase| p_delta && !mc.stiffness.is_model();
+        let early_runs = if model.modal_cases().iter().any(early) {
+            modal::run_selected(
+                structure,
+                &mut system,
+                setup.inactive,
+                &early,
+                modal_failed,
+                &mut notes,
+                clock,
+            )?
+        } else {
+            Vec::new()
+        };
         pdelta::run(
             structure,
             &mut setup.stiffness,
@@ -227,10 +386,20 @@ pub(crate) fn solve_setup(
             setup.n_nodes,
             setup.inactive,
             &mut mass_springs,
+            &mut setup.first_order,
             &mut run_state,
             &mut notes,
             clock,
         )?;
+        if structure.pd_method != PDeltaMethod::None {
+            log.phase(|| "P-Delta".into());
+            log.factor(
+                structure,
+                "the stiffness with P-Delta",
+                &system.factor,
+                system.mended(),
+            );
+        }
         let instabilities = system.instabilities(structure, &mut notes);
         let rigidity = rigidity
             .take()
@@ -238,15 +407,40 @@ pub(crate) fn solve_setup(
         let diaphragm_centers =
             crate::diaphragm::centres(model, &structure.groups, &structure.masses, &rigidity);
         clock.lap("analysis: diaphragm centres");
-        let modal = modal::run(
+        // The modal cases on the model's stiffness, on the same factor.
+        let late_runs = modal::run_selected(
             structure,
             &mut system,
             setup.inactive,
+            // Those on an end tangent run after the load cases.
+            &|mc| !early(mc) && mc.stiffness_from.is_none(),
             modal_failed,
             &mut notes,
             clock,
         )?;
-        (system.factor, instabilities, diaphragm_centers, modal)
+        if !model.modal_cases().is_empty() {
+            log.phase(|| "modal cases".into());
+        }
+        let mut other_modal = early_runs;
+        other_modal.extend(late_runs);
+        let at = |id: &Id| model.modal_cases().iter().position(|mc| &mc.id == id);
+        other_modal.sort_by_key(|o| at(&o.id));
+        // The first (default) modal case apart from the others.
+        let first = match other_modal.first() {
+            Some(o) if model.first_modal().is_some_and(|mc| mc.id == o.id) => {
+                Some(other_modal.remove(0))
+            }
+            _ => None,
+        };
+        let mended = system.mended_equations();
+        (
+            system.factor,
+            mended,
+            instabilities,
+            diaphragm_centers,
+            first,
+            other_modal,
+        )
     };
     // A batch of cases at a time: their loads, one solve for all of them, then each case's forces,
     // handed on in order (combinations with a maximum and a minimum once their parts are known).
@@ -257,14 +451,22 @@ pub(crate) fn solve_setup(
         &mut notes,
         recovery.as_deref_mut(),
     );
+    // Each case's line in the log once its last results have been handed on.
+    let mut lines = case_log::CaseLines::default();
+    let mut logged = |case: CaseResults| -> Result<(), Error> {
+        lines.take(&log, model, &case);
+        out(case)
+    };
     let result = case_results(
         setup,
         &recover,
         CaseState {
             displacements: Displacements::Solve(&factor),
+            mended,
             instabilities,
             diaphragm_centers,
-            modal,
+            first,
+            other_modal,
             run_state,
         },
         &plan,
@@ -272,10 +474,11 @@ pub(crate) fn solve_setup(
         modal_failed,
         notes,
         clock,
-        out,
+        &mut logged,
     );
+    lines.end(&log, model);
     if let Some(recovery) = recovery {
-        *recovery = Some(recover.plan);
+        *recovery = recover.into_plan();
     }
     result
 }
@@ -285,12 +488,16 @@ pub(crate) fn solve_setup(
 struct CaseState<'a> {
     /// Solved with the factorized stiffness, or read from a replay's stored values.
     displacements: Displacements<'a>,
+    /// The equations mended in the factorized stiffness (nonlinear static cases name them on lift-off).
+    mended: Vec<usize>,
     /// The joints and directions the factorization found without stiffness.
     instabilities: Vec<Instability>,
     /// The diaphragms' centres of mass and of rigidity.
     diaphragm_centers: Vec<DiaphragmCentre>,
-    /// The modal case's results, if the model has one.
-    modal: Option<ModalResults>,
+    /// The first (default) modal case's run, if it ran before the load cases.
+    first: Option<modal::OtherModal>,
+    /// The other modal cases' (see [`modal::OtherModal`]).
+    other_modal: Vec<modal::OtherModal>,
     /// What results worked out later need from the run (see `crate::later`).
     run_state: RunState,
 }
@@ -314,9 +521,11 @@ fn case_results(
     let model = structure.model;
     let CaseState {
         displacements,
+        mended,
         instabilities,
         diaphragm_centers,
-        modal,
+        mut first,
+        mut other_modal,
         mut run_state,
     } = state;
     // Results are handed on under the ids they are shown with: a step of a multi-step case or combination
@@ -328,31 +537,51 @@ fn case_results(
             Ok(())
         }
     };
-    // Each mode's motion at the diaphragms' centres of mass (its shape, signed).
-    let modal = modal.map(|mut modal| {
-        for mode in &mut modal.modes {
+    // Each mode's motion at the diaphragms' centres of mass (its shape, signed), on the modal case's own plan
+    // when it has a mass source of its own, else the run's.
+    let cm_motion = |other: &mut modal::OtherModal| {
+        let plan = other.cm_plan.as_ref().unwrap_or(&structure.cm_plan);
+        for mode in other.results.iter_mut().flat_map(|m| &mut m.modes) {
             let shape: Vec<f64> = mode
                 .shape
                 .iter()
                 .flat_map(|joint| joint.values.as_array())
                 .collect();
-            mode.diaphragm_cm = structure.cm_plan.motion(model, &shape);
+            mode.diaphragm_cm = plan.motion(model, &shape);
         }
-        modal
-    });
+    };
+    first.iter_mut().for_each(cm_motion);
+    other_modal.iter_mut().for_each(cm_motion);
     // Per spectrum case with an eccentricity: the displacements under its torques (for results worked out
     // later).
     let mut torques: Vec<(Id, Vec<f64>)> = Vec::new();
     let props: Vec<Props> = structure.frames.iter().map(|e| e.props.clone()).collect();
+    let replay = matches!(displacements, Displacements::Stored(_));
     let order = combine::Order::with_memory(
         model,
         &props,
-        &setup.points,
+        &structure.stations,
         plan.part_allowance,
         &options.memory,
+        options.resources,
+        replay,
     );
     let mut cases = Cases {
+        end_points: options
+            .history_sink
+            .as_ref()
+            .and_then(|sink| sink.end_points()),
         displacements,
+        blocks: &setup.stiffness.blocks,
+        mended: &mended,
+        first_order: setup.first_order.as_ref(),
+        unstressed: match structure.pd_method {
+            PDeltaMethod::None | PDeltaMethod::Mass => None,
+            PDeltaMethod::Loads => setup
+                .first_order
+                .as_ref()
+                .map(|f| crate::cases::Unstressed { own: &f.blocks[..] }),
+        },
         recover,
         n_nodes: setup.n_nodes,
         inactive: setup.inactive,
@@ -360,9 +589,75 @@ fn case_results(
         out: &mut shown,
         notes: &mut notes,
         clock,
+        buckled: Vec::new(),
     };
-    cases.spectrum(modal.as_ref(), modal_failed, &mut torques)?;
-    cases.linear(&setup.linear, &modal, &mut run_state, plan)?;
+    let history_waits_for_static =
+        |hc: &crate::model::history::HistoryCase| plan::waits_for_static(model, hc);
+    let woodbury_limit = plan.woodbury_limit;
+    let mut skipped_histories = std::collections::HashMap::new();
+    // History cases that do not depend on a nonlinear static case run first (nothing waits behind them).
+    if model
+        .history_cases
+        .iter()
+        .any(|hc| !history_waits_for_static(hc))
+    {
+        let none = std::collections::HashMap::new();
+        cases.history(
+            first.as_ref(),
+            &other_modal,
+            woodbury_limit,
+            plan.history_limit,
+            options.history_sink.as_deref(),
+            &options.stop,
+            &|hc| !history_waits_for_static(hc),
+            &none,
+            &skipped_histories,
+        )?;
+    }
+    cases.spectrum(first.as_ref(), &other_modal, modal_failed, &mut torques)?;
+    let mut tangent_modal = Vec::new();
+    let mut continued_histories = std::collections::HashMap::new();
+    let mut failed = Vec::new();
+    cases.linear(
+        &setup.linear,
+        first.as_ref().and_then(|f| f.results.as_ref()),
+        &mut run_state,
+        plan,
+        &mut tangent_modal,
+        &mut continued_histories,
+        &mut skipped_histories,
+        &mut failed,
+    )?;
+    // Merge modal cases on an end tangent before running direct histories that depend on static cases
+    // (via `continue_from` or via modal damping on an end-tangent modal case).
+    if !tangent_modal.is_empty() {
+        tangent_modal.iter_mut().for_each(cm_motion);
+        if let Some(i) = tangent_modal
+            .iter()
+            .position(|o| model.first_modal().is_some_and(|mc| mc.id == o.id))
+        {
+            first = Some(tangent_modal.remove(i));
+        }
+        other_modal.extend(tangent_modal);
+        let at = |id: &Id| model.modal_cases().iter().position(|mc| &mc.id == id);
+        other_modal.sort_by_key(|o| at(&o.id));
+    }
+    if model.history_cases.iter().any(&history_waits_for_static) {
+        cases.history(
+            first.as_ref(),
+            &other_modal,
+            woodbury_limit,
+            plan.history_limit,
+            options.history_sink.as_deref(),
+            &options.stop,
+            &history_waits_for_static,
+            &continued_histories,
+            &skipped_histories,
+        )?;
+    }
+    // The combinations of history cases alone (or waiting on deferred histories) flush now.
+    cases.order.flush(cases.out)?;
+    let buckling = cases.buckling(&mut failed)?;
     assert!(cases.order.done(), "every case and combination handed on");
     // The piers' and spandrels' cut sections, when the model has any.
     let (pier_sections, spandrel_sections) = recover
@@ -376,19 +671,24 @@ fn case_results(
         units: model.units.clone(),
         notes,
         instabilities,
-        failed: Vec::new(),
+        failed,
         cases: Vec::new(),
         mesh: None,
-        modal,
+        modal: first.and_then(|f| f.results),
+        other_modal: other_modal.into_iter().filter_map(|o| o.results).collect(),
         diaphragm_centers,
         pier_sections,
         spandrel_sections,
         slab_design: Vec::new(),
         beam_design: Vec::new(),
+        case_steps: Vec::new(),
+        buckling,
         // Kept only when results worked out later need something from the run.
         run_state: (!run_state.u.is_empty()
             || !run_state.plated.is_empty()
-            || !run_state.modes.is_empty())
+            || !run_state.modes.is_empty()
+            || !run_state.levels.is_empty()
+            || !run_state.named.is_empty())
         .then_some(run_state),
         torques,
     })

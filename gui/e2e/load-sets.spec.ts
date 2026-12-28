@@ -1,5 +1,5 @@
 // Shell load sets by clicking: B57 is opened without its floor's area loads (SDL 1.5, Live 2.0 kN/m² down);
-// Define > Shell Load Sets makes a set with those pressures, Assign > Shell Load Set gives it to the floor, and
+// Define > Area Load Sets makes a set with those pressures, Assign > Area Assignments > Area Load Set gives it to the floor, and
 // every benchmark value of B57 is matched again. The loads view shows the set's pressures by name.
 
 import { expect, test } from "@playwright/test";
@@ -13,7 +13,7 @@ test("a shell load set entered in the windows gives B57's reference results", as
   for (const p of plain.load_patterns) delete p.area_loads;
   await page.evaluate((m) => window.__osab!.open(m, "b57-sets.json"), plain);
 
-  await menu(page, "Define", "Shell Load Sets");
+  await menu(page, "Define", "Area Load Sets");
   const dlg = page.getByRole("dialog");
   await dlg.getByLabel("Name", { exact: true }).fill("OFFICE");
   await dlg.getByLabel("Load pattern 1", { exact: true }).selectOption("SDL");
@@ -30,7 +30,7 @@ test("a shell load set entered in the windows gives B57's reference results", as
   // Select the floor and give it the set.
   const floor = await page.evaluate(() => window.__osab!.state().model.areas[0].id);
   await page.evaluate((id) => window.__osab!.state().select([{ kind: "area", id }], "replace"), floor);
-  await menu(page, "Assign", "Shell Load Set");
+  await menu(page, "Assign", "Area Load Set");
   await dlg.getByLabel("Load set", { exact: true }).selectOption("OFFICE");
   await dlg.getByRole("button", { name: "OK", exact: true }).click();
   expect(await page.evaluate(() => window.__osab!.state().model.areas[0].load_set)).toBe("OFFICE");

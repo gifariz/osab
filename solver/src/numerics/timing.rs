@@ -161,6 +161,44 @@ impl Drop for Span {
     }
 }
 
+/// Adds `seconds` to the phase `name` while recording (a phase measured elsewhere, e.g. the parts of a
+/// history case from its own stopwatches). Nested in the phase that holds it, as a [`Span`] is.
+pub fn phase(name: &str, seconds: f64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    add(name, seconds);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (name, seconds);
+}
+
+/// A stopwatch for summing the time of a part of a loop: [`Watch::start`] reads the clock, [`Watch::seconds`]
+/// gives the time since. The browser build has no clock: there it reads nothing and gives 0.
+#[derive(Clone, Copy)]
+pub struct Watch {
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
+}
+
+impl Watch {
+    pub fn start() -> Watch {
+        Watch {
+            #[cfg(not(target_arch = "wasm32"))]
+            start: std::time::Instant::now(),
+        }
+    }
+
+    /// The seconds since [`Watch::start`].
+    pub fn seconds(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.start.elapsed().as_secs_f64()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0.0
+        }
+    }
+}
+
 impl Default for Clock {
     fn default() -> Self {
         Self::new()
@@ -231,5 +269,23 @@ mod tests {
         assert!(matches!(&lines[1], Line::Phase { name, count: 1, .. } if name == "b"));
         assert_eq!(lines[2], Line::Note("n = 3".into()));
         assert!(take().is_empty());
+    }
+
+    #[test]
+    fn measured_phases_add_up_by_name_and_only_while_recording() {
+        phase("ignored", 1.0);
+        record();
+        phase("history: solves", 0.25);
+        phase("history: solves", 0.5);
+        let lines = take();
+        assert_eq!(
+            lines,
+            vec![Line::Phase {
+                name: "history: solves".into(),
+                seconds: 0.75,
+                count: 2
+            }]
+        );
+        assert!(Watch::start().seconds() >= 0.0);
     }
 }

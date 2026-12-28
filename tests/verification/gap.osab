@@ -1,0 +1,36 @@
+{
+ "version": 5,
+ "title": "Cantilever, a gap closes under the tip",
+ "units": {"force": "kN", "length": "m"},
+ "materials": [
+  {"id": "S", "E": 200000000.0, "nu": 0.3}
+ ],
+ "sections": [
+  {"id": "B", "A": 0.01, "I22": 4.5e-05, "I33": 4.5e-05, "J": 1e-05}
+ ],
+ "link_properties": [
+  {"id": "GAP", "stiffness": {"U1": 0.0}, "nonlinear": {"U1": {"law": "gap", "stiffness": 3000.0, "opening": 0.01}}}
+ ],
+ "nodes": [
+  {"id": "1", "x": 0.0, "y": 0.0, "z": 1.0},
+  {"id": "2", "x": 3.0, "y": 0.0, "z": 1.0},
+  {"id": "3", "x": 3.0, "y": 0.0, "z": 0.0}
+ ],
+ "supports": [
+  {"node": "1", "fix": "fixed"},
+  {"node": "2", "fix": ["uy", "rx", "rz"]},
+  {"node": "3", "fix": "fixed"}
+ ],
+ "frames": [
+  {"id": "B", "type": "frame", "nodes": ["1", "2"], "material": "S", "section": "B"}
+ ],
+ "links": [
+  {"id": "G", "type": "linear", "nodes": ["3", "2"], "property": "GAP"}
+ ],
+ "load_patterns": [
+  {"id": "P", "node_loads": [{"node": "2", "fz": -20.0}]}
+ ],
+ "load_cases": [
+  {"id": "PUSH", "loads": [{"pattern": "P"}], "nonlinear": {"save": {"min_steps": 3}, "events": "on"}}
+ ]
+}

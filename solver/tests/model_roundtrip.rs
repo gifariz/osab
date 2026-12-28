@@ -45,3 +45,88 @@ fn the_first_error_follows_the_validation_order() {
     m.frames[0].material = material;
     assert_eq!(first(&m), "support: unknown node missing");
 }
+
+#[test]
+fn all_benchmarks_keep_their_material_bytes() {
+    let mut count = 0;
+    for d in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/benchmarks")).unwrap()
+    {
+        let file = d.unwrap().path().join("model.json");
+        if !file.is_file() {
+            continue;
+        }
+        // Drawn polygons are validated as elements only after meshing.
+        let m: Model = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        m.check_format().unwrap();
+        assert!(m.materials.iter().all(|m| m.nonlinear.is_none()));
+        let bytes = model_to_json(&m);
+        let again: Model = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(model_to_json(&again), bytes, "{}", file.display());
+        assert!(serde_json::to_value(&again.materials)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("nonlinear").is_none()));
+        count += 1;
+    }
+    eprintln!("{count} benchmark files");
+    assert!(count >= 79);
+}
+
+#[test]
+fn format_five_signed_material_curves_and_refusals() {
+    use serde_json::{json, Value};
+    let mut m: Value = serde_json::from_str(include_str!(
+        "../../tests/benchmarks/b01_cantilever_tip_load/model.json"
+    ))
+    .unwrap();
+    let original = Model::from_json(&m.to_string()).unwrap();
+    m["limit_states"] = json!([{"id":"IO"},{"id":"CP"}]);
+    m["materials"][0]["type"] = json!("steel");
+    m["materials"][0]["nonlinear"] = json!({"points":[[-0.002,-400000.0],[0.0,0.0],[0.002,400000.0]],
+        "from":{"curve":"bilinear","fy":123,"metadata":[true,"test"]},"hysteresis":"pivot",
+        "pivot":{"alpha1":10.0,"alpha2":10.0,"beta1":0.7,"beta2":0.7,"eta":0.0},
+        "limits":{"IO":{"compression":-0.005,"tension":0.01},"CP":{"compression":-0.02}}});
+    let refuse = |v: &Value, why: &str| {
+        let err = Model::from_json(&v.to_string()).unwrap_err().to_string();
+        assert!(err.contains(why), "{err} expected {why}");
+    };
+    refuse(&m, "format 5");
+    m["version"] = json!(5);
+    let model = Model::from_json(&m.to_string()).unwrap();
+    assert_eq!(model.format_needed(), 5);
+    assert_eq!(
+        serde_json::to_value(&model).unwrap()["materials"],
+        m["materials"]
+    );
+    let bytes = model_to_json(&model);
+    assert_eq!(model_to_json(&Model::from_json(&bytes).unwrap()), bytes);
+    for (key, val, why) in [
+        ("points", json!([[0, 0], [1, 1]]), "both sides"),
+        ("points", json!([[-1, -1], [0, 1], [1, 1]]), "(0, 0)"),
+        ("points", json!([[-1, -1], [1, 1]]), "zero"),
+        ("hysteresis", json!("concrete"), "concrete"),
+        ("hysteresis", json!("degrading"), "degrading"),
+        ("hysteresis", json!("BRB"), "BRB"),
+        ("energy_factor", json!(1), "energy_factor"),
+        ("limits", json!({"IO":{"compression":0.1}}), "IO"),
+        (
+            "pivot",
+            json!({"alpha1":10,"alpha2":10,"beta1":0.7,"beta2":0.7,"eta":0.2}),
+            "eta",
+        ),
+    ] {
+        let mut bad = m.clone();
+        bad["materials"][0]["nonlinear"][key] = val;
+        refuse(&bad, why);
+    }
+    m["materials"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("nonlinear");
+    assert_eq!(
+        Model::from_json(&m.to_string()).unwrap().format_needed(),
+        original.format_needed()
+    );
+}

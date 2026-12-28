@@ -4,14 +4,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use osab_solver::axes::{area_axes, local_axes, Vec3};
+use osab_solver::axes::{add, area_axes, dot, local_axes, scale, sub, Vec3};
 use osab_solver::model::{
     AreaCardinal, AreaLoad, AreaMesh, AreaMeshWord, AreaPropertyType, Dimension, EndOffsets, Fix,
-    FloorMesh, FrameKind, FrameLoad, JointMass, LoadDir, MaterialType, MeshSetting, MeshSettings,
-    MeshWord, Nonprismatic, NonprismaticSegment, PatternType, Release, ShellType, SlabType, Story,
-    Support, DOF_NAMES,
+    FloorMesh, FrameKind, FrameLoad, JointMass, LoadDir, MaterialPivot, MaterialRule, MaterialType,
+    Measure, MeshSetting, MeshSettings, MeshWord, Nonprismatic, NonprismaticSegment, PatternType,
+    Release, ShellType, SlabType, Story, Support, DOF_NAMES,
 };
-use osab_solver::model::{AutoLoad, MassLoad, ModalType, PDeltaMethod, WindPoint, WindSemiRigid};
+use osab_solver::model::{
+    AutoLoad, LoadPattern, MassLoad, ModalType, PDeltaMethod, WindPoint, WindSemiRigid,
+};
 use osab_solver::seismic::PeriodKind;
 use osab_solver::{Id, Model};
 use serde_json::{json, Value};
@@ -19,8 +21,11 @@ use serde_json::{json, Value};
 use super::super::labels::{self, area_prefix, frame_prefix, Given};
 use super::WRITTEN;
 use crate::core::export_prep::{
-    cases_into_patterns, keep_fields, reason, self_weight_as_modifiers, springs,
+    cases_into_patterns, drawing_only_offsets, keep_fields, object_frame_mass, reason,
+    self_weight_as_modifiers, springs,
 };
+use crate::core::spring_sides::point_side;
+use crate::core::stages::{is_all_objects_group, name_for_listed_all, rename_group_in_stages};
 use crate::report::Report;
 use crate::units::Units;
 use crate::ExportOptions;
@@ -55,7 +60,9 @@ fn pos(m: &Model) -> HashMap<Id, Vec3> {
 /// The model the exporter writes, its labels (index-aligned) and the report so far.
 pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Given, Report) {
     let mut report = Report::default();
-    let (mut m, reversed) = model.oriented();
+    // Cracking marks as file format 4 has them (an older file's unmarked floors and beams marked considered).
+    let (mut m, reversed) = model.with_explicit_cracking().oriented();
+    crate::fill_output_stations(&mut m);
     let mut given = match &opts.labels {
         Some(g)
             if g.nodes.len() == m.nodes.len()
@@ -79,8 +86,92 @@ pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Given, Report) {
         ));
     }
     units(&m, &mut report);
+    let has_fiber_walls = m.areas.iter().any(|a| {
+        m.area_section(&a.section)
+            .is_some_and(|s| m.area_has_fiber_wall(a, s))
+    });
+    for case in &mut m.load_cases {
+        if let Some(nl) = &mut case.nonlinear {
+            if has_fiber_walls && nl.stages.is_none() {
+                nl.events = Some(osab_solver::model::Events::Off);
+            } else if nl.events.take().is_some() {
+                report.not_written(
+                    "load_cases[].nonlinear.events",
+                    "the text has no key for disabling event-to-event stepping",
+                    1,
+                );
+            }
+            if nl.tolerance.take().is_some() {
+                report.not_written(
+                    "load_cases[].nonlinear.tolerance",
+                    "the text import does not read static nonlinear convergence tolerance",
+                    1,
+                );
+            }
+            if nl.iterations.take().is_some() {
+                report.not_written(
+                    "load_cases[].nonlinear.iterations",
+                    "the text import does not read static nonlinear iteration limits",
+                    1,
+                );
+            }
+            if nl.max_steps.take().is_some() {
+                report.not_written(
+                    "load_cases[].nonlinear.max_steps",
+                    "the text import does not read a limit on the steps of a static nonlinear case",
+                    1,
+                );
+            }
+            let td_active = matches!(nl.time_effects, Some(Value::Bool(true) | Value::Object(_)));
+            if !td_active {
+                nl.time_effects = None;
+                nl.time_steps = None;
+                nl.time_grid = None;
+                nl.frame_creep = None;
+            }
+            if let Some(control) = &mut nl.control {
+                if let Some(monitor) = control
+                    .monitor
+                    .as_ref()
+                    .and_then(|id| m.monitors.iter().find(|m| &m.id == id))
+                {
+                    if let Ok(Measure::Joint(joint, dof)) = monitor.measure() {
+                        control.joint = Some(joint.clone());
+                        control.dof = Some(dof);
+                        control.monitor = None;
+                    }
+                }
+            }
+        }
+    }
+    drawing_only_offsets(&mut m, &mut report);
+    object_frame_mass(&mut m, &mut report);
     top_level(&mut m, &mut report);
     rigid_links(&mut m, &mut report);
+    {
+        let at = pos(&m);
+        let mut zero = 0;
+        retain(&mut m.links, &mut given.links, |l| {
+            let (Some(a), Some(b)) = (at.get(&l.nodes[0]), at.get(&l.nodes[1])) else {
+                return false;
+            };
+            let len =
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            if len < 1e-9 {
+                zero += 1;
+                false
+            } else {
+                true
+            }
+        });
+        if zero > 0 {
+            report.not_written(
+                "links (zero-length)",
+                "ETABS text has no direction key for zero-length two-joint links",
+                zero,
+            );
+        }
+    }
     if m.links.is_empty() {
         given.links.clear();
     }
@@ -89,6 +180,7 @@ pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Given, Report) {
     trusses(&mut m, &mut report);
     mesh(&mut m, &mut report);
     materials(&mut m, &mut report);
+    limit_states(&mut m, &mut report);
     sections(&mut m, &mut given, &mut report);
     area_sections(&mut m, &mut given, &mut report);
     frames_and_areas(&mut m);
@@ -97,11 +189,24 @@ pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Given, Report) {
     loads(&mut m, &mut report);
     supports_and_masses(&mut m, &mut report);
     mass_source(&mut m);
-    p_delta(&mut m);
+    p_delta(&mut m, &mut report);
     spectrum_functions(&mut m, &mut report);
+    super::time::prepare_functions(&mut m, &mut report);
+    super::time::prepare_cases(&mut m, &mut report);
     dimension(&mut m);
+    staged_cases(&mut m, &mut report);
     combinations(&mut m, &mut report);
-    springs(&mut m);
+    springs(&mut m, &mut report);
+    for spring in &mut m.springs {
+        if point_side(spring).is_err() {
+            report.not_written(
+                "springs[].one_sided (point spring directions)",
+                "the text uses one option for all active translations; the spring acts both ways",
+                1,
+            );
+            spring.one_sided.clear();
+        }
+    }
     unused_joints(&mut m, &mut given, &mut report);
     modal(&mut m, &mut report);
     let story_z: HashMap<Id, f64> = m.stories.iter().map(|s| (s.id.clone(), s.z)).collect();
@@ -113,26 +218,23 @@ pub fn prepared(model: &Model, opts: &ExportOptions) -> (Model, Given, Report) {
     (m, given, report)
 }
 
-/// The modal case: Eigen (`LOADCASE "Modal" TYPE "Modal - Eigen"`, `MAXMODES`) or Ritz with its starting loads
+/// Modal cases: Eigen (`LOADCASE "Modal" TYPE "Modal - Eigen"`, `MAXMODES`) or Ritz with its starting loads
 /// (`ACCEL "UX"` or `LOADPAT "p"`, each with its `MAXCYC`). A Ritz start on a pattern the export does not write
 /// is taken off.
 fn modal(m: &mut Model, report: &mut Report) {
     let patterns: HashSet<&Id> = m.load_patterns.iter().map(|p| &p.id).collect();
-    let Some(c) = &mut m.modal else {
-        return;
-    };
-    if c.kind != ModalType::Ritz {
-        return;
+    let mut removed = 0;
+    for c in m.modal.iter_mut().chain(&mut m.modal_cases) {
+        if c.kind == ModalType::Ritz {
+            let n = c.starts.len();
+            c.starts.retain(|s| {
+                s.accel.is_some() || s.pattern.as_ref().is_some_and(|p| patterns.contains(p))
+            });
+            removed += n - c.starts.len();
+        }
     }
-    let n = c.starts.len();
-    c.starts
-        .retain(|s| s.accel.is_some() || s.pattern.as_ref().is_some_and(|p| patterns.contains(p)));
-    if c.starts.len() < n {
-        report.not_written(
-            "modal.starts (patterns not written)",
-            &reason(""),
-            n - c.starts.len(),
-        );
+    if removed > 0 {
+        report.not_written("modal.starts (patterns not written)", &reason(""), removed);
     }
 }
 
@@ -161,8 +263,21 @@ fn by_patterns(cases: &[osab_solver::model::LoadCase], loads: &mut Vec<MassLoad>
 }
 
 /// P-Delta: written as the program's options (`PDELTA METHOD`, `PDELTA LOAD "p" FACTOR f`); loads named by case
-/// become their patterns; no method: nothing written.
-fn p_delta(m: &mut Model) {
+/// become their patterns; no method: nothing written. The text has no chord-only geometric stiffness: the
+/// consistent one is written, and the report says so.
+fn p_delta(m: &mut Model, report: &mut Report) {
+    if let Some(p) = m
+        .p_delta
+        .as_mut()
+        .filter(|p| p.geometric_stiffness == osab_solver::model::GeometricStiffness::ChordOnly)
+    {
+        p.geometric_stiffness = Default::default();
+        report.not_written(
+            "p_delta.geometric_stiffness (chord only)",
+            "the text has no such option; the frames' geometric stiffness is the consistent one there",
+            1,
+        );
+    }
     if m.p_delta
         .as_ref()
         .is_some_and(|p| p.method == PDeltaMethod::None)
@@ -176,9 +291,9 @@ fn p_delta(m: &mut Model) {
 }
 
 /// Spectrum functions: tables as they are; an ASCE 7-16 spectrum as the program's own (`SPECTYPE "ASCE716"`),
-/// but one with site coefficients given (`fa`, `fv`) as its points: the program's text shows no such values
-/// (measured 2026-11-21). ASCE 7-22 and KDS 41 17 00 spectra as the program's own, except a KDS one with SDS and
-/// SD1 given, or with a TL other than 5 s (the program takes 5 s, reading no TL from a text, measured 2026-11-26):
+/// but one with site coefficients given (`fa`, `fv`) as its points: the program's text shows no such values.
+/// ASCE 7-22 and KDS 41 17 00 spectra as the program's own, except a KDS one with SDS and
+/// SD1 given, or with a TL other than 5 s (the program takes 5 s, reading no TL from a text):
 /// those as their points. A function no spectrum case uses is not written (the import reads only the
 /// functions cases use).
 fn spectrum_functions(m: &mut Model, report: &mut Report) {
@@ -242,10 +357,6 @@ fn spectrum_functions(m: &mut Model, report: &mut Report) {
     }
 }
 
-/// The automatic lateral loads the text holds (the import's records, measured in the program's texts of the
-/// lateral probes, 2026-11-20); the others are not written (their pattern keeps its other loads). Story names
-/// follow the levels written (`story_z`: the model's before [`stories`]); missing story limits are written as the
-/// top story and the base (their meaning).
 /// Renames the stories of eccentricity overwrites to the levels written; those at no written level are left out.
 /// Gives how many were left out.
 fn rename_overwrites(
@@ -263,266 +374,355 @@ fn rename_overwrites(
     before - list.len()
 }
 
-fn lateral(m: &mut Model, story_z: &HashMap<Id, f64>, report: &mut Report) {
+/// The automatic lateral loads the text holds (the import's records);
+/// the others are not written (their pattern keeps its other loads). Story names
+/// follow the levels written (`story_z`: the model's before [`stories`]); missing story limits are written as the
+/// top story and the base (their meaning).
+fn lateral(model: &mut Model, story_z: &HashMap<Id, f64>, report: &mut Report) {
     use super::super::loads::{CT_TYPES, KDS_CT_TYPES};
-    let levels: Vec<(Id, f64)> = m.stories.iter().map(|s| (s.id.clone(), s.z)).collect();
+    let levels: Vec<(Id, f64)> = model
+        .stories
+        .iter()
+        .map(|story| (story.id.clone(), story.z))
+        .collect();
     let rename = |id: &Id| -> Option<Id> {
-        let z = *story_z.get(id)?;
+        let height = *story_z.get(id)?;
         levels
             .iter()
-            .find(|l| (l.1 - z).abs() < 1e-6)
-            .map(|l| l.0.clone())
+            .find(|level| (level.1 - height).abs() < 1e-6)
+            .map(|level| level.0.clone())
     };
     let (top, base) = match (levels.last(), levels.first()) {
-        (Some(t), Some(b)) => (t.0.clone(), b.0.clone()),
+        (Some(top), Some(base)) => (top.0.clone(), base.0.clone()),
         _ => (Id::default(), Id::default()),
     };
-    let story = |s: &Option<Id>, default: &Id| -> Option<Id> {
-        match s {
+    let story = |story: &Option<Id>, default: &Id| -> Option<Id> {
+        match story {
             Some(id) => rename(id),
             None => Some(default.clone()),
         }
     };
     let in_table = |table: &[(f64, f64)], ct: f64, x: f64| {
-        table
-            .iter()
-            .any(|&(a, b)| (a - ct).abs() < 1e-12 && (b - x).abs() < 1e-12)
+        table.iter().any(|&(table_ct, table_x)| {
+            (table_ct - ct).abs() < 1e-12 && (table_x - x).abs() < 1e-12
+        })
     };
-    let modal = m.modal.is_some();
-    let areas: HashSet<Id> = m.areas.iter().map(|a| a.id.clone()).collect();
-    let diaphragms: HashSet<Id> = m.diaphragms.iter().map(|d| d.id.clone()).collect();
-    let semi_rigid: HashSet<Id> = m
+    let has_modal = model.has_modal();
+    let areas: HashSet<Id> = model.areas.iter().map(|area| area.id.clone()).collect();
+    let diaphragms: HashSet<Id> = model
         .diaphragms
         .iter()
-        .filter(|d| d.semi_rigid)
-        .map(|d| d.id.clone())
+        .map(|diaphragm| diaphragm.id.clone())
         .collect();
-    let mut kds_tl = Vec::new();
-    let mut overwrites_left = 0;
-    for p in &mut m.load_patterns {
+    let semi_rigid: HashSet<Id> = model
+        .diaphragms
+        .iter()
+        .filter(|diaphragm| diaphragm.semi_rigid)
+        .map(|diaphragm| diaphragm.id.clone())
+        .collect();
+    let mut nondefault_kds_periods = Vec::new();
+    let mut omitted_overwrites = 0;
+    for pattern in &mut model.load_patterns {
         // Why the pattern's automatic loads are not written, if they are not.
-        let mut why: Option<&str> = None;
-        if let Some(c) = &mut p.seismic {
-            let (t, b) = (story(&c.top_story, &top), story(&c.bottom_story, &base));
-            if t.is_none() || b.is_none() {
-                why = Some("seismic loads between stories not written");
-            } else if c.fa.is_some() || c.fv.is_some() {
-                why = Some("seismic loads with the user's site coefficients Fa, Fv");
-            } else if c.period != PeriodKind::User && !in_table(&CT_TYPES, c.ct, c.x) {
-                why = Some("seismic loads with Ct and x not one of the four of the program that reads this text");
-            } else if c.period == PeriodKind::Program && !modal {
-                why =
+        // A later check's reason replaces an earlier one.
+        let mut rejection: Option<&str> = None;
+        // Resolve the stories and check the supported settings for each seismic method.
+        if let Some(seismic) = &mut pattern.seismic {
+            let (top_story, bottom_story) = (
+                story(&seismic.top_story, &top),
+                story(&seismic.bottom_story, &base),
+            );
+            if top_story.is_none() || bottom_story.is_none() {
+                rejection = Some("seismic loads between stories not written");
+            } else if seismic.fa.is_some() || seismic.fv.is_some() {
+                rejection = Some("seismic loads with the user's site coefficients Fa, Fv");
+            } else if seismic.period != PeriodKind::User
+                && !in_table(&CT_TYPES, seismic.ct, seismic.x)
+            {
+                rejection = Some("seismic loads with Ct and x not one of the four of the program that reads this text");
+            } else if seismic.period == PeriodKind::Program && !has_modal {
+                rejection =
                     Some("seismic loads with the period from the modes, and no modal case written");
             }
-            c.top_story = t;
-            c.bottom_story = b;
-            overwrites_left += rename_overwrites(&mut c.ecc_overrides, &rename);
+            seismic.top_story = top_story;
+            seismic.bottom_story = bottom_story;
+            omitted_overwrites += rename_overwrites(&mut seismic.ecc_overrides, &rename);
         }
-        if let Some(c) = &mut p.seismic_spectrum {
-            let kds = p.auto == Some(AutoLoad::Kds);
-            if kds && c.tl != Some(5.0) {
-                kds_tl.push(p.id.0.clone());
+        if let Some(seismic) = &mut pattern.seismic_spectrum {
+            let kds = pattern.auto == Some(AutoLoad::Kds);
+            if kds && seismic.tl != Some(5.0) {
+                nondefault_kds_periods.push(pattern.id.0.clone());
             }
-            let (t, b) = (story(&c.top_story, &top), story(&c.bottom_story, &base));
+            let (top_story, bottom_story) = (
+                story(&seismic.top_story, &top),
+                story(&seismic.bottom_story, &base),
+            );
             let table: &[(f64, f64)] = if kds { &KDS_CT_TYPES } else { &CT_TYPES };
-            if t.is_none() || b.is_none() {
-                why = Some("seismic loads between stories not written");
-            } else if kds && (c.zone.is_none() || c.site.is_none()) {
-                why = Some("KDS 41 17 00 seismic loads with SDS and SD1 given (the text takes a zone and site class)");
-            } else if c.period != PeriodKind::User && !in_table(table, c.ct, c.x) {
-                why = Some("seismic loads with Ct and x the text cannot name");
-            } else if c.period == PeriodKind::Program && !modal {
-                why =
+            if top_story.is_none() || bottom_story.is_none() {
+                rejection = Some("seismic loads between stories not written");
+            } else if kds && (seismic.zone.is_none() || seismic.site.is_none()) {
+                rejection = Some("KDS 41 17 00 seismic loads with SDS and SD1 given (the text takes a zone and site class)");
+            } else if seismic.period != PeriodKind::User && !in_table(table, seismic.ct, seismic.x)
+            {
+                rejection = Some("seismic loads with Ct and x the text cannot name");
+            } else if seismic.period == PeriodKind::Program && !has_modal {
+                rejection =
                     Some("seismic loads with the period from the modes, and no modal case written");
             }
-            c.top_story = t;
-            c.bottom_story = b;
-            overwrites_left += rename_overwrites(&mut c.ecc_overrides, &rename);
+            seismic.top_story = top_story;
+            seismic.bottom_story = bottom_story;
+            omitted_overwrites += rename_overwrites(&mut seismic.ecc_overrides, &rename);
         }
-        if let Some(w) = &mut p.wind {
-            let asce722 = p.auto == Some(AutoLoad::Asce722);
-            let (t, b) = (story(&w.top_story, &top), story(&w.bottom_story, &base));
-            let kds = p.auto == Some(AutoLoad::KdsWind);
-            let along = |a: f64| {
-                let d = (w.angle - a).rem_euclid(360.0);
-                d.min(360.0 - d) < 1e-9
-            };
-            if t.is_none() || b.is_none() {
-                why = Some("wind loads between stories not written");
-            } else if kds && !(along(0.0) || along(90.0)) {
-                why = Some(
-                    "KDS 41 12 00 wind at an angle other than 0 or 90 degrees (the text has the X and Y directions)",
-                );
-            } else if kds && w.flexible && w.gd.is_none() && !modal {
-                why = Some("KDS 41 12 00 wind on a flexible building, and no modal case written");
-            } else if kds && w.high_rise && (w.across || w.torsion) && !modal {
-                why = Some("KDS 41 12 00 high-rise across-wind or torsional wind, and no modal case written");
-            } else if kds && w.simplified && ![1.0, 1.5, 2.0].contains(&w.ce) {
-                why = Some("KDS 41 12 00 simplified wind with a Ce other than 1, 1.5 or 2 (the list of the program that reads this text)");
-            } else if !kds && !w.widths.is_empty() {
-                why = Some(
-                    "wind loads with the user's exposure widths (the ETABS text keeps one of them)",
-                );
-            } else if asce722 && w.cp_windward.is_some() {
-                why = Some(
-                    "ASCE 7-22 wind loads with the user's pressure coefficients (the ETABS text keeps one pair)",
-                );
-            } else if asce722 && w.case == 4 && !w.all_cases && w.e1 * w.e2 < 0.0 {
-                why = Some("ASCE 7-22 wind load case 4 with eccentricities of opposite signs (no case of the program that reads this text)");
-            }
-            w.top_story = t;
-            w.bottom_story = b;
-            let n = w.area_cp.len();
-            w.area_cp.retain(|c| areas.contains(&c.area));
-            if w.area_cp.len() < n {
-                report.not_written(
-                    "load_patterns[].wind.area_cp (on areas not written)",
-                    "their area is not written",
-                    n - w.area_cp.len(),
-                );
-            }
-        }
-        if matches!(p.auto, Some(AutoLoad::UserWind | AutoLoad::UserSeismic)) {
-            let mut kept = Vec::new();
-            for mut l in std::mem::take(&mut p.wind_loads) {
-                match rename(&l.story) {
-                    Some(s) if diaphragms.contains(&l.diaphragm) => {
-                        l.story = s;
-                        kept.push(l);
-                    }
-                    _ => report.not_written(
-                        "load_patterns[].wind_loads (at a story or diaphragm not written)",
-                        "their story or diaphragm is not written",
-                        1,
-                    ),
-                }
-            }
-            p.wind_loads = kept;
-            // The text's reading (the import's): user wind loads at their coordinates, user seismic loads at
-            // the centre of mass or at their coordinates, on a semi-rigid floor at its joint nearest the centre
-            // of mass. Another rule would move the loads: the pattern's automatic loads are not written then.
-            let on_semi_rigid = p
-                .wind_loads
-                .iter()
-                .any(|l| semi_rigid.contains(&l.diaphragm));
-            if p.auto == Some(AutoLoad::UserWind) && p.wind_point != WindPoint::Coordinates {
-                why = Some("user wind loads at the centre of mass (the text has them at their coordinates)");
-            } else if on_semi_rigid && p.wind_semi_rigid != WindSemiRigid::NearestJoint {
-                why = Some(
-                    "user wind or seismic loads on a semi-rigid floor not at its joint nearest the centre of mass",
-                );
-            } else if p.wind_semi_rigid != WindSemiRigid::NearestJoint {
-                // Rigid floors only: no effect.
-                p.wind_semi_rigid = WindSemiRigid::NearestJoint;
-            }
-            if p.auto == Some(AutoLoad::UserSeismic) && p.wind_point == WindPoint::Coordinates {
-                for l in &mut p.wind_loads {
-                    l.ecc_ratio = 0.0;
-                }
-            }
-        }
-        if p.auto != Some(AutoLoad::UserWind) && p.reversible {
+        prepare_automatic_wind(
+            pattern,
+            &story,
+            (&top, &base),
+            has_modal,
+            &areas,
+            report,
+            &mut rejection,
+        );
+        prepare_user_lateral_loads(
+            pattern,
+            &rename,
+            &diaphragms,
+            &semi_rigid,
+            report,
+            &mut rejection,
+        );
+        if pattern.auto != Some(AutoLoad::UserWind) && pattern.reversible {
             report.not_written(
                 "load_patterns[].reversible (not user wind loads)",
                 &reason(""),
                 1,
             );
-            p.reversible = false;
+            pattern.reversible = false;
         }
-        if let Some(why) = why {
+        if let Some(why) = rejection {
             report.not_written(
                 &format!("load_patterns[].auto ({why})"),
                 "the pattern keeps its other loads",
                 1,
             );
-            p.auto = None;
-            p.seismic = None;
-            p.seismic_spectrum = None;
-            p.wind = None;
-            p.wind_loads.clear();
-            p.wind_point = WindPoint::default();
-            p.wind_semi_rigid = WindSemiRigid::default();
-            p.reversible = false;
+            pattern.auto = None;
+            pattern.seismic = None;
+            pattern.seismic_spectrum = None;
+            pattern.wind = None;
+            pattern.wind_loads.clear();
+            pattern.wind_point = WindPoint::default();
+            pattern.wind_semi_rigid = WindSemiRigid::default();
+            pattern.reversible = false;
         }
     }
-    // KDS 41 12 00 wind: the text holds the height and widths, and the program uses them (measured 2026-11-26: a
-    // width of 7 for 5 changed the gust factor, widths of 0 gave no loads); the writer works them out like the
-    // story forces do. A pattern without an exposed diaphragm level of some width (OSAB gives it no loads) has none
-    // to write: with widths of 0 the program's loads are NaN.
-    let unexposed: Vec<usize> = m
+    drop_unexposed_kds_wind(model, report);
+    if omitted_overwrites > 0 {
+        report.not_written(
+            "load_patterns[].seismic ecc_overrides (at a level no story is written at)",
+            "the text names the story of each overwrite",
+            omitted_overwrites,
+        );
+    }
+    if !nondefault_kds_periods.is_empty() {
+        report.note(format!(
+            "KDS 41 17 00 seismic patterns with TL other than 5 s ({}): TL is written, but the program that reads this text does not read \
+             it from a text and takes 5 s",
+            nondefault_kds_periods.join(", ")
+        ));
+    }
+    report_kds_wind_settings(model, report);
+}
+
+/// Check the wind settings the text can hold and keep pressure coefficients for areas written.
+fn prepare_automatic_wind(
+    pattern: &mut LoadPattern,
+    story: &dyn Fn(&Option<Id>, &Id) -> Option<Id>,
+    (top, base): (&Id, &Id),
+    has_modal: bool,
+    areas: &HashSet<Id>,
+    report: &mut Report,
+    rejection: &mut Option<&'static str>,
+) {
+    if let Some(wind) = &mut pattern.wind {
+        let asce722 = pattern.auto == Some(AutoLoad::Asce722);
+        let (top_story, bottom_story) =
+            (story(&wind.top_story, top), story(&wind.bottom_story, base));
+        let kds = pattern.auto == Some(AutoLoad::KdsWind);
+        let along = |axis: f64| {
+            let difference = (wind.angle - axis).rem_euclid(360.0);
+            difference.min(360.0 - difference) < 1e-9
+        };
+        if top_story.is_none() || bottom_story.is_none() {
+            *rejection = Some("wind loads between stories not written");
+        } else if kds && !(along(0.0) || along(90.0)) {
+            *rejection = Some(
+                "KDS 41 12 00 wind at an angle other than 0 or 90 degrees (the text has the X and Y directions)",
+            );
+        } else if kds && wind.flexible && wind.gd.is_none() && !has_modal {
+            *rejection =
+                Some("KDS 41 12 00 wind on a flexible building, and no modal case written");
+        } else if kds && wind.high_rise && (wind.across || wind.torsion) && !has_modal {
+            *rejection = Some(
+                "KDS 41 12 00 high-rise across-wind or torsional wind, and no modal case written",
+            );
+        } else if kds && wind.simplified && ![1.0, 1.5, 2.0].contains(&wind.ce) {
+            *rejection = Some("KDS 41 12 00 simplified wind with a Ce other than 1, 1.5 or 2 (the list of the program that reads this text)");
+        } else if !kds && !wind.widths.is_empty() {
+            *rejection = Some(
+                "wind loads with the user's exposure widths (the ETABS text keeps one of them)",
+            );
+        } else if asce722 && wind.cp_windward.is_some() {
+            *rejection = Some(
+                "ASCE 7-22 wind loads with the user's pressure coefficients (the ETABS text keeps one pair)",
+            );
+        } else if asce722 && wind.case == 4 && !wind.all_cases && wind.e1 * wind.e2 < 0.0 {
+            *rejection = Some("ASCE 7-22 wind load case 4 with eccentricities of opposite signs (no case of the program that reads this text)");
+        }
+        wind.top_story = top_story;
+        wind.bottom_story = bottom_story;
+        let before = wind.area_cp.len();
+        wind.area_cp
+            .retain(|coefficient| areas.contains(&coefficient.area));
+        if wind.area_cp.len() < before {
+            report.not_written(
+                "load_patterns[].wind.area_cp (on areas not written)",
+                "their area is not written",
+                before - wind.area_cp.len(),
+            );
+        }
+    }
+}
+
+/// Keep user wind and seismic loads whose stories, diaphragms and placement rules can be written.
+fn prepare_user_lateral_loads(
+    pattern: &mut LoadPattern,
+    rename: &dyn Fn(&Id) -> Option<Id>,
+    diaphragms: &HashSet<Id>,
+    semi_rigid: &HashSet<Id>,
+    report: &mut Report,
+    rejection: &mut Option<&'static str>,
+) {
+    if matches!(
+        pattern.auto,
+        Some(AutoLoad::UserWind | AutoLoad::UserSeismic)
+    ) {
+        let mut kept = Vec::new();
+        for mut load in std::mem::take(&mut pattern.wind_loads) {
+            match rename(&load.story) {
+                Some(story) if diaphragms.contains(&load.diaphragm) => {
+                    load.story = story;
+                    kept.push(load);
+                }
+                _ => report.not_written(
+                    "load_patterns[].wind_loads (at a story or diaphragm not written)",
+                    "their story or diaphragm is not written",
+                    1,
+                ),
+            }
+        }
+        pattern.wind_loads = kept;
+        // The text's reading (the import's): user wind loads at their coordinates, user seismic loads at
+        // the centre of mass or at their coordinates, on a semi-rigid floor at its joint nearest the centre
+        // of mass. Another rule would move the loads: the pattern's automatic loads are not written then.
+        let on_semi_rigid = pattern
+            .wind_loads
+            .iter()
+            .any(|load| semi_rigid.contains(&load.diaphragm));
+        if pattern.auto == Some(AutoLoad::UserWind) && pattern.wind_point != WindPoint::Coordinates
+        {
+            *rejection = Some(
+                "user wind loads at the centre of mass (the text has them at their coordinates)",
+            );
+        } else if on_semi_rigid && pattern.wind_semi_rigid != WindSemiRigid::NearestJoint {
+            *rejection = Some(
+                "user wind or seismic loads on a semi-rigid floor not at its joint nearest the centre of mass",
+            );
+        } else if pattern.wind_semi_rigid != WindSemiRigid::NearestJoint {
+            // Rigid floors only: no effect.
+            pattern.wind_semi_rigid = WindSemiRigid::NearestJoint;
+        }
+        if pattern.auto == Some(AutoLoad::UserSeismic)
+            && pattern.wind_point == WindPoint::Coordinates
+        {
+            for load in &mut pattern.wind_loads {
+                load.ecc_ratio = 0.0;
+            }
+        }
+    }
+}
+
+/// KDS 41 12 00 wind: the text holds the height and widths, and the program uses them;
+/// the writer works them out like the
+/// story forces do. A pattern without an exposed diaphragm level of some width (OSAB gives it no loads) has none
+/// to write: with widths of 0 the program's loads are NaN.
+fn drop_unexposed_kds_wind(model: &mut Model, report: &mut Report) {
+    let unexposed: Vec<usize> = model
         .load_patterns
         .iter()
         .enumerate()
-        .filter(|(_, p)| {
-            p.auto == Some(AutoLoad::KdsWind)
-                && p.wind.as_ref().is_some_and(|w| {
-                    !matches!(osab_solver::wind::kds_dimensions(m, w),
-                            Some((h, b, _)) if h > 0.0 && b > 0.0)
+        .filter(|(_, pattern)| {
+            pattern.auto == Some(AutoLoad::KdsWind)
+                && pattern.wind.as_ref().is_some_and(|wind| {
+                    !matches!(osab_solver::wind::kds_dimensions(model, wind),
+                            Some((height, width, _)) if height > 0.0 && width > 0.0)
                 })
         })
-        .map(|(i, _)| i)
+        .map(|(index, _)| index)
         .collect();
-    for i in unexposed {
-        let p = &mut m.load_patterns[i];
+    for index in unexposed {
+        let pattern = &mut model.load_patterns[index];
         report.not_written(
             "load_patterns[].auto (KDS 41 12 00 wind loads without a diaphragm level of some width in range: the \
              text needs the building's height and widths)",
             "the pattern keeps its other loads",
             1,
         );
-        p.auto = None;
-        p.wind = None;
+        pattern.auto = None;
+        pattern.wind = None;
     }
-    if overwrites_left > 0 {
-        report.not_written(
-            "load_patterns[].seismic ecc_overrides (at a level no story is written at)",
-            "the text names the story of each overwrite",
-            overwrites_left,
-        );
-    }
-    if !kds_tl.is_empty() {
-        report.note(format!(
-            "KDS 41 17 00 seismic patterns with TL other than 5 s ({}): TL is written, but the program that reads this text does not read \
-             it from a text and takes 5 s (measured 2026-11-21)",
-            kds_tl.join(", ")
-        ));
-    }
-    // KDS 41 12 00 wind settings the program's text or loads keep otherwise (AUTO_WIND_KDS_STUDY.md, probes kh, kh2).
-    let kds_wind: Vec<(&str, &osab_solver::wind::WindCode)> = m
+}
+
+/// KDS 41 12 00 wind settings the program's text or loads keep otherwise.
+fn report_kds_wind_settings(model: &Model, report: &mut Report) {
+    let kds_wind: Vec<(&str, &osab_solver::wind::WindCode)> = model
         .load_patterns
         .iter()
-        .filter(|p| p.auto == Some(AutoLoad::KdsWind))
-        .filter_map(|p| p.wind.as_ref().map(|w| (p.id.0.as_str(), w)))
+        .filter(|pattern| pattern.auto == Some(AutoLoad::KdsWind))
+        .filter_map(|pattern| {
+            pattern
+                .wind
+                .as_ref()
+                .map(|wind| (pattern.id.0.as_str(), wind))
+        })
         .collect();
-    let along_y = |w: &osab_solver::wind::WindCode| {
-        let d = (w.angle - 90.0).rem_euclid(360.0);
-        d.min(360.0 - d) < 1e-9
+    let along_y = |wind: &osab_solver::wind::WindCode| {
+        let difference = (wind.angle - 90.0).rem_euclid(360.0);
+        difference.min(360.0 - difference) < 1e-9
     };
-    for (what, pick) in [
+    for (what, matches_setting) in [
         (
             "KDS 41 12 00 wind patterns with the user's mode shape exponent (the ETABS text keeps no value: written \
              as that program's own)",
-            &(|w: &osab_solver::wind::WindCode| w.beta.is_some()) as &dyn Fn(&osab_solver::wind::WindCode) -> bool,
+            &(|wind: &osab_solver::wind::WindCode| wind.beta.is_some()) as &dyn Fn(&osab_solver::wind::WindCode) -> bool,
         ),
         (
-            "KDS 41 12 00 simplified wind along Y (the program that reads this text gives it no loads, measured 2026-11-26)",
-            &|w: &osab_solver::wind::WindCode| w.simplified && along_y(w),
+            "KDS 41 12 00 simplified wind along Y (the program that reads this text gives it no loads)",
+            &|wind: &osab_solver::wind::WindCode| wind.simplified && along_y(wind),
         ),
         (
-            "KDS 41 12 00 simplified wind with Ce 1 or 1.5 (the program that reads this text takes its list's position, 0 or 1, for Ce, \
-             measured 2026-11-26)",
-            &|w: &osab_solver::wind::WindCode| w.simplified && w.ce < 2.0,
+            "KDS 41 12 00 simplified wind with Ce 1 or 1.5 (the program that reads this text takes its list's position, 0 or 1, for \
+             Ce)",
+            &|wind: &osab_solver::wind::WindCode| wind.simplified && wind.ce < 2.0,
         ),
         (
-            "KDS 41 12 00 high-rise wind along Y (the program that reads this text reads such a pattern as a wind along X, measured \
-             2026-11-26)",
-            &|w: &osab_solver::wind::WindCode| w.high_rise && along_y(w),
+            "KDS 41 12 00 high-rise wind along Y (the program that reads this text reads such a pattern as a wind along \
+             X)",
+            &|wind: &osab_solver::wind::WindCode| wind.high_rise && along_y(wind),
         ),
     ] {
         let names: Vec<&str> = kds_wind
             .iter()
-            .filter(|(_, w)| pick(w))
-            .map(|(n, _)| *n)
+            .filter(|(_, wind)| matches_setting(wind))
+            .map(|(name, _)| *name)
             .collect();
         if !names.is_empty() {
             report.note(format!("{what}: {}", names.join(", ")));
@@ -565,7 +765,14 @@ fn top_level(m: &mut Model, report: &mut Report) {
         }
         let n = v[&key].as_array().map_or(1, Vec::len);
         let task = LATER.iter().find(|t| t.0 == key).map_or("", |t| t.1);
-        report.not_written(&key, &reason(task), n);
+        let why = match key.as_str() {
+            "acceptance" => "the text has no acceptance checks".into(),
+            "wall_element" | "slab_element" => {
+                "OSAB-only element formulation setting: the text has no key for it".into()
+            }
+            _ => reason(task),
+        };
+        report.not_written(&key, &why, n);
         match empty.get(&key) {
             Some(e) => v.insert(key, e.clone()),
             None => v.remove(&key),
@@ -603,6 +810,8 @@ fn rigid_links(m: &mut Model, report: &mut Report) {
         stiffness: Default::default(),
         dj2: 0.0,
         dj3: 0.0,
+        nonlinear: Default::default(),
+        fiber_hinge: None,
     });
     for l in &mut m.links {
         if l.kind == LinkKind::Rigid {
@@ -655,11 +864,274 @@ fn object_fields(m: &mut Model, report: &mut Report) {
             "in_mesh",
             "output_stations",
             "cracking",
+            "hinges",
         ],
         &[],
         json!({ "id": "x", "type": "frame", "nodes": ["a", "b"] }),
         report,
     );
+    let mut hinge_yields = 0;
+    for f in &mut m.frames {
+        for h in &mut f.hinges {
+            if h.yield_values.take().is_some() {
+                hinge_yields += 1;
+            }
+        }
+    }
+    if hinge_yields > 0 {
+        report.not_written(
+            "frames[].hinges[].yield",
+            "the text has no per-assignment hinge yield override",
+            hinge_yields,
+        );
+    }
+    // Lower library fiber-wall hinges (rules and even/listed definitions) into explicit listed
+    // FiberPM3 properties (one per generated entry and width) and drop capacity-only hinges.
+    prepare_library_hinges(m, report);
+
+    let assigned_hinges: HashSet<&Id> = m
+        .frames
+        .iter()
+        .flat_map(|f| f.hinges.iter().map(|h| &h.property))
+        .collect();
+    let prop_neg_limit: HashMap<
+        &Id,
+        (
+            osab_solver::model::HingeDirection,
+            Option<osab_solver::model::hinges::NegativeLimit>,
+        ),
+    > = m
+        .hinge_properties
+        .iter()
+        .map(|p| (&p.id, (p.direction, p.negative_limit)))
+        .collect();
+    let mut frame_neg_conflicts = 0usize;
+    for f in &m.frames {
+        let mut first: Option<Option<osab_solver::model::hinges::NegativeLimit>> = None;
+        for h in &f.hinges {
+            let Some((dir, nl)) = prop_neg_limit.get(&h.property) else {
+                continue;
+            };
+            if !matches!(
+                dir,
+                osab_solver::model::HingeDirection::M2 | osab_solver::model::HingeDirection::M3
+            ) {
+                continue;
+            }
+            match &first {
+                None => first = Some(*nl),
+                Some(prev) if prev != nl => {
+                    frame_neg_conflicts += 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if frame_neg_conflicts > 0 {
+        report.not_written(
+            "frames[].hinges (conflicting negative_limit)",
+            "ETABS holds one hinge overwrite per frame: first bending hinge's negative limit written",
+            frame_neg_conflicts,
+        );
+    }
+    let default_neg = Some(osab_solver::model::hinges::NegativeLimit {
+        ratio: 0.1,
+        relative_length: Some(0.02),
+    });
+    let mut unassigned_neg = 0usize;
+    for p in &m.hinge_properties {
+        if matches!(
+            p.direction,
+            osab_solver::model::HingeDirection::M2 | osab_solver::model::HingeDirection::M3
+        ) && !assigned_hinges.contains(&p.id)
+            && p.negative_limit.is_some()
+            && p.negative_limit != default_neg
+        {
+            unassigned_neg += 1;
+        }
+    }
+    if unassigned_neg > 0 {
+        report.not_written(
+            "hinge_properties[].negative_limit (unassigned)",
+            "ETABS writes hinge negative-stiffness limits per frame, not on unassigned properties",
+            unassigned_neg,
+        );
+    }
+    for p in &mut m.hinge_properties {
+        if p.behaviour == osab_solver::model::HingeBehaviour::Capacity
+            || matches!(
+                p.effective_kind(),
+                osab_solver::model::HingeKind::FiberWall
+                    | osab_solver::model::HingeKind::FiberFrame
+            )
+        {
+            continue;
+        }
+        if p.kind.is_none() {
+            p.kind = Some(osab_solver::model::HingeKind::MomentRotation);
+        }
+        if let Some(pv) = &mut p.pivot {
+            if pv.eta != 0.0 {
+                report.not_written(
+                    "hinge_properties[].pivot.eta",
+                    "OSAB pivot hysteresis only takes eta 0",
+                    1,
+                );
+                pv.eta = 0.0;
+            }
+        }
+        if p.relative.moment || p.relative.rotation {
+            let f_scale = if p.relative.moment {
+                p.yield_values.and_then(|y| y.moment)
+            } else {
+                Some(1.0)
+            };
+            let d_scale = if p.relative.rotation {
+                p.yield_values.and_then(|y| y.rotation)
+            } else {
+                Some(1.0)
+            };
+            if let (Some(fs), Some(ds)) = (f_scale, d_scale) {
+                for pt in &mut p.points {
+                    pt[0] *= ds;
+                    pt[1] *= fs;
+                }
+                if let Some(neg) = &mut p.negative {
+                    for pt in neg {
+                        pt[0] *= ds;
+                        pt[1] *= fs;
+                    }
+                }
+                if p.relative.rotation {
+                    for v in p.limits.values_mut() {
+                        *v *= ds;
+                    }
+                }
+            } else {
+                report.not_written(
+                    "hinge_properties[].relative",
+                    "relative hinge property without yield values: written unscaled",
+                    1,
+                );
+            }
+            p.relative = Default::default();
+            p.yield_values = None;
+        } else if p.yield_values.take().is_some() {
+            report.not_written(
+                "hinge_properties[].yield",
+                "unused yield values on an absolute hinge property",
+                1,
+            );
+        }
+        let extra: Vec<String> = p
+            .limits
+            .keys()
+            .filter(|k| !matches!(k.as_str(), "IO" | "LS" | "CP"))
+            .cloned()
+            .collect();
+        if !extra.is_empty() {
+            report.not_written(
+                "hinge_properties[].limits",
+                "ETABS text only holds IO, LS and CP hinge limits",
+                extra.len(),
+            );
+            for k in extra {
+                p.limits.remove(&k);
+            }
+        }
+        if p.points.len() > 5 {
+            report.not_written(
+                "hinge_properties[].points (beyond 5 points)",
+                "ETABS text holds at most 5 backbone points (B, C, CD, D, E) per side: extra points not written",
+                p.points.len() - 5,
+            );
+            p.points.truncate(5);
+        }
+        if let Some(neg) = &mut p.negative {
+            if neg.len() > 5 {
+                report.not_written(
+                    "hinge_properties[].negative (beyond 5 points)",
+                    "ETABS text holds at most 5 backbone points (-B, -C, -CD, -D, -E) per side: extra points not written",
+                    neg.len() - 5,
+                );
+                neg.truncate(5);
+            }
+        }
+        let cd_shape_bad = |pts: &[[f64; 2]]| -> bool {
+            if pts.len() != 5 {
+                return false;
+            }
+            let fc = pts[1][1].abs();
+            let fcd = pts[2][1].abs();
+            let fd = pts[3][1].abs();
+            let tol = 1e-9 * fc.max(fd).max(1.0);
+            fcd > fc + tol || fcd < fd - tol
+        };
+        let pos_has_cd = p.points.len() == 5;
+        let neg_has_cd = p
+            .negative
+            .as_deref()
+            .map_or(pos_has_cd, |neg| neg.len() == 5);
+        if pos_has_cd != neg_has_cd {
+            report.not_written(
+                "hinge_properties[].points (5-point asymmetric slots)",
+                "ETABS CDPOINTSEXPOSED applies to both sides, while only one side has 5 points",
+                1,
+            );
+        }
+        if cd_shape_bad(&p.points) || p.negative.as_deref().is_some_and(cd_shape_bad) {
+            report.not_written(
+                "hinge_properties[].points (5-point CD force outside C..D)",
+                "ETABS CD slot sits between C and D forces: written to CD slot anyway",
+                1,
+            );
+        }
+    }
+    for p in &mut m.link_properties {
+        for (dof, law) in &mut p.nonlinear {
+            if law.law == osab_solver::model::LawKind::Plastic {
+                if let Some(pv) = &mut law.pivot {
+                    if pv.eta != 0.0 {
+                        report.not_written(
+                            &format!("link_properties[].nonlinear.{dof}.pivot.eta"),
+                            "OSAB pivot hysteresis only takes eta 0",
+                            1,
+                        );
+                        pv.eta = 0.0;
+                    }
+                }
+            }
+            if !law.limits.is_empty() {
+                let extra: Vec<String> = law
+                    .limits
+                    .keys()
+                    .filter(|k| !matches!(k.as_str(), "IO" | "LS" | "CP"))
+                    .cloned()
+                    .collect();
+                if !extra.is_empty() {
+                    report.not_written(
+                        &format!(
+                            "link_properties[].nonlinear.{dof}.limits (other than IO, LS and CP)"
+                        ),
+                        "ETABS text only holds IO, LS and CP limits, and has no link deformation limits",
+                        extra.len(),
+                    );
+                    for k in extra {
+                        law.limits.remove(&k);
+                    }
+                }
+                if !law.limits.is_empty() {
+                    report.not_written(
+                        &format!("link_properties[].nonlinear.{dof}.limits"),
+                        "ETABS text has no plastic link deformation limits",
+                        law.limits.len(),
+                    );
+                    law.limits.clear();
+                }
+            }
+        }
+    }
     let sized = m
         .areas
         .iter()
@@ -682,6 +1154,7 @@ fn object_fields(m: &mut Model, report: &mut Report) {
             "section",
             "angle",
             "mesh",
+            "user_mesh",
             "edge_restraints",
             "modifiers",
             "diaphragm",
@@ -692,6 +1165,9 @@ fn object_fields(m: &mut Model, report: &mut Report) {
             "spandrel",
             "load_set",
             "cracking",
+            "wall_reinforcement",
+            "creep_reinforcement",
+            "hinges",
         ],
         &[],
         json!({ "id": "x", "nodes": [] }),
@@ -724,7 +1200,14 @@ fn object_fields(m: &mut Model, report: &mut Report) {
     keep_fields(
         &mut m.load_cases,
         "load_cases",
-        &["id", "loads", "cracked"],
+        &[
+            "id",
+            "loads",
+            "cracked",
+            "nonlinear",
+            "stiffness_from",
+            "stiffness",
+        ],
         &[
             ("wind_loads", "G9"),
             ("seismic_loads", "G9"),
@@ -864,16 +1347,28 @@ pub(super) fn cracking(m: &mut Model, report: &mut Report) {
         return;
     }
     let Some(c) = m.cracking.as_mut() else {
-        let n = m
-            .load_cases
-            .iter_mut()
-            .filter_map(|c| c.cracked.take())
-            .count();
+        let linear: HashSet<Id> = (m.load_cases.iter_mut())
+            .filter_map(|c| c.cracked.take().map(|_| c.id.clone()))
+            .collect();
         report.not_written(
             "load_cases[].cracked (no cracking settings: written as linear cases)",
             &reason(""),
-            n,
+            linear.len(),
         );
+        // A linear case has no stiffness to give.
+        let n = (m.load_cases.iter_mut().map(|c| &mut c.stiffness_from))
+            .chain(m.modal.iter_mut().map(|c| &mut c.stiffness_from))
+            .chain(m.modal_cases.iter_mut().map(|c| &mut c.stiffness_from))
+            .chain(m.buckling_cases.iter_mut().map(|c| &mut c.stiffness_from))
+            .filter_map(|from| from.take_if(|id| linear.contains(id)))
+            .count();
+        if n > 0 {
+            report.not_written(
+                "stiffness_from (a cracked case written as a linear one)",
+                "the cases on its stiffness are written on the model's",
+                n,
+            );
+        }
         return;
     };
     let mut n = 0;
@@ -932,13 +1427,60 @@ pub(super) fn cracking(m: &mut Model, report: &mut Report) {
     }
     if !c.crack_beams {
         for f in &mut m.frames {
-            f.cracking = Some(false);
+            f.cracking = None;
         }
     }
 }
 
 fn materials(m: &mut Model, report: &mut Report) {
     for mat in &mut m.materials {
+        if let Some(t) = mat.time.as_mut() {
+            let active =
+                t.aging == Some(true) || t.creep == Some(true) || t.shrinkage == Some(true);
+            if !active {
+                mat.time = None;
+            } else {
+                match t.code.as_deref() {
+                    None | Some("ceb-fip-90") | Some("ceb-fip-2010") => {}
+                    Some(_) => {
+                        report.not_written(
+                            "materials[].time.code",
+                            "the text supports CEBFIP90 and CEBFIP2010",
+                            1,
+                        );
+                        mat.time = None;
+                    }
+                }
+                if let Some(t) = mat.time.as_mut() {
+                    if t.code.is_none() {
+                        t.code = Some("ceb-fip-90".to_string());
+                    }
+                    if t.humidity.is_some_and(|h| (h - 0.5).abs() <= 1e-9) {
+                        t.humidity = None;
+                    }
+                    if t.shrinkage_start.is_some_and(|ts| ts.abs() <= 1e-9) {
+                        t.shrinkage_start = None;
+                    }
+                    if t.cement_s.take().is_some_and(|s| (s - 0.25).abs() > 1e-9) {
+                        report.not_written(
+                            "materials[].time.cement_s",
+                            "the text has no key for cement_s",
+                            1,
+                        );
+                    }
+                    if t.shrinkage_coefficient
+                        .take()
+                        .is_some_and(|sc| (sc - 5.0).abs() > 1e-9)
+                    {
+                        report.not_written(
+                            "materials[].time.shrinkage_coefficient",
+                            "the text has no key for shrinkage_coefficient",
+                            1,
+                        );
+                    }
+                }
+            }
+        }
         if mat.kind.is_none() {
             mat.kind = Some(MaterialType::Other);
         }
@@ -969,12 +1511,148 @@ fn materials(m: &mut Model, report: &mut Report) {
         if mat.fr.take().is_some() {
             report.not_written("materials[].fr", &reason(""), 1);
         }
+        if let Some(nl) = mat.nonlinear.as_mut() {
+            if nl.from.take().is_some() {
+                report.not_written(
+                    "materials[].nonlinear.from",
+                    "material curves are written as explicit user points; generator inputs are not written",
+                    1,
+                );
+            }
+            if nl.hysteresis != MaterialRule::Concrete && nl.energy_factor.take().is_some() {
+                report.not_written(
+                    "materials[].nonlinear.energy_factor",
+                    "ENERGYDEGFACT applies only to Concrete hysteresis",
+                    1,
+                );
+            }
+            if nl.hysteresis == MaterialRule::Pivot {
+                let pv = nl.pivot.get_or_insert(MaterialPivot {
+                    alpha1: super::super::wall_fibers::DEFAULT_PIVOT_ALPHA,
+                    alpha2: super::super::wall_fibers::DEFAULT_PIVOT_ALPHA,
+                    beta1: super::super::wall_fibers::DEFAULT_PIVOT_BETA,
+                    beta2: super::super::wall_fibers::DEFAULT_PIVOT_BETA,
+                    eta: None,
+                });
+                if pv.eta.is_some_and(|e| e != 0.0) {
+                    report.not_written(
+                        "materials[].nonlinear.pivot.eta",
+                        "OSAB pivot hysteresis only takes eta 0",
+                        1,
+                    );
+                    pv.eta = Some(0.0);
+                }
+            } else if nl.pivot.take().is_some() {
+                report.not_written(
+                    "materials[].nonlinear.pivot",
+                    "pivot parameters apply only to Pivot hysteresis",
+                    1,
+                );
+            }
+            if let Some(lims) = nl.limits.as_mut() {
+                let extra: Vec<Id> = lims
+                    .keys()
+                    .filter(|k| !matches!(k.0.as_str(), "IO" | "LS" | "CP"))
+                    .cloned()
+                    .collect();
+                if !extra.is_empty() {
+                    report.not_written(
+                        "materials[].nonlinear.limits",
+                        "ETABS text only holds IO, LS and CP strain limits",
+                        extra.len(),
+                    );
+                    for k in extra {
+                        lims.remove(&k);
+                    }
+                }
+                for sl in lims.values_mut() {
+                    if sl.tension.is_some_and(|v| v <= 0.0) {
+                        sl.tension = None;
+                        report.not_written(
+                            "materials[].nonlinear.limits.tension",
+                            "ETABS tension strain limits must be positive",
+                            1,
+                        );
+                    }
+                    if sl.compression.is_some_and(|v| v >= 0.0) {
+                        sl.compression = None;
+                        report.not_written(
+                            "materials[].nonlinear.limits.compression",
+                            "ETABS compression strain limits must be negative in OSAB",
+                            1,
+                        );
+                    }
+                }
+                lims.retain(|_, sl| sl.tension.is_some() || sl.compression.is_some());
+                if lims.is_empty() {
+                    nl.limits = None;
+                }
+            }
+            nl.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            if nl.points.len() < 2 {
+                report.not_written(
+                    "materials[].nonlinear",
+                    "a user material curve needs at least 2 points",
+                    1,
+                );
+                mat.nonlinear = None;
+            }
+        }
     }
 }
 
+fn limit_states(m: &mut Model, report: &mut Report) {
+    let extra = m
+        .limit_states
+        .iter()
+        .filter(|ls| !matches!(ls.id.0.as_str(), "IO" | "LS" | "CP"))
+        .count();
+    if extra > 0 {
+        report.not_written(
+            "limit_states",
+            "ETABS text only holds IO, LS and CP limit states",
+            extra,
+        );
+    }
+    let mut used: HashSet<&str> = HashSet::new();
+    for mat in &m.materials {
+        if let Some(lims) = mat.nonlinear.as_ref().and_then(|nl| nl.limits.as_ref()) {
+            for k in lims.keys() {
+                used.insert(k.0.as_str());
+            }
+        }
+    }
+    for hp in &m.hinge_properties {
+        for k in hp.limits.keys() {
+            used.insert(k.as_str());
+        }
+    }
+    let unused = m
+        .limit_states
+        .iter()
+        .filter(|ls| {
+            matches!(ls.id.0.as_str(), "IO" | "LS" | "CP") && !used.contains(ls.id.0.as_str())
+        })
+        .count();
+    if unused > 0 {
+        report.not_written(
+            "limit_states (without material or hinge limits)",
+            "ETABS text only carries IO, LS and CP through material and hinge limits",
+            unused,
+        );
+    }
+    m.limit_states = ["IO", "LS", "CP"]
+        .into_iter()
+        .filter(|name| used.contains(name))
+        .map(|name| osab_solver::model::LimitState {
+            id: Id(name.to_string()),
+        })
+        .collect();
+}
+
 /// An angle mirrored about local 2 inside its shape: the text has the plain angle and mirrors its frames
-/// (`MIRROR2`), which mirrors the section's stiffness with it, as OSAB's frame mirror does (measured 2026-11-25:
-/// the program's frame mirror turns the angle's coupling as OSAB's mirrored shape does). The frame mirror also
+/// (`MIRROR2`), which mirrors the section's stiffness with it, as OSAB's frame mirror does.
+/// The frame mirror also
 /// mirrors the box of the cardinal points, so a point off the middle column is written as its mirror image (1
 /// and 3, 4 and 6, 7 and 9 swapped). A frame mirrored itself on such an angle is mirrored twice: written on the
 /// plain angle without the mirror, its point's mirror image.
@@ -1020,8 +1698,37 @@ fn mirrored_angles(m: &mut Model, report: &mut Report) {
 /// section per material (the text gives a section its material, OSAB gives it to the frame).
 fn sections(m: &mut Model, given: &mut Given, report: &mut Report) {
     self_weight_as_modifiers(m, report);
+    let es_29000_ksi =
+        199_947_978.795_957_62 * 1000.0 / m.units.newtons() * m.units.metres().powi(2);
+    let non_beam_secs: HashSet<Id> = m
+        .frames
+        .iter()
+        .filter(|f| !m.is_beam(f))
+        .map(|f| f.section.clone())
+        .collect();
     let mut gone: HashSet<Id> = HashSet::new();
     for s in &mut m.sections {
+        if let Some(rf) = s.reinforcement.as_mut() {
+            if let Some(e) = rf.e.take() {
+                if ((e - es_29000_ksi).abs() / es_29000_ksi) > 1e-4 {
+                    report.not_written(
+                        "sections[].reinforcement.E",
+                        "REBARRATIOUSER has no bar modulus key (uses 29,000 ksi)",
+                        1,
+                    );
+                }
+            }
+            if rf.area.is_none() || !non_beam_secs.contains(&s.id) {
+                if rf.area.is_some() {
+                    report.not_written(
+                        "sections[].reinforcement",
+                        "REBARRATIOUSER applies only to non-beam frame lines",
+                        1,
+                    );
+                }
+                s.reinforcement = None;
+            }
+        }
         if s.nonprismatic.is_some() {
             continue;
         }
@@ -1104,6 +1811,8 @@ fn sections(m: &mut Model, given: &mut Given, report: &mut Report) {
             "shape",
             "nonprismatic",
             "stiff_zone",
+            "reinforcement",
+            "notional_size",
         ],
         &[
             ("I23", "G4"),
@@ -1407,6 +2116,8 @@ fn piece_sections(
                 ..Default::default()
             };
             out.push(Section {
+                notional_size: None,
+                reinforcement: None,
                 id: id.clone(),
                 A: area,
                 J: lin(a.J * ka.J, b.J * kb.J),
@@ -1513,6 +2224,94 @@ fn area_sections(m: &mut Model, given: &mut Given, report: &mut Report) {
         retain(&mut m.areas, &mut given.areas, |a| {
             !decks.contains(&a.section)
         });
+    }
+    // Propagate area_sections[].wall_reinforcement and creep_reinforcement to areas.
+    let mut sec_reinf = HashMap::new();
+    let mut sec_creep_reinf = HashMap::new();
+    let mut sec_mat = HashMap::new();
+    for s in &mut m.area_sections {
+        sec_mat.insert(s.id.clone(), s.material.clone());
+        if let Some(wr) = s.wall_reinforcement.take() {
+            sec_reinf.insert(s.id.clone(), wr);
+        }
+        if let Some(cr) = s.creep_reinforcement.take() {
+            sec_creep_reinf.insert(s.id.clone(), cr);
+        }
+    }
+    let es_29000_ksi =
+        199_947_978.795_957_62 * 1000.0 / m.units.newtons() * m.units.metres().powi(2);
+    for a in &mut m.areas {
+        if a.creep_reinforcement.is_none() {
+            if let Some(cr) = sec_creep_reinf.get(&a.section) {
+                a.creep_reinforcement = Some(cr.clone());
+            }
+        }
+        if let Some(cr) = a.creep_reinforcement.as_mut() {
+            if let Some(h) = cr.horizontal.take() {
+                if (h - 0.0025).abs() > 1e-9 {
+                    report.not_written(
+                        "areas[].creep_reinforcement.horizontal",
+                        "ETABS writes one wall rebar ratio (vertical); horizontal != 0.0025 is not written",
+                        1,
+                    );
+                }
+            }
+            if let Some(e) = cr.e.take() {
+                if (e - es_29000_ksi).abs() > 1e-3 * es_29000_ksi {
+                    report.not_written(
+                        "areas[].creep_reinforcement.E",
+                        "ETABS wall creep reinforcement uses 29000 ksi steel modulus",
+                        1,
+                    );
+                }
+            }
+        }
+        if a.wall_reinforcement.is_none() {
+            if let Some(wr) = sec_reinf.get(&a.section) {
+                a.wall_reinforcement = Some(wr.clone());
+            }
+        }
+        let Some(wr) = a.wall_reinforcement.as_mut() else {
+            continue;
+        };
+        if wr.fibers.take().is_some() {
+            report.not_written(
+                "areas[].wall_reinforcement.fibers",
+                "the text has no key for wall fiber counts",
+                1,
+            );
+        }
+        if let Some(bars) = wr.bars_out_of_concrete.take() {
+            if !bars {
+                report.not_written(
+                    "areas[].wall_reinforcement.bars_out_of_concrete",
+                    "ETABS wall fiber hinge always subtracts rebar area from concrete",
+                    1,
+                );
+            }
+        }
+        let section_material = sec_mat.get(&a.section).cloned();
+        if let (Some(c), Some(sm)) = (&wr.concrete, &section_material) {
+            if c != sm {
+                report.not_written(
+                    "areas[].wall_reinforcement.concrete",
+                    "ETABS wall fiber hinge uses the wall section's material",
+                    1,
+                );
+            }
+        }
+        wr.concrete = section_material;
+        let ok = wr.vertical.is_some_and(|v| v > 0.0)
+            && wr.steel.as_ref().is_some_and(|s| !s.0.is_empty())
+            && wr.concrete.as_ref().is_some_and(|c| !c.0.is_empty());
+        if !ok {
+            report.not_written(
+                "areas[].wall_reinforcement",
+                "ETABS uniform wall reinforcement requires vertical ratio, steel material and wall concrete material",
+                1,
+            );
+            a.wall_reinforcement = None;
+        }
     }
     keep_fields(
         &mut m.area_sections,
@@ -1841,18 +2640,109 @@ fn supports_and_masses(m: &mut Model, report: &mut Report) {
 
 fn mass_source(m: &mut Model) {
     let cases = m.load_cases.clone();
-    let Some(ms) = &mut m.mass_source else {
-        return;
-    };
     // Loads named by case: their patterns (the program's mass source names patterns).
-    by_patterns(&cases, &mut ms.loads);
-    if ms.elements
-        && ms.joint_masses
-        && ms.loads.is_empty()
-        && ms.lateral_only
-        && ms.lump_at_stories
-    {
+    for ms in m.mass_sources_mut() {
+        by_patterns(&cases, &mut ms.loads);
+    }
+    if m.mass_source.as_ref().is_some_and(|ms| {
+        ms.elements
+            && ms.joint_masses
+            && ms.loads.is_empty()
+            && ms.lateral_only
+            && ms.lump_at_stories
+    }) {
         m.mass_source = None;
+    }
+}
+
+/// Staged cases are written whole or not at all: omit any case with an area section change or an
+/// unknown stage field so its combinations are pruned with it.
+fn staged_cases(m: &mut Model, report: &mut Report) {
+    let frame_sections: HashSet<Id> = m.sections.iter().map(|s| s.id.clone()).collect();
+    let area_sections: HashSet<Id> = m.area_sections.iter().map(|s| s.id.clone()).collect();
+    let materials: HashMap<Id, Id> = m
+        .frames
+        .iter()
+        .filter(|f| !f.section.0.is_empty())
+        .map(|f| (f.id.clone(), f.material.clone()))
+        .collect();
+    // The text gives a section its material: the one of the frames on it, or of the frames a stage changes to it.
+    let mut section_material: HashMap<Id, Id> = m
+        .frames
+        .iter()
+        .filter(|f| !f.section.0.is_empty())
+        .map(|f| (f.section.clone(), f.material.clone()))
+        .collect();
+    let mut dropped_area = 0usize;
+    let mut dropped_unknown = 0usize;
+    let mut dropped_material = 0usize;
+    let mut cases = std::mem::take(&mut m.load_cases);
+    cases.retain(|c| {
+        let Some(stages) = c.nonlinear.as_ref().and_then(|n| n.stages.as_ref()) else {
+            return true;
+        };
+        let has_unknown = stages.iter().any(|st| {
+            !st.other.is_empty()
+                || st.add.iter().any(|a| !a.other.is_empty())
+                || st.remove.iter().any(|r| !r.other.is_empty())
+                || st.change.iter().any(|ch| !ch.other.is_empty())
+                || st.loads.iter().any(|l| !l.other.is_empty())
+        });
+        if has_unknown {
+            dropped_unknown += 1;
+            return false;
+        }
+        let has_area_change = stages.iter().any(|st| {
+            st.change.iter().any(|ch| {
+                crate::core::stages::group_by_name(m, &ch.group)
+                    .is_some_and(|g| !g.areas.is_empty())
+                    || area_sections.contains(&ch.section)
+                    || !frame_sections.contains(&ch.section)
+            })
+        });
+        if has_area_change {
+            dropped_area += 1;
+            return false;
+        }
+        let mut with_case = section_material.clone();
+        for ch in stages.iter().flat_map(|st| &st.change) {
+            if let Some(g) = crate::core::stages::group_by_name(m, &ch.group) {
+                for mat in g.frames.iter().filter_map(|f| materials.get(f)) {
+                    if with_case
+                        .entry(ch.section.clone())
+                        .or_insert_with(|| mat.clone())
+                        != mat
+                    {
+                        dropped_material += 1;
+                        return false;
+                    }
+                }
+            }
+        }
+        section_material = with_case;
+        true
+    });
+    m.load_cases = cases;
+    if dropped_material > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.stages[].change (material)",
+            "the text gives a section its material: a stage changes frames to a section that is written with another material: case and its combinations not written",
+            dropped_material,
+        );
+    }
+    if dropped_unknown > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.stages (unknown field)",
+            "ETABS text export does not know a field on this stage: case and its combinations not written",
+            dropped_unknown,
+        );
+    }
+    if dropped_area > 0 {
+        report.not_written(
+            "load_cases[].nonlinear.stages[].change (area)",
+            "ETABS text export has no spelling for an area section change: case and its combinations not written",
+            dropped_area,
+        );
     }
 }
 
@@ -1863,16 +2753,23 @@ fn combinations(m: &mut Model, report: &mut Report) {
         .iter()
         .map(|c| c.id.clone())
         .chain(m.spectrum_cases.iter().map(|c| c.id.clone()))
+        .chain(m.history_cases.iter().map(|c| c.id.clone()))
         .collect();
     loop {
-        let combos: HashSet<Id> = m.load_combinations.iter().map(|c| c.id.clone()).collect();
+        let combos: HashSet<Id> = m
+            .load_combinations
+            .iter()
+            .filter(|c| c.kind != osab_solver::model::ComboType::Mean)
+            .map(|c| c.id.clone())
+            .collect();
         let n = m.load_combinations.len();
         m.load_combinations.retain(|c| {
-            c.items.iter().all(|it| match (&it.case, &it.combo) {
-                (Some(x), _) => cases.contains(x),
-                (None, Some(x)) => combos.contains(x),
-                _ => true,
-            })
+            c.kind == osab_solver::model::ComboType::Mean
+                || c.items.iter().all(|it| match (&it.case, &it.combo) {
+                    (Some(x), _) => cases.contains(x),
+                    (None, Some(x)) => combos.contains(x),
+                    _ => true,
+                })
         });
         if m.load_combinations.len() == n {
             break;
@@ -1968,33 +2865,45 @@ pub(super) fn core_id(section: &Id) -> String {
     format!("{}_CORE", section.0)
 }
 
-/// Groups keep the members the export writes (joints, frames and areas of the prepared model); links in groups
-/// and a group's colour are not written. A group named All (any case) is not written either: the program has its
-/// own group of every object by that name and drops a text's (measured 2026-11-21, the groups fixture).
+/// Groups keep the members the export writes (joints, frames, links and areas of the prepared model);
+/// a group's colour is not written. The program has its own group of every object named All (any case) and drops
+/// a text's: a group of that name that holds every object is not
+/// written, any other one gets another name, in the stages too.
 fn groups(m: &mut Model, report: &mut Report) {
-    let all = m.groups.len();
-    m.groups.retain(|g| !g.id.0.eq_ignore_ascii_case("all"));
-    if m.groups.len() < all {
-        report.not_written(
-            "groups (named All)",
-            "the group of every object that the program that reads this text makes itself",
-            all - m.groups.len(),
-        );
+    let named: Vec<Id> = (m.groups.iter().map(|g| &g.id))
+        .filter(|id| id.0.eq_ignore_ascii_case("all"))
+        .cloned()
+        .collect();
+    for id in named {
+        let k = m.groups.iter().position(|g| g.id == id).unwrap();
+        if is_all_objects_group(m, &m.groups[k]) {
+            m.groups.remove(k);
+            rename_group_in_stages(m, &id, &Id::from("All"));
+            report.not_written(
+                "groups (named All)",
+                "the group of every object that the program that reads this text makes itself",
+                1,
+            );
+        } else {
+            let name = name_for_listed_all(m);
+            report.note(format!(
+                "group {id} is written as \"{name}\": in the text, All is the group of every object"
+            ));
+            rename_group_in_stages(m, &id, &name);
+            m.groups[k].id = name;
+        }
     }
     let nodes: HashSet<Id> = m.nodes.iter().map(|n| n.id.clone()).collect();
     let frames: HashSet<Id> = m.frames.iter().map(|f| f.id.clone()).collect();
     let areas: HashSet<Id> = m.areas.iter().map(|a| a.id.clone()).collect();
-    let (mut links, mut colours) = (0, 0);
+    let links: HashSet<Id> = m.links.iter().map(|l| l.id.clone()).collect();
+    let mut colours = 0;
     for g in &mut m.groups {
         g.nodes.retain(|id| nodes.contains(id));
         g.frames.retain(|id| frames.contains(id));
         g.areas.retain(|id| areas.contains(id));
-        links += g.links.len();
-        g.links.clear();
+        g.links.retain(|id| links.contains(id));
         colours += usize::from(g.color.take().is_some());
-    }
-    if links > 0 {
-        report.not_written("groups[].links", &reason("G10"), links);
     }
     if colours > 0 {
         report.not_written("groups[].color", &reason(""), colours);
@@ -2010,6 +2919,11 @@ fn unused_joints(m: &mut Model, given: &mut Given, report: &mut Report) {
     used.extend(m.supports.iter().map(|s| s.node.clone()));
     used.extend(m.masses.iter().map(|s| s.node.clone()));
     used.extend(m.springs.iter().map(|s| s.node.clone()));
+    used.extend(
+        m.load_cases
+            .iter()
+            .filter_map(|c| c.nonlinear.as_ref()?.control.as_ref()?.joint.clone()),
+    );
     used.extend(
         m.load_patterns
             .iter()
@@ -2122,31 +3036,673 @@ fn grid(m: &mut Model, report: &mut Report) {
         }
         out
     };
-    let lines = |dir: &str| -> Vec<Value> {
-        g.get(dir)
+    let lines_of = |obj: &Value, dir: &str| -> Vec<Value> {
+        obj.get(dir)
             .and_then(Value::as_array)
             .map(|a| a.iter().map(line).collect())
             .unwrap_or_default()
     };
-    let (mut x, mut y) = (lines("x"), lines("y"));
-    if x.is_empty() {
-        x.push(json!({ "label": "A", "coord": x0, "bubble": "end" }));
+    let systems: Vec<Value> = g
+        .get("systems")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|s| {
+                    let mut out = json!({
+                        "name": s.get("name").and_then(Value::as_str).unwrap_or("G2"),
+                        "x": lines_of(s, "x"),
+                        "y": lines_of(s, "y"),
+                    });
+                    for k in ["x0", "y0", "rotation"] {
+                        if let Some(v) = s.get(k).and_then(Value::as_f64).filter(|v| *v != 0.0) {
+                            out[k] = json!(v);
+                        }
+                    }
+                    for k in ["bottom", "top"] {
+                        if let Some(v) = s.get(k).and_then(Value::as_str) {
+                            out[k] = json!(v);
+                        }
+                    }
+                    if let Some(gen) = s.get("general").and_then(Value::as_array) {
+                        if !gen.is_empty() {
+                            out["general"] = json!(gen);
+                        }
+                    }
+                    out
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mut x, mut y) = (lines_of(&g, "x"), lines_of(&g, "y"));
+    if systems.is_empty() {
+        if x.is_empty() {
+            x.push(json!({ "label": "A", "coord": x0, "bubble": "end" }));
+        }
+        if y.is_empty() {
+            y.push(json!({ "label": "1", "coord": y0, "bubble": "start" }));
+        }
     }
-    if y.is_empty() {
-        y.push(json!({ "label": "1", "coord": y0, "bubble": "start" }));
-    }
-    let name = g.get("name").and_then(Value::as_str).unwrap_or("G1");
     let stories: Vec<Value> = m
         .stories
         .iter()
         .map(|s| json!({ "label": s.id.0, "z": s.z }))
         .collect();
     // Always a bubble size (the program's default 1.25 m when the model gives none): without one, the program
-    // opens nothing of a file in which an area has a diaphragm (measured 2026-11-21, ETABS 23.3.2).
+    // opens nothing of a file in which an area has a diaphragm.
     let bubble = g
         .get("bubble")
         .and_then(Value::as_f64)
         .unwrap_or(1.25 / m.units.metres());
-    let grid = json!({ "name": name, "x": x, "y": y, "stories": stories, "bubble": bubble });
+    let mut grid = json!({ "x": x, "y": y, "stories": stories, "bubble": bubble });
+    if let Some(name) = g.get("name").and_then(Value::as_str) {
+        grid["name"] = json!(name);
+    } else if systems.is_empty() {
+        grid["name"] = json!("G1");
+    }
+    if !systems.is_empty() {
+        grid["systems"] = json!(systems);
+    }
+    if let Some(gen) = g.get("general").and_then(Value::as_array) {
+        if !gen.is_empty() {
+            grid["general"] = json!(gen);
+        }
+    }
+    if let Some(planes) = g.get("planes").and_then(Value::as_array) {
+        if !planes.is_empty() {
+            grid["planes"] = json!(planes);
+        }
+    }
     m.gui = Some(json!({ "grid": grid }));
+}
+
+/// Lower library fiber-wall hinges (rules and even/listed definitions) into explicit listed
+/// `FiberPM3` properties (one per generated entry and width) and strip capacity-only hinges.
+fn prepare_library_hinges(m: &mut Model, report: &mut Report) {
+    use osab_solver::model::hinges::shortest_f64;
+    use osab_solver::model::{
+        AreaHinge, FiberWallLayout, HingeBehaviour, HingeDirection, HingeKind, HingeProperty,
+        ListedWallFiber, ResolvedFiberWall,
+    };
+
+    // 1. Keep data-only V2 horizontal wall reinforcement entries assigned to walls (F2),
+    //    and strip all other capacity-only entries (acceptance checks, not ETABS deformation hinges).
+    let is_data_only_horz = |p: &HingeProperty| -> bool {
+        p.behaviour == HingeBehaviour::Capacity
+            && p.effective_kind().is_single()
+            && p.direction == HingeDirection::V2
+            && p.capacity.is_none()
+            && p.horizontal.is_some()
+    };
+    let horz_ratio_by_id: HashMap<Id, f64> = m
+        .hinge_properties
+        .iter()
+        .filter(|p| is_data_only_horz(p))
+        .filter_map(|p| p.horizontal.map(|h| (p.id.clone(), h)))
+        .collect();
+    let mut area_horz: HashMap<usize, f64> = HashMap::new();
+    let mut assigned_horz_ids: HashSet<Id> = HashSet::new();
+    for (ai, a) in m.areas.iter().enumerate() {
+        let Some(section) = m.area_section(&a.section) else {
+            continue;
+        };
+        for h in m.effective_area_hinges(a, section) {
+            if let Some(&ratio) = horz_ratio_by_id.get(&h.property) {
+                area_horz.entry(ai).or_insert(ratio);
+                assigned_horz_ids.insert(h.property.clone());
+            }
+        }
+    }
+
+    let mut cap_ids: HashSet<Id> = HashSet::new();
+    let mut stripped_cap_count = 0usize;
+    for p in &m.hinge_properties {
+        if p.behaviour == HingeBehaviour::Capacity {
+            cap_ids.insert(p.id.clone());
+            if !assigned_horz_ids.contains(&p.id) {
+                stripped_cap_count += 1;
+            }
+        }
+    }
+    for r in &m.hinge_rules {
+        if r.behaviour == HingeBehaviour::Capacity {
+            cap_ids.insert(r.id.clone());
+            stripped_cap_count += 1;
+        }
+    }
+    if stripped_cap_count > 0 {
+        report.not_written(
+            "hinge_properties (capacity-only)",
+            "capacity-only hinges are OSAB acceptance checks and are not written to ETABS text",
+            stripped_cap_count,
+        );
+    }
+    if !cap_ids.is_empty() {
+        m.hinge_properties.retain(|p| !cap_ids.contains(&p.id));
+        m.hinge_rules.retain(|r| !cap_ids.contains(&r.id));
+        for f in &mut m.frames {
+            f.hinges.retain(|h| !cap_ids.contains(&h.property));
+        }
+        for a in &mut m.areas {
+            a.hinges.retain(|h| !cap_ids.contains(&h.property));
+        }
+        for s in &mut m.area_sections {
+            s.hinges.retain(|h| !cap_ids.contains(&h.property));
+        }
+    }
+
+    // 2. Resolve library fiber-wall assignments on areas and area sections.
+    let at = pos(m);
+    let panel_width_of = |a: &osab_solver::model::Area| -> Option<f64> {
+        if a.nodes.len() < 4 {
+            return None;
+        }
+        let pts: Vec<Vec3> = a
+            .nodes
+            .iter()
+            .filter_map(|id| at.get(id).copied())
+            .collect();
+        if pts.len() < 4 {
+            return None;
+        }
+        let axis = area_axes(&pts, 0.0)[0];
+        let centre = scale(add(pts[0], pts[2]), 0.5);
+        let w = dot(sub(pts[0], centre), axis).abs() * 2.0;
+        (w > 0.0 && w.is_finite()).then_some(w)
+    };
+
+    // Plan exported listed properties for each (entry_id, width) from Even definitions/rules.
+    let mut even_keys: HashMap<(String, i64), (String, f64, Vec<ListedWallFiber>)> = HashMap::new();
+    let mut even_key_order: Vec<(String, i64)> = Vec::new();
+    let mut even_entry_widths: HashMap<String, Vec<i64>> = HashMap::new();
+    enum AreaFiberTarget {
+        Listed(Id),
+        Even((String, i64)),
+    }
+    let mut area_assignments: Vec<(usize, AreaFiberTarget)> = Vec::new();
+    let mut used_ids: HashSet<String> = m.hinge_properties.iter().map(|p| p.id.0.clone()).collect();
+
+    for (ai, a) in m.areas.iter().enumerate() {
+        let Some(section) = m.area_section(&a.section) else {
+            continue;
+        };
+        let eff = m.effective_area_hinges(a, section);
+        let Some(h) = eff.iter().find(|h| {
+            m.hinge_entry(&h.property)
+                .is_some_and(|e| e.kind() == HingeKind::FiberWall && !e.is_capacity())
+        }) else {
+            continue;
+        };
+        let Some(entry) = m.hinge_entry(&h.property) else {
+            continue;
+        };
+        let Ok(resolved) = m.resolve_fiber_wall_entry(entry, section) else {
+            continue;
+        };
+        match resolved {
+            ResolvedFiberWall::Listed { .. } => {
+                area_assignments.push((ai, AreaFiberTarget::Listed(h.property.clone())));
+            }
+            ResolvedFiberWall::Even { thickness, .. } => {
+                let Some(w) = panel_width_of(a) else {
+                    continue;
+                };
+                let Ok(fsec) = m.fiber_section_from_resolved(&resolved) else {
+                    continue;
+                };
+                let w_key = (w * 1e6).round() as i64;
+                let key = (h.property.0.clone(), w_key);
+                if !even_keys.contains_key(&key) {
+                    let fibers: Vec<ListedWallFiber> = fsec
+                        .fibers(w, thickness)
+                        .map(|f| ListedWallFiber {
+                            x: f.x,
+                            area: f.area,
+                            material: f.material.id.clone(),
+                        })
+                        .collect();
+                    even_keys.insert(key.clone(), (h.property.0.clone(), w, fibers));
+                    even_key_order.push(key.clone());
+                    let widths = even_entry_widths.entry(h.property.0.clone()).or_default();
+                    if !widths.contains(&w_key) {
+                        widths.push(w_key);
+                    }
+                }
+                area_assignments.push((ai, AreaFiberTarget::Even(key)));
+            }
+        }
+    }
+
+    // Remove Even FiberWall properties from hinge_properties (they are replaced by Listed ones).
+    let mut dropped_unassigned_even = 0usize;
+    m.hinge_properties.retain(|p| {
+        if p.effective_kind() == HingeKind::FiberWall
+            && p.layout.unwrap_or_default() == FiberWallLayout::Even
+        {
+            if !even_entry_widths.contains_key(&p.id.0) {
+                dropped_unassigned_even += 1;
+            }
+            used_ids.remove(&p.id.0);
+            return false;
+        }
+        true
+    });
+    if dropped_unassigned_even > 0 {
+        report.not_written(
+            "hinge_properties (unassigned even fiber-wall)",
+            "ETABS FiberPM3 requires explicit fiber areas and positions from a wall panel's width",
+            dropped_unassigned_even,
+        );
+    }
+
+    // Assign export property names for each (entry_id, w_key) and emit Listed HingeProperty entries.
+    let mut key_to_id: HashMap<(String, i64), Id> = HashMap::new();
+    for key in even_key_order {
+        let (base, w, fibers) = even_keys.remove(&key).expect("even key");
+        let multi = even_entry_widths.get(&base).is_some_and(|ws| ws.len() > 1);
+        let prop_id = if !multi && !used_ids.contains(&base) {
+            base.clone()
+        } else {
+            let mut idx = 1usize;
+            loop {
+                let cand = format!("{base}_w{idx}");
+                if !used_ids.contains(&cand) {
+                    break cand;
+                }
+                idx += 1;
+            }
+        };
+        used_ids.insert(prop_id.clone());
+        m.hinge_properties.push(HingeProperty {
+            id: Id(prop_id.clone()),
+            kind: Some(HingeKind::FiberWall),
+            behaviour: HingeBehaviour::Backbone,
+            layout: Some(FiberWallLayout::Listed),
+            width: Some(w),
+            fibers,
+            ..HingeProperty::default()
+        });
+        key_to_id.insert(key, Id(prop_id));
+    }
+
+    // Apply lowered FiberWall assignments to areas and clear area_sections[].hinges.
+    for s in &mut m.area_sections {
+        s.hinges.clear();
+    }
+    for (ai, target) in area_assignments {
+        let prop_id = match target {
+            AreaFiberTarget::Listed(id) => id,
+            AreaFiberTarget::Even(k) => key_to_id.get(&k).cloned().expect("key_to_id"),
+        };
+        m.areas[ai].hinges = vec![AreaHinge {
+            property: prop_id,
+            at: None,
+        }];
+    }
+
+    // Re-attach canonical data-only V2 horizontal wall reinforcement entries (F2) for export & round-trip.
+    if !area_horz.is_empty() {
+        let mut horz_order: Vec<(usize, f64)> = area_horz.into_iter().collect();
+        horz_order.sort_by_key(|(ai, _)| *ai);
+        let mut horz_props: HashMap<u64, Id> = HashMap::new();
+        for (ai, h) in horz_order {
+            let prop_id = horz_props
+                .entry(h.to_bits())
+                .or_insert_with(|| {
+                    let base = format!("WALL-V2-HORZ-{}", shortest_f64(h));
+                    let mut cand = base.clone();
+                    let mut k = 2usize;
+                    while !used_ids.insert(cand.clone()) {
+                        cand = format!("{base}-{k}");
+                        k += 1;
+                    }
+                    let id = Id(cand);
+                    m.hinge_properties.push(HingeProperty {
+                        id: id.clone(),
+                        kind: Some(HingeKind::Single),
+                        behaviour: HingeBehaviour::Capacity,
+                        direction: HingeDirection::V2,
+                        has_direction: true,
+                        horizontal: Some(h),
+                        capacity: None,
+                        ..HingeProperty::default()
+                    });
+                    id
+                })
+                .clone();
+            m.areas[ai].hinges.push(AreaHinge {
+                property: prop_id,
+                at: None,
+            });
+        }
+    }
+
+    // 3. Lower or keep FiberFrame definitions and rules.
+    use osab_solver::model::hinges::{
+        FiberFrameBars, FiberFrameSection, ListedFrameFiber, RuleSource, RuleValue,
+    };
+
+    // Lower rectangular FiberFrame HingeProperties to listed fibers so exact fibers round-trip.
+    let rect_ff_lowered: Vec<(usize, Vec<ListedFrameFiber>)> = m
+        .hinge_properties
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            if p.effective_kind() != HingeKind::FiberFrame {
+                return None;
+            }
+            p.section.as_ref()?.rectangle.as_ref()?;
+            let entry = osab_solver::model::hinges::HingeEntry::Property(p);
+            let resolved = m.resolve_fiber_frame_entry(entry, None).ok()?;
+            let fibers = resolved
+                .fibers
+                .into_iter()
+                .map(|f| ListedFrameFiber {
+                    y: f.y,
+                    z: f.z,
+                    area: f.area,
+                    material: f.material,
+                })
+                .collect();
+            Some((i, fibers))
+        })
+        .collect();
+    for (i, fibers) in rect_ff_lowered {
+        m.hinge_properties[i].section = Some(FiberFrameSection {
+            rectangle: None,
+            fibers,
+        });
+    }
+
+    // Track concrete section bar layouts already claimed by kept FROMSECTION "Yes" FiberFrame rules.
+    let mut section_bars: HashMap<Id, (Id, f64, FiberFrameBars)> = HashMap::new();
+    let mut kept_ff_rules: Vec<osab_solver::model::HingeRule> = Vec::new();
+    let mut ff_rule_reassignments: Vec<(usize, usize, Id)> = Vec::new();
+    let mut new_ff_props: Vec<HingeProperty> = Vec::new();
+    let mut unassigned_ff_rules = 0usize;
+    let mut other_rules = 0usize;
+
+    let rules_snapshot = m.hinge_rules.clone();
+    for r in rules_snapshot {
+        if r.kind == HingeKind::FiberWall {
+            continue;
+        }
+        if r.kind != HingeKind::FiberFrame {
+            other_rules += 1;
+            continue;
+        }
+        let Some(lp) = r.length.filter(|&v| v > 0.0 && v.is_finite()) else {
+            other_rules += 1;
+            continue;
+        };
+        let Some(sec_rule) = r.section.as_ref() else {
+            other_rules += 1;
+            continue;
+        };
+        // Listed FiberFrame rule -> lower directly to a listed FiberFrame HingeProperty.
+        if !sec_rule.fibers.is_empty() && sec_rule.rectangle.is_none() {
+            new_ff_props.push(HingeProperty {
+                id: r.id.clone(),
+                kind: Some(HingeKind::FiberFrame),
+                behaviour: HingeBehaviour::Backbone,
+                actions: vec![
+                    osab_solver::model::HingeDirection::P,
+                    osab_solver::model::HingeDirection::M2,
+                    osab_solver::model::HingeDirection::M3,
+                ],
+                length: Some(lp),
+                section: Some(FiberFrameSection {
+                    rectangle: None,
+                    fibers: sec_rule.fibers.clone(),
+                }),
+                ..HingeProperty::default()
+            });
+            continue;
+        }
+
+        // Rectangular FiberFrame rule: find all frames referencing it.
+        let assigned_frames: Vec<(usize, usize)> = m
+            .frames
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, f)| {
+                f.hinges
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| h.property == r.id)
+                    .map(move |(hi, _)| (fi, hi))
+            })
+            .collect();
+        if assigned_frames.is_empty() {
+            unassigned_ff_rules += 1;
+            continue;
+        }
+
+        // Check whether this rule can be kept as FROMSECTION "Yes" + CONCRETESECTION.
+        let can_keep_from_section = (|| -> Option<(Id, f64, FiberFrameBars, Vec<Id>)> {
+            let rect = sec_rule.rectangle.as_ref()?;
+            if rect.fibers.is_some() || rect.bars_out_of_concrete == Some(false) {
+                return None;
+            }
+            let steel = match rect.steel.as_ref()? {
+                RuleValue::Typed(id) => id.clone(),
+                RuleValue::From(_) => return None,
+            };
+            let cover = rect.cover?;
+            let bars = rect.bars?;
+            let d_bar = (4.0 * bars.area / std::f64::consts::PI).sqrt();
+            if cover - 0.5 * d_bar <= 0.0 {
+                return None;
+            }
+            let mut secs = Vec::new();
+            for &(fi, _) in &assigned_frames {
+                let f = &m.frames[fi];
+                let s = m.sections.iter().find(|s| s.id == f.section)?;
+                let obj = s.shape.as_ref()?.as_object()?;
+                if obj.get("type")?.as_str()? != "rectangle" {
+                    return None;
+                }
+                let sb = obj.get("width")?.as_f64()?;
+                let sh = obj.get("depth")?.as_f64()?;
+                if let Some(RuleValue::Typed(b)) = &rect.b {
+                    if (b - sb).abs() > 1e-6 * sb.max(1.0) {
+                        return None;
+                    }
+                }
+                if let Some(RuleValue::Typed(h)) = &rect.h {
+                    if (h - sh).abs() > 1e-6 * sh.max(1.0) {
+                        return None;
+                    }
+                }
+                if let Some(RuleValue::Typed(c)) = &rect.concrete {
+                    if c != &f.material {
+                        return None;
+                    }
+                }
+                if let Some((prev_steel, prev_cov, prev_bars)) = section_bars.get(&f.section) {
+                    if prev_steel != &steel
+                        || (prev_cov - cover).abs() > 1e-6 * prev_cov.max(1.0)
+                        || prev_bars.count != bars.count
+                        || (prev_bars.area - bars.area).abs() > 1e-6 * prev_bars.area.max(1e-9)
+                    {
+                        return None;
+                    }
+                }
+                if !secs.contains(&f.section) {
+                    secs.push(f.section.clone());
+                }
+            }
+            Some((steel, cover, bars, secs))
+        })();
+
+        if let Some((steel, cover, bars, secs)) = can_keep_from_section {
+            for sid in secs {
+                section_bars.insert(sid, (steel.clone(), cover, bars));
+            }
+            let mut kept = r.clone();
+            if let Some(rect) = kept.section.as_mut().and_then(|s| s.rectangle.as_mut()) {
+                rect.b = Some(RuleValue::From(RuleSource {
+                    from: "section".into(),
+                }));
+                rect.h = Some(RuleValue::From(RuleSource {
+                    from: "section".into(),
+                }));
+                rect.concrete = Some(RuleValue::From(RuleSource {
+                    from: "section".into(),
+                }));
+                rect.bars_out_of_concrete = Some(true);
+            }
+            kept_ff_rules.push(kept);
+            continue;
+        }
+
+        // Otherwise lower each assigned frame to a listed FiberFrame property.
+        let mut by_sec: Vec<(Id, Id)> = Vec::new();
+        for &(fi, hi) in &assigned_frames {
+            let f = &m.frames[fi];
+            if let Some((_, pid)) = by_sec.iter().find(|(sid, _)| sid == &f.section) {
+                ff_rule_reassignments.push((fi, hi, pid.clone()));
+                continue;
+            }
+            let entry = osab_solver::model::hinges::HingeEntry::Rule(&r);
+            let Ok(resolved) = m.resolve_fiber_frame_entry(entry, Some(f)) else {
+                continue;
+            };
+            let prop_id = if by_sec.is_empty() && !used_ids.contains(&r.id.0) {
+                r.id.0.clone()
+            } else {
+                let mut idx = 1usize;
+                loop {
+                    let cand = format!("{}_s{idx}", r.id.0);
+                    if !used_ids.contains(&cand) {
+                        break cand;
+                    }
+                    idx += 1;
+                }
+            };
+            used_ids.insert(prop_id.clone());
+            let fibers = resolved
+                .fibers
+                .into_iter()
+                .map(|rf| ListedFrameFiber {
+                    y: rf.y,
+                    z: rf.z,
+                    area: rf.area,
+                    material: rf.material,
+                })
+                .collect();
+            new_ff_props.push(HingeProperty {
+                id: Id(prop_id.clone()),
+                kind: Some(HingeKind::FiberFrame),
+                behaviour: HingeBehaviour::Backbone,
+                actions: vec![
+                    osab_solver::model::HingeDirection::P,
+                    osab_solver::model::HingeDirection::M2,
+                    osab_solver::model::HingeDirection::M3,
+                ],
+                length: Some(resolved.length),
+                section: Some(FiberFrameSection {
+                    rectangle: None,
+                    fibers,
+                }),
+                ..HingeProperty::default()
+            });
+            by_sec.push((f.section.clone(), Id(prop_id.clone())));
+            ff_rule_reassignments.push((fi, hi, Id(prop_id)));
+        }
+    }
+
+    m.hinge_properties.extend(new_ff_props);
+    for (fi, hi, pid) in ff_rule_reassignments {
+        m.frames[fi].hinges[hi].property = pid;
+    }
+    if unassigned_ff_rules > 0 {
+        report.not_written(
+            "hinge_rules (unassigned fiber-frame)",
+            "a from-section fiber-frame hinge rule needs an assigned frame to write section bars",
+            unassigned_ff_rules,
+        );
+    }
+    if other_rules > 0 {
+        report.not_written(
+            "hinge_rules",
+            "only fiber-wall and fiber-frame hinge rules are written to ETABS text",
+            other_rules,
+        );
+    }
+    m.hinge_rules = kept_ff_rules;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::materials;
+    use crate::Report;
+    use osab_solver::Model;
+
+    fn timed_material(cement_s: f64, shrinkage_coefficient: f64) -> Model {
+        let json = format!(
+            r#"{{
+                "version": 5,
+                "nodes": [],
+                "materials": [{{
+                    "id": "C40",
+                    "type": "concrete",
+                    "E": 30e9,
+                    "fc": 40e6,
+                    "time": {{
+                        "code": "ceb-fip-90",
+                        "aging": true,
+                        "creep": true,
+                        "shrinkage": true,
+                        "cement_s": {cement_s},
+                        "shrinkage_coefficient": {shrinkage_coefficient}
+                    }}
+                }}],
+                "sections": [],
+                "frames": [],
+                "load_patterns": [],
+                "load_cases": []
+            }}"#
+        );
+        serde_json::from_str(&json).expect("valid test model json")
+    }
+
+    #[test]
+    fn cement_s_and_shrinkage_coefficient_reported_only_when_non_default() {
+        let mut default_model = timed_material(0.25, 5.0);
+        let mut default_report = Report::default();
+        materials(&mut default_model, &mut default_report);
+        assert!(
+            !default_report
+                .not_written
+                .iter()
+                .any(|r| r.what == "materials[].time.cement_s"
+                    || r.what == "materials[].time.shrinkage_coefficient"),
+            "default cement_s and shrinkage_coefficient should not be reported: {:?}",
+            default_report.not_written
+        );
+        let t = default_model.materials[0].time.as_ref().unwrap();
+        assert!(t.cement_s.is_none() && t.shrinkage_coefficient.is_none());
+
+        let mut custom_model = timed_material(0.20, 8.0);
+        let mut custom_report = Report::default();
+        materials(&mut custom_model, &mut custom_report);
+        assert!(
+            custom_report
+                .not_written
+                .iter()
+                .any(|r| r.what == "materials[].time.cement_s" && r.count == 1),
+            "non-default cement_s should be reported: {:?}",
+            custom_report.not_written
+        );
+        assert!(
+            custom_report
+                .not_written
+                .iter()
+                .any(|r| r.what == "materials[].time.shrinkage_coefficient" && r.count == 1),
+            "non-default shrinkage_coefficient should be reported: {:?}",
+            custom_report.not_written
+        );
+        let t = custom_model.materials[0].time.as_ref().unwrap();
+        assert!(t.cement_s.is_none() && t.shrinkage_coefficient.is_none());
+    }
 }

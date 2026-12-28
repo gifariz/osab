@@ -54,6 +54,25 @@ describe("automatic lateral loads", () => {
     expect(m.load_patterns[2]).toHaveProperty("wind");
   });
 
+  it("values that a run refuses are refused when they are entered", () => {
+    const user = (ecc_ratio: number) => () => setWindLoads(model(), "EU", [{ story: "Story1", diaphragm: "D1", fy: 5, x: 0, y: 0, ecc_ratio }]);
+    expect(user(0.1)).not.toThrow();
+    expect(withEnglishEditError(user(-0.1))).toThrow(/Eccentricity ratios/);
+    const widths = (width: number, depth: number) => () =>
+      setAsce716(model(), "WX", { angle: 0, speed: 115, widths: [{ story: "Story1", diaphragm: "D1", width, depth, x: 0, y: 0 }] });
+    expect(widths(12, 0)).not.toThrow();
+    expect(withEnglishEditError(widths(-12, 5))).toThrow(/Story1 and diaphragm D1: the exposure width/);
+    expect(withEnglishEditError(widths(12, -5))).toThrow(/Story1 and diaphragm D1: the exposure width/);
+    const site = (fa: number, fv: number) => () => setAsce716(model(), "EX", { ...seismic, site: undefined, fa, fv });
+    expect(site(1.2, 1.5)).not.toThrow();
+    for (const [fa, fv] of [[0, 1.5], [-1, 1.5], [1.2, 0], [1.2, -1.5]]) expect(withEnglishEditError(site(fa, fv))).toThrow(/Fa and Fv above 0/);
+    const range = { top_story: "Base", bottom_story: "Story1" };
+    expect(() => setAsce716(model(), "EX", { ...seismic, top_story: "Story1", bottom_story: "Base" })).not.toThrow();
+    expect(withEnglishEditError(() => setAsce716(model(), "EX", { ...seismic, ...range }))).toThrow(/top story must be above/);
+    expect(withEnglishEditError(() => setAsce716(model(), "EX", { ...seismic, top_story: "Base" }))).toThrow(/top story must be above/);
+    expect(withEnglishEditError(() => setAsce716(model(), "WX", { angle: 0, speed: 115, ...range }))).toThrow(/top story must be above/);
+  });
+
   // One pattern of every kind the model format has (docs/MODEL_FORMAT.md, load_patterns[].auto).
   const spectrum = { dir: "X", period: "user", t: 1, sds: 1, sd1: 0.6, s1: 0.5, tl: 8, r: 8, ie: 1, method: 1, spectrum: [[0, 0.4], [0.4, 1], [6, 0.08]] };
   const kds = { directions: [{ dir: "Y", eccentricity: -1 }], period: "approximate", zone: "I", site: "S4", deep_stiff_site: true, tl: 5, r: 6, ie: 1 };

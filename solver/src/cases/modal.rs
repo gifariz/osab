@@ -77,7 +77,7 @@ pub(crate) fn accel_load(
 /// response's strain energy pᵀ K⁻¹ p the modes reach, Σ (φᵀ p)² / (φᵀ K φ) (finite modes φᵀ K φ = ω², static
 /// ones 1); dynamic, over the part of p on massive coordinates p_m (its projection on M's range),
 /// Σ (φᵀ p_m)² / (p_mᵀ M⁺ p_m) over the finite modes (unit modal mass). An acceleration's dynamic ratio is
-/// its cumulative mass ratio (docs/phases/RITZ_PLAN.md, *Outputs and normalization*).
+/// its cumulative mass ratio.
 fn participation_of(
     k: &Factor,
     m: &MassBlocks,
@@ -114,7 +114,7 @@ fn participation_of(
 /// The modal case: lumped masses (`mass`), carried to the equations through the joint ties;
 /// the lowest eigenpairs (`eigen`); periods, participation factors and participating mass ratios over
 /// the free mass (rotations about the centre of all the mass), and the mode shapes at unit modal mass
-/// (docs/phases/PHASE4_PLAN.md, probe findings 4).
+///.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn modal_case(
     model: &Model,
@@ -123,6 +123,8 @@ pub(crate) fn modal_case(
     k: &Factor,
     stiffness: &SymMatrix,
     held: &[usize],
+    idle: &[bool],
+    present_joints: Option<&[bool]>,
     map: &DofMap,
     ties: &Ties,
     restrained: &[bool],
@@ -131,18 +133,24 @@ pub(crate) fn modal_case(
 ) -> Result<Option<ModalResults>, Error> {
     let mut clock = Clock::new();
     let n_nodes = model.nodes.len();
+    let is_idle = |e: usize| idle.get(e).copied().unwrap_or(false);
     // Held equations (`k` gives zero there): their mass takes no part, and the count of eigenvalues
-    // is taken on the stiffness without them.
+    // is taken on the stiffness without them. Idle equations (absent parts after stages) go apart
+    // from `held`: they have diagonal 1 and no coupling, so neither hold nor isolate nor the
+    // unstable-direction note applies to them.
     let mut is_held = vec![false; map.n_eq];
+    let mut held_count = 0usize;
     for &e in held {
-        is_held[e] = true;
+        if !is_idle(e) && !is_held[e] {
+            is_held[e] = true;
+            held_count += 1;
+        }
     }
-    if !held.is_empty() {
+    if held_count > 0 {
         notes.push(format!(
-            "Modal case {}: {} direction(s) without stiffness were held (see the warning about the \
-             unstable structure); modes that move the joints next to them are not reliable",
+            "Modal case {}: {held_count} direction(s) without stiffness were held (see the warning about the \
+             unstable structure); its periods and modes are not reliable",
             mc.id,
-            held.len()
         ));
     }
     // M on the equations: each joint's diagonal mass carried to its carriers.
@@ -170,7 +178,7 @@ pub(crate) fn modal_case(
     }
     let mut entries: Vec<(usize, usize, f64)> = at
         .into_iter()
-        .filter(|((a, b), _)| !is_held[*a] && !is_held[*b])
+        .filter(|((a, b), _)| !is_held[*a] && !is_held[*b] && !is_idle(*a) && !is_idle(*b))
         .map(|((a, b), v)| (a, b, v))
         .collect();
     entries.sort_by_key(|x| (x.0, x.1));
@@ -201,7 +209,7 @@ pub(crate) fn modal_case(
                 s.add(a, b, -sigma * v);
             }
         }
-        if !held.is_empty() {
+        if held_count > 0 {
             s.isolate(&is_held);
         }
         s
@@ -387,6 +395,13 @@ pub(crate) fn modal_case(
             }
         }
         ties.place(&mut u);
+        if let Some(present) = present_joints {
+            for (n, &on) in present.iter().enumerate() {
+                if !on {
+                    u[n * NDF..(n + 1) * NDF].fill(0.0);
+                }
+            }
+        }
         // Sign: the largest translation positive.
         let big = (0..n_nodes * NDF)
             .filter(|kk| kk % NDF < 3)
@@ -499,92 +514,553 @@ pub(crate) fn modal_case(
     }))
 }
 
-// The modal case, on the factorized stiffness. A Ritz case's starting loads on the equations: an
-// acceleration's is each joint's mass in that direction, a load pattern's its loads as in a load case.
-pub(crate) fn run(
+/// The joint masses of mass source `src` (a modal case's own source), lumped as the run lumps the default
+/// source's (`Structure::masses`).
+pub(crate) fn masses_of(structure: &Structure, src: &crate::model::MassSource) -> Vec<[f64; NDF]> {
+    let mut by_area: Vec<(u8, usize)> = vec![(0, 0); structure.model.areas.len()];
+    for (i, sh) in structure.shells.iter().enumerate() {
+        by_area[sh.area] = (0, i);
+    }
+    for (i, sw) in structure.simplified_walls.iter().enumerate() {
+        by_area[sw.area] = (1, i);
+    }
+    for (i, ss) in structure.simplified_slabs.iter().enumerate() {
+        by_area[ss.area] = (2, i);
+    }
+    let corners = |ai: usize, qz: f64| -> Vec<f64> {
+        let (kind, idx) = by_area[ai];
+        match kind {
+            1 => structure.simplified_walls[idx]
+                .wall
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+            2 => structure.simplified_slabs[idx]
+                .slab
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+            _ => structure.shells[idx]
+                .shell
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+        }
+    };
+    crate::mass::lumped_with(structure.model, src, &corners)
+}
+
+/// Joint masses of `src` on the structure at the end of a staged case: absent elements weigh
+/// nothing, changed elements use their new section, mass-source loads are filtered to present
+/// objects, story lumping targets present joints only, and absent joints or idle equations carry
+/// exact zero mass.
+pub(crate) fn masses_at_end(
+    structure: &Structure,
+    view: &crate::structure::stage::StageView,
+    model_at_end: &Model,
+    src: &crate::model::MassSource,
+) -> Vec<[f64; NDF]> {
+    let mut by_area: Vec<(u8, usize)> = vec![(0, 0); structure.model.areas.len()];
+    for (i, sh) in structure.shells.iter().enumerate() {
+        by_area[sh.area] = (0, i);
+    }
+    for (i, sw) in structure.simplified_walls.iter().enumerate() {
+        by_area[sw.area] = (1, i);
+    }
+    for (i, ss) in structure.simplified_slabs.iter().enumerate() {
+        by_area[ss.area] = (2, i);
+    }
+    let corners = |ai: usize, qz: f64| -> Vec<f64> {
+        let (kind, idx) = by_area[ai];
+        match kind {
+            1 => structure.simplified_walls[idx]
+                .wall
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+            2 => structure.simplified_slabs[idx]
+                .slab
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+            _ => structure.shells[idx]
+                .shell
+                .area_load([0.0, 0.0, qz])
+                .iter()
+                .map(|f| f[2])
+                .collect(),
+        }
+    };
+    let present_joints: Vec<bool> = (0..structure.model.nodes.len())
+        .map(|n| view.joint_present(n))
+        .collect();
+    let filter_load = |c: &crate::model::LoadCase| -> crate::model::LoadCase {
+        let mut out = c.clone();
+        out.frame_loads.retain(|fl| {
+            structure
+                .element_index
+                .get(fl.frame())
+                .is_some_and(|&fi| view.frame_present(fi))
+        });
+        out.area_loads.retain(|al| {
+            structure
+                .area_index
+                .get(&al.area)
+                .is_some_and(|&ai| view.area_present(ai))
+        });
+        out.node_loads.retain(|nl| {
+            structure
+                .node_index
+                .get(&nl.node)
+                .is_some_and(|&n| view.joint_present(n))
+        });
+        out
+    };
+    let mut m = crate::mass::lumped_with_present(
+        model_at_end,
+        src,
+        &corners,
+        Some(&present_joints),
+        Some(&filter_load),
+    );
+    for (n, mn) in m.iter_mut().enumerate() {
+        if !present_joints[n] {
+            *mn = [0.0; NDF];
+            continue;
+        }
+        for (d, val) in mn.iter_mut().enumerate() {
+            if let Some(eq) = structure.map.eq[n * NDF + d] {
+                if view.idle[eq] {
+                    *val = 0.0;
+                }
+            }
+        }
+    }
+    m
+}
+
+/// A Ritz case's starting loads on the equations: an acceleration's is each joint's mass (`masses`) in that
+/// direction, a load pattern's its loads as in a load case. None for an Eigen case.
+fn starts_of(
+    structure: &Structure,
+    inactive: &'static [usize],
+    mc: &ModalCase,
+    masses: &[[f64; NDF]],
+    notes: &mut Vec<String>,
+) -> Result<Vec<crate::ritz::Start>, Error> {
+    let model = structure.model;
+    if mc.kind != ModalType::Ritz {
+        return Ok(Vec::new());
+    }
+    let cx = LoadContext {
+        model,
+        elems: &structure.frames,
+        shells: &structure.shells,
+        simplified_walls: &structure.simplified_walls,
+        simplified_slabs: &structure.simplified_slabs,
+        node_index: &structure.node_index,
+        element_index: &structure.element_index,
+        area_index: &structure.area_index,
+        inactive,
+        ties: &structure.ties,
+        map: &structure.map,
+        auto_restrained: &structure.restraints.auto_restrained,
+        groups: &structure.groups,
+        masses: &structure.masses,
+        attached: &structure.attached,
+        floor: &|g, p| structure.floors.at(model, &structure.groups, g, p),
+        periods: &[],
+        modes: None,
+    };
+    let mut out = Vec::with_capacity(mc.starts.len());
+    for st in &mc.starts {
+        let load = match (st.accel, st.loads.as_deref()) {
+            (Some(a), _) => accel_load(
+                model,
+                masses,
+                &structure.ties,
+                &structure.map,
+                a.dir(),
+                mass_centre(model, masses),
+            ),
+            (None, Some(loads)) => case_loads(&cx, loads, None, notes)?.1,
+            (None, None) => {
+                return Err(Error::Invalid(format!(
+                    "modal case {}: starting load {} has no loads",
+                    mc.id,
+                    st.name()
+                )))
+            }
+        };
+        out.push(crate::ritz::Start {
+            load,
+            cycles: st.cycles,
+        });
+    }
+    Ok(out)
+}
+
+/// One modal case on the factorized stiffness `system`, with the joint masses `masses`; `modal_failed` is set
+/// to its name when it fails.
+fn run_one(
     structure: &Structure,
     system: &mut Factorized,
     inactive: &'static [usize],
+    mc: &ModalCase,
+    masses: &[[f64; NDF]],
+    modal_failed: &mut Option<Id>,
+    notes: &mut Vec<String>,
+) -> Result<Option<ModalResults>, Error> {
+    let starts = starts_of(structure, inactive, mc, masses, notes)?;
+    run_on(
+        structure,
+        &mut system.factor,
+        &system.matrix,
+        &system.held,
+        &[],
+        None,
+        &starts,
+        mc,
+        masses,
+        modal_failed,
+        notes,
+    )
+}
+
+/// [`run_one`] on the stiffness `matrix` and its factor `factor`, holding the equations `held`
+/// (and leaving `idle` equations out of `M` without holding or isolating them).
+#[allow(clippy::too_many_arguments)]
+fn run_on(
+    structure: &Structure,
+    factor: &mut Factor,
+    matrix: &SymMatrix,
+    held: &[usize],
+    idle: &[bool],
+    present_joints: Option<&[bool]>,
+    starts: &[crate::ritz::Start],
+    mc: &ModalCase,
+    masses: &[[f64; NDF]],
+    modal_failed: &mut Option<Id>,
+    notes: &mut Vec<String>,
+) -> Result<Option<ModalResults>, Error> {
+    let is_idle = |e: usize| idle.get(e).copied().unwrap_or(false);
+    let held_only: Vec<usize> = held.iter().copied().filter(|&e| !is_idle(e)).collect();
+    // Directions without stiffness do not move in the modal case (in the static cases they have a tiny
+    // stiffness): with one they would be modes of their own, with huge periods.
+    let pivots = factor.hold(&held_only);
+    let made = modal_case(
+        structure.model,
+        mc,
+        starts,
+        factor,
+        matrix,
+        &held_only,
+        idle,
+        present_joints,
+        &structure.map,
+        &structure.ties,
+        &structure.restraints.restrained,
+        masses,
+        notes,
+    );
+    factor.release(pivots);
+    if made.is_err() {
+        *modal_failed = Some(mc.id.clone());
+    }
+    made
+}
+
+/// A modal case run: its results (None: no mass where it can move) and, when it has a mass source of its own,
+/// its masses and the motion plan of its diaphragms' centres of mass (else the run's).
+pub(crate) struct OtherModal {
+    pub(crate) id: Id,
+    pub(crate) results: Option<ModalResults>,
+    pub(crate) masses: Option<Vec<[f64; NDF]>>,
+    pub(crate) cm_plan: Option<crate::diaphragm::MotionPlan>,
+}
+
+impl OtherModal {
+    /// Its own masses, or the run's.
+    pub(crate) fn masses<'a>(&'a self, structure: &'a Structure) -> &'a [[f64; NDF]] {
+        self.masses.as_deref().unwrap_or(&structure.masses)
+    }
+
+    /// Its own motion plan, or the run's.
+    pub(crate) fn cm_plan<'a>(
+        &'a self,
+        structure: &'a Structure,
+    ) -> &'a crate::diaphragm::MotionPlan {
+        self.cm_plan.as_ref().unwrap_or(&structure.cm_plan)
+    }
+
+    /// The masses and motion plan of modal case `mc` when it has a mass source of its own.
+    pub(crate) fn own_mass(
+        structure: &Structure,
+        mc: &ModalCase,
+    ) -> (
+        Option<Vec<[f64; NDF]>>,
+        Option<crate::diaphragm::MotionPlan>,
+    ) {
+        let model = structure.model;
+        if !model.own_mass(mc) {
+            return (None, None);
+        }
+        let src = model.mass_source_of(mc).expect("a validated mass source");
+        let masses = masses_of(structure, &src);
+        let plan = crate::diaphragm::MotionPlan::new(model, &structure.groups, &masses);
+        (Some(masses), Some(plan))
+    }
+}
+
+/// The modal cases `select` chooses, in order, on the factorized stiffness `system`, each with its own masses
+/// when it names a mass source other than the default one, else the run's.
+pub(crate) fn run_selected(
+    structure: &Structure,
+    system: &mut Factorized,
+    inactive: &'static [usize],
+    select: &dyn Fn(&ModalCase) -> bool,
     modal_failed: &mut Option<Id>,
     notes: &mut Vec<String>,
     clock: &mut Clock,
-) -> Result<Option<ModalResults>, Error> {
+) -> Result<Vec<OtherModal>, Error> {
+    let mut out = Vec::new();
+    for mc in structure.model.modal_cases().iter().filter(|mc| select(mc)) {
+        let (masses, cm_plan) = OtherModal::own_mass(structure, mc);
+        let results = run_one(
+            structure,
+            system,
+            inactive,
+            mc,
+            masses.as_deref().unwrap_or(&structure.masses),
+            modal_failed,
+            notes,
+        )?;
+        out.push(OtherModal {
+            id: mc.id.clone(),
+            results,
+            masses,
+            cm_plan,
+        });
+        clock.lap("modal (total)");
+    }
+    Ok(out)
+}
+
+/// A modal case on a nonlinear static case's end tangent `matrix`:
+/// factorized here (indefinite; mended when the model continues when unstable), the directions without stiffness
+/// held as on the base factor: the frozen tangent at the named case's end.
+pub(crate) fn run_on_tangent(
+    structure: &Structure,
+    inactive: &'static [usize],
+    mc: &ModalCase,
+    matrix: SymMatrix,
+    mend: bool,
+    notes: &mut Vec<String>,
+) -> Result<OtherModal, Error> {
+    let named = mc
+        .stiffness_from
+        .as_ref()
+        .expect("a modal case on an end tangent");
+    let (mut factor, found) = if mend {
+        let (f, found) = matrix.factorize_indefinite_mended();
+        (f.0, found.iter().map(|m| m.equation).collect())
+    } else {
+        let f = matrix.factorize_indefinite().map_err(|_| {
+            Error::Invalid(format!(
+                "modal case {}: the stiffness at the end of {named} has no stiffness in a direction (a part held \
+                 only by open gaps or springs): give them an effective stiffness, or let the run continue when \
+                 unstable",
+                mc.id
+            ))
+        })?;
+        (f.0, Vec::new())
+    };
+    let held: Vec<usize> = found
+        .into_iter()
+        .chain(
+            structure
+                .loaded_free
+                .iter()
+                .filter_map(|x| structure.map.eq[x.0]),
+        )
+        .collect();
+    let (masses, cm_plan) = OtherModal::own_mass(structure, mc);
+    let used_masses = masses.as_deref().unwrap_or(&structure.masses);
+    let starts = starts_of(structure, inactive, mc, used_masses, notes)?;
+    let results = run_on(
+        structure,
+        &mut factor,
+        &matrix,
+        &held,
+        &[],
+        None,
+        &starts,
+        mc,
+        used_masses,
+        &mut None,
+        notes,
+    )?;
+    Ok(OtherModal {
+        id: mc.id.clone(),
+        results,
+        masses,
+        cm_plan,
+    })
+}
+
+/// Like [`run_on_tangent`], on a staged case's end: masses come from `end.model_at_end` (with
+/// absent joints and idle equations zeroed), idle equations are kept apart from `held`, Ritz
+/// starting pattern loads go through `loads_there` and idle-RHS checks, and absent joints are
+/// noted and reported as zero in mode shapes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_on_tangent_staged(
+    structure: &Structure,
+    inactive: &'static [usize],
+    mc: &ModalCase,
+    matrix: SymMatrix,
+    end: &crate::cases::staged::StageEnd,
+    base: crate::structure::stage::StageBase<'_>,
+    named: &Id,
+    mend: bool,
+    notes: &mut Vec<String>,
+) -> Result<OtherModal, Error> {
     let model = structure.model;
-    let starts = match &model.modal {
-        Some(mc) if mc.kind == ModalType::Ritz => {
-            let cx = LoadContext {
-                model,
-                elems: &structure.frames,
-                shells: &structure.shells,
-                node_index: &structure.node_index,
-                element_index: &structure.element_index,
-                area_index: &structure.area_index,
-                inactive,
-                ties: &structure.ties,
-                map: &structure.map,
-                auto_restrained: &structure.restraints.auto_restrained,
-                groups: &structure.groups,
-                masses: &structure.masses,
-                attached: &structure.attached,
-                floor: &|g, p| structure.floors.at(model, &structure.groups, g, p),
-                periods: &[],
-                modes: None,
+    let src = model.mass_source_of(mc).expect("a validated mass source");
+    let masses = masses_at_end(structure, &end.view, &end.model_at_end, &src);
+    let cm_plan = crate::diaphragm::MotionPlan::new(model, &structure.groups, &masses);
+    let present_joints: Vec<bool> = (0..model.nodes.len())
+        .map(|n| end.view.joint_present(n))
+        .collect();
+    let absent = present_joints.iter().filter(|&&on| !on).count();
+    if absent > 0 {
+        let subj = if absent == 1 {
+            "1 joint is".to_string()
+        } else {
+            format!("{absent} joints are")
+        };
+        notes.push(format!(
+            "modal case {}: {subj} not there at the end of {named}: no mass, no movement",
+            mc.id
+        ));
+    }
+
+    let (mut factor, found) = if mend {
+        let (f, found) = matrix.factorize_indefinite_mended();
+        (f.0, found.iter().map(|m| m.equation).collect())
+    } else {
+        let f = matrix.factorize_indefinite().map_err(|_| {
+            Error::Invalid(format!(
+                "modal case {}: the stiffness at the end of {named} has no stiffness in a direction (a part held \
+                 only by open gaps or springs): give them an effective stiffness, or let the run continue when \
+                 unstable",
+                mc.id
+            ))
+        })?;
+        (f.0, Vec::new())
+    };
+    let held: Vec<usize> = found
+        .into_iter()
+        .chain(
+            structure
+                .loaded_free
+                .iter()
+                .filter_map(|x| structure.map.eq[x.0]),
+        )
+        .filter(|&eq| !end.view.idle[eq])
+        .collect();
+
+    let starts = if mc.kind == ModalType::Ritz {
+        let cx = LoadContext {
+            model,
+            elems: end.view.frames(base),
+            shells: end.view.shells(base),
+            simplified_walls: end.view.simplified_walls(base),
+            simplified_slabs: end.view.simplified_slabs(base),
+            node_index: &structure.node_index,
+            element_index: &structure.element_index,
+            area_index: &structure.area_index,
+            inactive,
+            ties: &structure.ties,
+            map: &structure.map,
+            auto_restrained: &structure.restraints.auto_restrained,
+            groups: &structure.groups,
+            masses: &masses,
+            attached: &structure.attached,
+            floor: &|g, p| structure.floors.at(model, &structure.groups, g, p),
+            periods: &[],
+            modes: None,
+        };
+        let mut out = Vec::with_capacity(mc.starts.len());
+        for st in &mc.starts {
+            let mut load = match (st.accel, st.loads.as_deref()) {
+                (Some(a), _) => accel_load(
+                    model,
+                    &masses,
+                    &structure.ties,
+                    &structure.map,
+                    a.dir(),
+                    mass_centre(model, &masses),
+                ),
+                (None, Some(loads)) => {
+                    let filtered = crate::cases::staged::loads_there(
+                        structure,
+                        &end.view,
+                        &end.model_at_end,
+                        loads,
+                        &format!("modal case {}", mc.id),
+                        named,
+                        notes,
+                    );
+                    let mut rhs = case_loads(&cx, &filtered, None, notes)?.1;
+                    crate::cases::staged::check_idle_rhs(structure, &end.view, &mut rhs, named)
+                        .map_err(|why| Error::Invalid(format!("modal case {}: {why}", mc.id)))?;
+                    rhs
+                }
+                (None, None) => {
+                    return Err(Error::Invalid(format!(
+                        "modal case {}: starting load {} has no loads",
+                        mc.id,
+                        st.name()
+                    )))
+                }
             };
-            let mut out = Vec::with_capacity(mc.starts.len());
-            for st in &mc.starts {
-                let load = match (st.accel, st.loads.as_deref()) {
-                    (Some(a), _) => accel_load(
-                        model,
-                        &structure.masses,
-                        &structure.ties,
-                        &structure.map,
-                        a.dir(),
-                        mass_centre(model, &structure.masses),
-                    ),
-                    (None, Some(loads)) => case_loads(&cx, loads, None, notes)?.1,
-                    (None, None) => {
-                        return Err(Error::Invalid(format!(
-                            "modal case {}: starting load {} has no loads",
-                            mc.id,
-                            st.name()
-                        )))
-                    }
-                };
-                out.push(crate::ritz::Start {
-                    load,
-                    cycles: st.cycles,
-                });
+            for (eq, &is_idle) in end.view.idle.iter().enumerate() {
+                if is_idle {
+                    load[eq] = 0.0;
+                }
             }
-            out
+            out.push(crate::ritz::Start {
+                load,
+                cycles: st.cycles,
+            });
         }
-        _ => Vec::new(),
+        out
+    } else {
+        Vec::new()
     };
-    let modal = match &model.modal {
-        Some(mc) => {
-            // Directions without stiffness do not move in the modal case (in the static cases they
-            // have a tiny stiffness): with one they would be modes of their own, with huge periods.
-            let pivots = system.factor.hold(&system.held);
-            let made = modal_case(
-                model,
-                mc,
-                &starts,
-                &system.factor,
-                &system.matrix,
-                &system.held,
-                &structure.map,
-                &structure.ties,
-                &structure.restraints.restrained,
-                &structure.masses,
-                notes,
-            );
-            system.factor.release(pivots);
-            if made.is_err() {
-                *modal_failed = Some(mc.id.clone());
-            }
-            made?
-        }
-        None => None,
-    };
-    clock.lap("modal (total)");
-    Ok(modal)
+
+    let results = run_on(
+        structure,
+        &mut factor,
+        &matrix,
+        &held,
+        &end.view.idle,
+        Some(&present_joints),
+        &starts,
+        mc,
+        &masses,
+        &mut None,
+        notes,
+    )?;
+    Ok(OtherModal {
+        id: mc.id.clone(),
+        results,
+        masses: Some(masses),
+        cm_plan: Some(cm_plan),
+    })
 }

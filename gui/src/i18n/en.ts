@@ -12,6 +12,7 @@ import { model } from "./en/model";
 import { tables } from "./en/tables";
 import { lateral } from "./en/lateral";
 import { design } from "./en/design";
+import { steps } from "./en/steps";
 
 export const en = {
   ...commands,
@@ -24,6 +25,7 @@ export const en = {
   ...tables,
   ...lateral,
   ...design,
+  ...steps,
 } as const;
 
 export type Key = keyof typeof en;

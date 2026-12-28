@@ -10,8 +10,7 @@ mesh* = No, the default for a free joint) it is left out of the mesh and its loa
 element round it. Joint p2 has *Include in mesh* on, so its lines are kept like a column's. Beam S1 (a
 stiffener, 0.4 x 0.25 m) has *Include in mesh* off: the slab is not meshed along it, and it is tied to the
 slab where it crosses element edges (edge constraints). DEAD: 5 kN/m^2 on F1; SUPER: 6 kN/m on N1, 4 kN/m on
-N2, 3 kN/m^2 on NA1, 12 kN at p1, 8 kN at p2; LAT: joint loads at two column tops. Rules:
-docs/phases/PHASE3B_PLAN.md, probe findings 2h.
+N2, 3 kN/m^2 on NA1, 12 kN at p1, 8 kN at p2; LAT: joint loads at two column tops.
 
 Hand: reaction totals.
 

@@ -28,11 +28,11 @@ function PickButton({ need, onPicked }: { need: 1 | 2; onPicked(points: Vec3[]):
   );
 }
 
-/** Three distance fields (display units). */
-function Offset({ value, onChange, labels = ["dX", "dY", "dZ"] }: { value: string[]; onChange(v: string[]): void; labels?: string[] }) {
+/** Distance fields (display units), one coordinate per row; `inline`: side by side (a point of a pair of points). */
+function Offset({ value, onChange, labels = ["dX", "dY", "dZ"], inline }: { value: string[]; onChange(v: string[]): void; labels?: string[]; inline?: boolean }) {
   const U = useUnits();
   return (
-    <div className="row">
+    <div className={inline ? "row" : "field-stack"}>
       {labels.map((label, i) => (
         <NumberField key={label} label={label} value={value[i]} unit={U.label("distance")} width={80} onChange={(v) => onChange(value.map((x, k) => (k === i ? v : x)))} />
       ))}
@@ -183,9 +183,9 @@ export function ReplicateDialog() {
         <>
           <p className="hint">{t("edit.mirrorHint")}</p>
           <h4>{t("edit.point1")}</h4>
-          <Offset value={plane.slice(0, 2)} onChange={(v) => setPlane([...v, ...plane.slice(2)])} labels={["X1", "Y1"]} />
+          <Offset value={plane.slice(0, 2)} onChange={(v) => setPlane([...v, ...plane.slice(2)])} labels={["X1", "Y1"]} inline />
           <h4>{t("edit.point2")}</h4>
-          <Offset value={plane.slice(2)} onChange={(v) => setPlane([...plane.slice(0, 2), ...v])} labels={["X2", "Y2"]} />
+          <Offset value={plane.slice(2)} onChange={(v) => setPlane([...plane.slice(0, 2), ...v])} labels={["X2", "Y2"]} inline />
           <PickButton need={2} onPicked={([a, b]) => setPlane([dist(a[0]), dist(a[1]), dist(b[0]), dist(b[1])])} />
         </>
       )}

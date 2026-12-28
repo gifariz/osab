@@ -7,11 +7,22 @@ use osab_solver::Id;
 use serde_json::{json, Value};
 
 use super::import::Ctx;
+use crate::core::cases::finish_mass_sources;
 use crate::rules::{Rec, Status};
 
 pub(super) struct Grid {
-    pub name: String,
+    pub name: Option<String>,
     pub bubble: Option<f64>,
+    pub x: Vec<Value>,
+    pub y: Vec<Value>,
+    pub systems: Vec<GridSystem>,
+}
+
+pub(super) struct GridSystem {
+    pub name: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub rotation: f64,
     pub x: Vec<Value>,
     pub y: Vec<Value>,
 }
@@ -26,6 +37,8 @@ pub(super) struct Options {
     pub sources: Vec<RawSource>,
     /// The P-Delta load (`PDELTA LOAD "pat" FACTOR f`).
     pub p_delta_loads: Vec<MassLoad>,
+    /// `HINGEDAMPINGOPTION` from `MODELHINGESINLINKS` (e.g. `"KT"`, `"KO"`, `"K0"`, `"Mixed"`).
+    pub hinge_damping: Option<String>,
 }
 
 /// A mass source as the file gives it.
@@ -37,7 +50,7 @@ pub(super) struct RawSource {
     pub with_loads: bool,
     /// ISDEFAULT "Yes".
     pub marked: bool,
-    /// Options OSAB lacks: (rule, what, effect), reported if this source is the default.
+    /// Options OSAB lacks: (rule, what, effect).
     pub drops: Vec<(&'static str, String, String)>,
     pub loads: Vec<MassLoad>,
 }
@@ -50,45 +63,68 @@ pub(super) fn grid(ctx: &mut Ctx, rec: &mut Rec) {
         let cartesian = rec.choose("TYPE", &mut ctx.report) == Some("CARTESIAN");
         let bubble = rec.take_number("BUBBLESIZE", &ctx.units, &mut ctx.report);
         let (units, report) = (&ctx.units, &mut ctx.report);
-        // Every key taken (not stopping at the first non-zero one).
-        let origin: Vec<f64> = ["UX", "UY", "RZ"]
-            .iter()
-            .filter_map(|k| rec.take_number(k, units, report))
-            .collect();
-        let moved = origin.iter().any(|v| *v != 0.0);
+        let ux = rec.take_number("UX", units, report).unwrap_or(0.0);
+        let uy = rec.take_number("UY", units, report).unwrap_or(0.0);
+        let rz = rec.take_number("RZ", units, report).unwrap_or(0.0);
+        let moved = ux != 0.0 || uy != 0.0 || rz != 0.0;
         if !cartesian {
             return;
         }
-        if ctx.options.grid.is_none() {
-            if moved {
-                ctx.report.drop(
-                    "grid-system.origin",
-                    "a grid system moved or turned",
-                    "the app's grid has no origin or rotation: its lines are kept as given, from the global axes",
-                    Some(&system),
-                );
+        if let Some(g) = ctx.options.grid.as_mut() {
+            if g.bubble.is_none() {
+                g.bubble = bubble;
             }
-            ctx.options.grid = Some(Grid {
+            g.systems.push(GridSystem {
                 name: system,
-                bubble,
+                x0: ux,
+                y0: uy,
+                rotation: rz,
                 x: Vec::new(),
                 y: Vec::new(),
             });
+        } else if !moved {
+            ctx.options.grid = Some(Grid {
+                name: Some(system),
+                bubble,
+                x: Vec::new(),
+                y: Vec::new(),
+                systems: Vec::new(),
+            });
         } else {
-            ctx.report.drop(
-                "grid-system.more",
-                "grid systems after the first",
-                &crate::rules::later("G10"),
-                Some(&system),
-            );
+            ctx.options.grid = Some(Grid {
+                name: None,
+                bubble,
+                x: Vec::new(),
+                y: Vec::new(),
+                systems: vec![GridSystem {
+                    name: system,
+                    x0: ux,
+                    y0: uy,
+                    rotation: rz,
+                    x: Vec::new(),
+                    y: Vec::new(),
+                }],
+            });
         }
         return;
     }
-    if ctx.options.grid.as_ref().map(|g| g.name.as_str()) != Some(system.as_str()) {
-        // A line of a system left out (reported with its system).
+    let Some(g) = ctx.options.grid.as_mut() else {
         rec.take_all();
         return;
-    }
+    };
+    let is_main = g.name.as_deref() == Some(system.as_str());
+    let sys_idx = if is_main {
+        None
+    } else {
+        match g.systems.iter().position(|s| s.name == system) {
+            Some(i) => Some(i),
+            None => {
+                // A line of a system left out (e.g. cylindrical).
+                rec.take_all();
+                return;
+            }
+        }
+    };
     let label = rec.take_text("LABEL").unwrap_or("").to_string();
     let dir = rec.choose("DIR", &mut ctx.report);
     let coord = rec
@@ -104,9 +140,16 @@ pub(super) fn grid(ctx: &mut Ctx, rec: &mut Rec) {
         line["bubble"] = json!(b.to_ascii_lowercase());
     }
     let g = ctx.options.grid.as_mut().expect("the grid");
+    let (xs, ys) = match sys_idx {
+        None => (&mut g.x, &mut g.y),
+        Some(i) => {
+            let s = &mut g.systems[i];
+            (&mut s.x, &mut s.y)
+        }
+    };
     match dir {
-        Some("X") => g.x.push(line),
-        Some("Y") => g.y.push(line),
+        Some("X") => xs.push(line),
+        Some("Y") => ys.push(line),
         _ => {}
     }
 }
@@ -147,6 +190,27 @@ pub(super) fn analysis(ctx: &mut Ctx, rec: &mut Rec) {
                 refine: true,
             }));
         }
+        "options.hinges" => {
+            rec.used(1);
+            if rec.pos_text(0) == Some("No") {
+                ctx.report.drop(
+                    "options.hinges.elements",
+                    "MODELHINGESINLINKS \"No\"",
+                    "hinges modeled as elements are not distinguished: OSAB models frame hinges as zero-length links",
+                    None,
+                );
+            }
+            if let Some(pos) = rec
+                .record
+                .tokens
+                .windows(2)
+                .find(|w| w[0].as_str() == "HINGEDAMPINGOPTION")
+            {
+                ctx.options.hinge_damping = Some(pos[1].as_str().to_string());
+            }
+            rec.choose("HINGEDAMPINGOPTION", &mut ctx.report);
+            rec.take_number("HINGEDAMPINGFO", &ctx.units, &mut ctx.report);
+        }
         _ => p_delta(ctx, rec),
     }
 }
@@ -155,7 +219,7 @@ pub(super) fn analysis(ctx: &mut Ctx, rec: &mut Rec) {
 /// loads is OSAB's `loads` method; the tolerance is not used (OSAB iterates to 1e-4 of the loads).
 fn p_delta(ctx: &mut Ctx, rec: &mut Rec) {
     if rec.has("METHOD") {
-        // `NONITERATIVE`: from the mass (the program's "Non-iterative Based on Mass", measured 2026-11-20).
+        // `NONITERATIVE`: from the mass (the program's "Non-iterative Based on Mass").
         let method = match rec.choose("METHOD", &mut ctx.report) {
             Some("ITERATIVE") => Some(PDeltaMethod::Loads),
             Some("NONITERATIVE") => Some(PDeltaMethod::Mass),
@@ -165,6 +229,7 @@ fn p_delta(ctx: &mut Ctx, rec: &mut Rec) {
             ctx.model.p_delta = Some(PDelta {
                 method,
                 loads: Vec::new(),
+                geometric_stiffness: Default::default(),
             });
         }
     }
@@ -189,8 +254,7 @@ fn p_delta(ctx: &mut Ctx, rec: &mut Rec) {
     rec.end_groups();
 }
 
-/// `MASSSOURCE` and `MASSSOURCELOAD`: every mass source is kept until the section is read; the default
-/// becomes the model's in [`finish`], the others matter only to the cases naming them.
+/// `MASSSOURCE` and `MASSSOURCELOAD`: collect each source's flags and pattern factors by name.
 pub(super) fn mass_source(ctx: &mut Ctx, rec: &mut Rec) {
     if rec.rule.id == "mass-source.load" {
         rec.used(3);
@@ -219,7 +283,6 @@ pub(super) fn mass_source(ctx: &mut Ctx, rec: &mut Rec) {
     let elements = rec.take_yes("INCLUDEELEMENTS", report);
     let added = rec.take_yes("INCLUDEADDEDMASS", report);
     let with_loads = rec.take_yes("INCLUDELOADS", report);
-    // Options OSAB lacks: reported only when this source turns out to be the default.
     let mut drops = Vec::new();
     for key in ["INCLUDEMOVE", "INCLUDELATERALMASS"] {
         let Some((v, rule)) = rec.option(key) else {
@@ -241,11 +304,13 @@ pub(super) fn mass_source(ctx: &mut Ctx, rec: &mut Rec) {
     ctx.options.sources.push(RawSource {
         name,
         source: MassSource {
+            id: None,
             elements: elements != Some(false),
             joint_masses: added != Some(false),
             loads: Vec::new(),
             lateral_only: vertical != Some(true),
             lump_at_stories: lump != Some(false),
+            frame_mass: Default::default(),
         },
         with_loads: with_loads == Some(true),
         marked: marked == Some(true),
@@ -257,12 +322,8 @@ pub(super) fn mass_source(ctx: &mut Ctx, rec: &mut Rec) {
 impl Options {
     /// The default mass source: the one marked ISDEFAULT "Yes" (files carry the mark on
     /// that one only, and not always first); without a mark, the first.
-    pub fn default_source(&self) -> Option<&str> {
-        self.sources
-            .iter()
-            .find(|s| s.marked)
-            .or(self.sources.first())
-            .map(|s| s.name.as_str())
+    fn default_source_index(&self) -> usize {
+        self.sources.iter().position(|s| s.marked).unwrap_or(0)
     }
 
     /// Whether a mass source of this name is in the file.
@@ -271,26 +332,17 @@ impl Options {
     }
 }
 
-/// The default mass source into the model, with its loads when it counts loads and the options OSAB lacks
-/// reported; the others are listed as ignored (a case naming one is reported with the case).
+/// Keep every source's options and use its pattern factors only when INCLUDELOADS is enabled.
 fn mass_sources(ctx: &mut Ctx) {
-    let default = ctx.options.default_source().map(str::to_string);
+    let default = ctx.options.default_source_index();
     for s in std::mem::take(&mut ctx.options.sources) {
-        if Some(&s.name) != default.as_ref() {
-            ctx.report.ignore(
-                "mass-source.other",
-                "a mass source that is not the default: no effect unless a case names it (reported with the case)",
-                1,
-            );
-            ctx.options.sources.push(s);
-            continue;
-        }
         for (rule, what, effect) in &s.drops {
             ctx.report.drop(rule, what, effect, Some(&s.name));
         }
-        let mut ms = s.source.clone();
+        let mut ms = s.source;
+        ms.id = Some(Id(s.name));
         if s.with_loads {
-            ms.loads = s.loads.clone();
+            ms.loads = s.loads;
         } else if !s.loads.is_empty() {
             ctx.report.ignore(
                 "mass-source.load.unused",
@@ -298,9 +350,9 @@ fn mass_sources(ctx: &mut Ctx) {
                 s.loads.len(),
             );
         }
-        ctx.model.mass_source = Some(ms);
-        ctx.options.sources.push(s);
+        ctx.model.mass_sources.push(ms);
     }
+    finish_mass_sources(&mut ctx.model, default);
 }
 
 /// `ANALYSISMODELINFO`: options that replace objects for the analysis are reported when on.
@@ -308,6 +360,8 @@ pub(super) fn analysis_model(ctx: &mut Ctx, rec: &mut Rec) {
     rec.used(1);
     for key in [
         "STRUCTUREOPTION",
+        "EXCLUDEHINGES",
+        "EXCLUDELINKNONLINEARITIES",
         "REPLACESECONDARYBEAMS",
         "MODELCONCRETEFLOORSASMEMBRANES",
         "REPLACEFLATSLABBENDINGSTIFFNESS",
@@ -327,9 +381,32 @@ pub(super) fn finish(ctx: &mut Ctx) {
             .iter()
             .map(|s| json!({ "label": s.id.0, "z": s.z }))
             .collect();
-        let mut grid = json!({ "name": g.name, "x": g.x, "y": g.y, "stories": stories });
+        let mut grid = json!({ "x": g.x, "y": g.y, "stories": stories });
+        if let Some(name) = g.name {
+            grid["name"] = json!(name);
+        }
         if let Some(b) = g.bubble {
             grid["bubble"] = json!(b);
+        }
+        if !g.systems.is_empty() {
+            let systems: Vec<Value> = g
+                .systems
+                .into_iter()
+                .map(|s| {
+                    let mut obj = json!({ "name": s.name, "x": s.x, "y": s.y });
+                    if s.x0 != 0.0 {
+                        obj["x0"] = json!(s.x0);
+                    }
+                    if s.y0 != 0.0 {
+                        obj["y0"] = json!(s.y0);
+                    }
+                    if s.rotation != 0.0 {
+                        obj["rotation"] = json!(s.rotation);
+                    }
+                    obj
+                })
+                .collect();
+            grid["systems"] = json!(systems);
         }
         ctx.model.gui = Some(json!({ "grid": grid }));
     }
@@ -368,14 +445,96 @@ pub(super) fn finish(ctx: &mut Ctx) {
         None => {}
     }
     mass_sources(ctx);
-    if let Some(ms) = &ctx.model.mass_source {
-        if ms.elements
-            && ms.joint_masses
-            && ms.loads.is_empty()
-            && ms.lateral_only
-            && ms.lump_at_stories
-        {
-            ctx.model.mass_source = None;
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{import, ImportOptions};
+
+    fn to_global(x0: f64, y0: f64, rot_deg: f64, x: f64, y: f64) -> (f64, f64) {
+        let a = rot_deg.to_radians();
+        let (s, c) = a.sin_cos();
+        (x0 + c * x - s * y, y0 + s * x + c * y)
+    }
+
+    #[test]
+    fn grid_systems_second_moved_and_rotated() {
+        let e2k = r#"
+$ PROGRAM INFORMATION
+  PROGRAM "ETABS" VERSION "23.3.2"
+$ CONTROLS
+  UNITS "KN" "M" "C"
+$ STORIES - IN SEQUENCE FROM TOP
+  STORY "L1" HEIGHT 3
+  STORY "Base" ELEV 0
+$ GRIDS
+  GRIDSYSTEM "G1" TYPE "CARTESIAN" BUBBLESIZE 1.5
+  GRID "G1" LABEL "A" DIR "X" COORD 0 VISIBLE "Yes" BUBBLELOC "End"
+  GRID "G1" LABEL "B" DIR "X" COORD 6 VISIBLE "Yes" BUBBLELOC "End"
+  GRID "G1" LABEL "1" DIR "Y" COORD 0 VISIBLE "Yes" BUBBLELOC "Start"
+  GRID "G1" LABEL "2" DIR "Y" COORD 4 VISIBLE "Yes" BUBBLELOC "Start"
+  GRIDSYSTEM "G2" TYPE "CARTESIAN" UX 20 UY 5 RZ 30 BUBBLESIZE 1.5
+  GRID "G2" LABEL "A2" DIR "X" COORD 0 VISIBLE "Yes" BUBBLELOC "End"
+  GRID "G2" LABEL "B2" DIR "X" COORD 4 VISIBLE "Yes" BUBBLELOC "End"
+  GRID "G2" LABEL "1" DIR "Y" COORD 0 VISIBLE "Yes" BUBBLELOC "Start"
+  GRID "G2" LABEL "2" DIR "Y" COORD 6 VISIBLE "Yes" BUBBLELOC "Start"
+  GRIDSYSTEM "R1" TYPE "CYLINDRICAL" BUBBLESIZE 1.5
+$ END OF MODEL FILE
+"#;
+        let out = import(e2k, &ImportOptions::default()).unwrap();
+        let grid = &out.model.gui.as_ref().unwrap()["grid"];
+        assert_eq!(grid["name"], "G1");
+        assert_eq!(grid["x"].as_array().unwrap().len(), 2);
+        assert_eq!(grid["y"].as_array().unwrap().len(), 2);
+        let systems = grid["systems"].as_array().unwrap();
+        assert_eq!(systems.len(), 1);
+        let g2 = &systems[0];
+        assert_eq!(g2["name"], "G2");
+        let x0 = g2["x0"].as_f64().unwrap();
+        let y0 = g2["y0"].as_f64().unwrap();
+        let rot = g2["rotation"].as_f64().unwrap();
+        assert!((x0 - 20.0).abs() < 1e-12);
+        assert!((y0 - 5.0).abs() < 1e-12);
+        assert!((rot - 30.0).abs() < 1e-12);
+        // Line B2 (x = 4, y in [0, 6]) transformed via gui/src/model/gridSystems.ts toGlobal:
+        // Start (4, 0) -> (20 + 2*sqrt(3), 7), End (4, 6) -> (17 + 2*sqrt(3), 7 + 3*sqrt(3)).
+        let coord_b2 = g2["x"][1]["coord"].as_f64().unwrap();
+        let y_min = g2["y"][0]["coord"].as_f64().unwrap();
+        let y_max = g2["y"][1]["coord"].as_f64().unwrap();
+        let a = to_global(x0, y0, rot, coord_b2, y_min);
+        let b = to_global(x0, y0, rot, coord_b2, y_max);
+        let s3 = 3.0_f64.sqrt();
+        assert!((a.0 - (20.0 + 2.0 * s3)).abs() < 1e-12);
+        assert!((a.1 - 7.0).abs() < 1e-12);
+        assert!((b.0 - (17.0 + 2.0 * s3)).abs() < 1e-12);
+        assert!((b.1 - (7.0 + 3.0 * s3)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn grid_systems_first_moved_leaves_main_empty() {
+        let e2k = r#"
+$ PROGRAM INFORMATION
+  PROGRAM "ETABS" VERSION "23.3.2"
+$ CONTROLS
+  UNITS "KN" "M" "C"
+$ STORIES - IN SEQUENCE FROM TOP
+  STORY "Base" ELEV 0
+$ GRIDS
+  GRIDSYSTEM "G1" TYPE "CARTESIAN" UX 10 UY 5 RZ 30 BUBBLESIZE 1.25
+  GRID "G1" LABEL "A" DIR "X" COORD 0 VISIBLE "Yes" BUBBLELOC "End"
+  GRID "G1" LABEL "1" DIR "Y" COORD 0 VISIBLE "Yes" BUBBLELOC "Start"
+$ END OF MODEL FILE
+"#;
+        let out = import(e2k, &ImportOptions::default()).unwrap();
+        let grid = &out.model.gui.as_ref().unwrap()["grid"];
+        assert!(grid.get("name").is_none());
+        assert!(grid["x"].as_array().unwrap().is_empty());
+        assert!(grid["y"].as_array().unwrap().is_empty());
+        let systems = grid["systems"].as_array().unwrap();
+        assert_eq!(systems.len(), 1);
+        assert_eq!(systems[0]["name"], "G1");
+        assert_eq!(systems[0]["x0"], 10.0);
+        assert_eq!(systems[0]["y0"], 5.0);
+        assert_eq!(systems[0]["rotation"], 30.0);
     }
 }

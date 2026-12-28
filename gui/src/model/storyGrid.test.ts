@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_BUBBLE, mainSystem } from "./gridSystems";
+import { DEFAULT_BUBBLE, mainSystem, mainUnused } from "./gridSystems";
 import { newModel } from "./ops/new";
-import { glueJoints, gridTableOf } from "./ops/settings";
+import { applyGridTable, glueJoints, gridTableOf } from "./ops/settings";
 import { applyStoryTable, storyLevels, storyTableOf } from "./stories";
 import type { Vec3 } from "./types";
 
@@ -51,6 +51,30 @@ describe("grid table", () => {
     expect(edited?.glueX).toEqual(new Map([[0, 2]]));
     expect(edited?.glueY.size).toBe(0);
     expect(edited?.next.x).toEqual(next.x);
+  });
+});
+
+describe("main grid without a name or lines beside other systems (an import's)", () => {
+  const g2 = { name: "G1", x0: 10, y0: 5, rotation: 30, x: [{ label: "A", coord: 0 }], y: [{ label: "1", coord: 0 }] };
+  const grid = { x: [], y: [], stories: [{ label: "Base", z: 0 }], systems: [g2] };
+  const origins = { xs: [], ys: [] };
+
+  it("is not in use, and one with a name, a line or no other system is", () => {
+    expect(mainUnused(grid)).toBe(true);
+    expect(mainSystem(grid).name).toBe("");
+    for (const used of [{ ...grid, name: "M" }, { ...grid, x: g2.x }, { ...grid, y: g2.y }, { ...grid, general: [{ label: "L", x1: 0, y1: 0, x2: 1, y2: 0 }] }, { ...grid, systems: [] }])
+      expect(mainUnused(used)).toBe(false);
+    expect(mainSystem({ ...grid, systems: [] }).name).toBe("G1");
+  });
+
+  it("lets the other system keep its name in the grid window, and stays without a name", () => {
+    expect(gridTableOf(grid, [mainSystem(grid), g2], DEFAULT_BUBBLE, [], false, origins)).toBeNull();
+    const edit = gridTableOf(grid, [mainSystem(grid), g2], 2, [], false, origins);
+    const model = newModel({ xSpacings: [4], ySpacings: [4], storyHeights: [3] });
+    expect(applyGridTable(model, edit!).gui!.grid).toMatchObject({ x: [], y: [], systems: [g2], bubble: 2 });
+    expect(applyGridTable(model, edit!).gui!.grid).not.toHaveProperty("name");
+    // A main grid in use still needs its own name.
+    expect(() => gridTableOf(grid, [{ ...mainSystem(grid), x: g2.x }, g2], 2, [], false, origins)).toThrow();
   });
 });
 

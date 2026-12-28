@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use osab_solver::model::{AreaCardinal, AreaMesh, EndOffsets, Fix, OutputStations, Release};
-use osab_solver::Id;
+use osab_solver::{Id, Model};
 
 use super::super::rules::{AREA_MODIFIER_KEYS, LINE_MODIFIER_KEYS};
 use super::{number, text, word, Out};
@@ -277,6 +277,12 @@ pub(super) fn groups(out: &mut Out) {
         .enumerate()
         .map(|(k, a)| (&a.id, k))
         .collect();
+    let link_at: HashMap<&Id, usize> = m
+        .links
+        .iter()
+        .enumerate()
+        .map(|(k, l)| (&l.id, k))
+        .collect();
     out.section("GROUPS");
     for g in &m.groups {
         let n = out.quoted(&g.id.0);
@@ -326,236 +332,421 @@ pub(super) fn groups(out: &mut Out) {
                 out.record("GROUP", r);
             }
         }
+        for id in &g.links {
+            if let Some(Some(name)) = link_at.get(id).and_then(|&k| pl.links.get(k)) {
+                let r = vec![n.clone(), word("LINK"), out.quoted(name)];
+                out.record("GROUP", r);
+            }
+        }
     }
     out.report.count("groups", m.groups.len());
     out.placed = Some(pl);
 }
 
 pub(super) fn assigns(out: &mut Out) {
-    let pl = out.placed.take().expect("objects placed");
-    let m = out.m;
+    let placed_objects = out.placed.take().expect("objects placed");
+    let model = out.m;
 
-    out.section("POINT ASSIGNS");
-    let supports: HashMap<&Id, &Fix> = m.supports.iter().map(|s| (&s.node, &s.fix)).collect();
-    let masses: HashMap<&Id, _> = m.masses.iter().map(|j| (&j.node, j)).collect();
-    let (_, springs) = super::defs::point_springs(m);
-    for n in &m.nodes {
-        let Some((name, story)) = pl.point.get(&n.id) else {
+    point_assignments(out, model, &placed_objects);
+    line_assignments(out, model, &placed_objects);
+    hinge_assignments(out, model, &placed_objects);
+    hinge_overwrites(out, model, &placed_objects);
+    area_assignments(out, model, &placed_objects);
+    area_hinge_assignments(out, model, &placed_objects);
+    link_assignments(out, model, &placed_objects);
+    out.placed = Some(placed_objects);
+}
+
+fn hinge_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    if model.frames.iter().all(|f| f.hinges.is_empty()) {
+        return;
+    }
+    out.section("FRAME HINGE ASSIGNMENTS");
+    for (index, frame) in model.frames.iter().enumerate() {
+        if frame.hinges.is_empty() || placed_objects.skip_frames.contains(&index) {
+            continue;
+        }
+        let Some(placed) = out.labels.frames[index].clone() else {
             continue;
         };
-        let mut r = vec![text(name), text(out.story(*story))];
-        if let Some(s) = supports.get(&n.id) {
-            let s = osab_solver::model::Support {
-                node: n.id.clone(),
-                fix: (*s).clone(),
-            };
-            let fixed = s.restraints().unwrap_or([false; 6]);
-            let words: Vec<&str> = (0..6).filter(|&k| fixed[k]).map(|k| DOFS[k]).collect();
-            r.extend([word("RESTRAINT"), text(&words.join(" "))]);
+        let label = out.quoted(&placed.label);
+        let story_name = out.story(placed.story).to_string();
+        out.record(
+            "HINGEASSIGN",
+            vec![
+                label.clone(),
+                text(&story_name),
+                word("HINGEDISTRTYPE"),
+                text("User Defined"),
+            ],
+        );
+        for h in &frame.hinges {
+            let prop = out.quoted(&h.property.0);
+            out.record(
+                "HINGEASSIGN",
+                vec![
+                    label.clone(),
+                    text(&story_name),
+                    word("HINGEPROP"),
+                    prop,
+                    word("LOCATIONTYPE"),
+                    text("RelDist"),
+                    word("RDISTANCE"),
+                    number(h.at),
+                    word("LENGTHOWTYPE"),
+                    text("None"),
+                    word("SAVEINDIVFIBER"),
+                    text("No"),
+                ],
+            );
         }
-        if let Some(s) = springs.get(&n.id) {
-            r.extend([word("SPRINGPROP"), text(s)]);
+    }
+}
+
+fn hinge_overwrites(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    let bending_props: HashMap<&Id, Option<&osab_solver::model::hinges::NegativeLimit>> = model
+        .hinge_properties
+        .iter()
+        .filter(|p| {
+            !matches!(
+                p.effective_kind(),
+                osab_solver::model::HingeKind::FiberWall
+                    | osab_solver::model::HingeKind::FiberFrame
+            ) && matches!(
+                p.direction,
+                osab_solver::model::HingeDirection::M2 | osab_solver::model::HingeDirection::M3
+            )
+        })
+        .map(|p| (&p.id, p.negative_limit.as_ref()))
+        .collect();
+    let mut rows: Vec<(usize, Option<&osab_solver::model::hinges::NegativeLimit>)> = Vec::new();
+    for (index, frame) in model.frames.iter().enumerate() {
+        if frame.hinges.is_empty() || placed_objects.skip_frames.contains(&index) {
+            continue;
+        }
+        if out.labels.frames[index].is_none() {
+            continue;
+        }
+        if let Some(nl) = frame
+            .hinges
+            .iter()
+            .find_map(|h| bending_props.get(&h.property).copied())
+        {
+            rows.push((index, nl));
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    out.section("FRAME HINGE OVERWRITES");
+    for (index, nl) in rows {
+        let placed = out.labels.frames[index].clone().expect("placed frame");
+        let label = out.quoted(&placed.label);
+        let story_name = out.story(placed.story).to_string();
+        let (subdivide, rel_len, ratio) = match nl {
+            Some(limit) => match limit.relative_length {
+                Some(rl) => ("Yes", rl, limit.ratio),
+                None => ("No", 0.02, limit.ratio),
+            },
+            None => ("No", 0.02, 0.0),
+        };
+        out.record(
+            "HINGEOVERWRITE",
+            vec![
+                label,
+                text(&story_name),
+                word("AUTOSUBDIVIDE"),
+                text(subdivide),
+                word("AUTOSUBDIVIDERELLENGTH"),
+                number(rel_len),
+                word("AUTOSUBDIVIDEHINGELENOW"),
+                text("No"),
+                word("DONOTDROPLOAD"),
+                text("No"),
+                word("LIMITINGNEGSTIFFRATIO"),
+                number(ratio),
+            ],
+        );
+    }
+}
+
+/// Write joint restraints, springs, diaphragm and mass on the placed points.
+fn point_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    out.section("POINT ASSIGNS");
+    let supports: HashMap<&Id, &Fix> = model
+        .supports
+        .iter()
+        .map(|support| (&support.node, &support.fix))
+        .collect();
+    let masses: HashMap<&Id, _> = model.masses.iter().map(|mass| (&mass.node, mass)).collect();
+    let (_, springs) = super::defs::point_springs(model);
+    for node in &model.nodes {
+        let Some((name, story)) = placed_objects.point.get(&node.id) else {
+            continue;
+        };
+        let mut record = vec![text(name), text(out.story(*story))];
+        if let Some(support) = supports.get(&node.id) {
+            let support = osab_solver::model::Support {
+                node: node.id.clone(),
+                fix: (*support).clone(),
+            };
+            let fixed = support.restraints().unwrap_or([false; 6]);
+            let words: Vec<&str> = (0..6)
+                .filter(|&index| fixed[index])
+                .map(|index| DOFS[index])
+                .collect();
+            record.extend([word("RESTRAINT"), text(&words.join(" "))]);
+        }
+        if let Some(spring) = springs.get(&node.id) {
+            record.extend([word("SPRINGPROP"), text(spring)]);
         }
         // Only "Yes": no is the default (OSAB's and the program's), and the program reads a text's "No" as a
-        // special joint (`USERJOINT "Yes"`, measured 2026-11-21).
-        if n.in_mesh == Some(true) {
-            r.extend([word("INCLUDEINANALYSISMESH"), text("Yes")]);
+        // special joint (`USERJOINT "Yes"`).
+        if node.in_mesh == Some(true) {
+            record.extend([word("INCLUDEINANALYSISMESH"), text("Yes")]);
         }
-        if let Some(d) = &n.diaphragm {
+        if let Some(diaphragm) = &node.diaphragm {
             // OSAB's "disconnect" (kept out of every diaphragm) is the text's DISCONNECTED.
-            let d = if d.0 == "disconnect" {
+            let diaphragm = if diaphragm.0 == "disconnect" {
                 "DISCONNECTED"
             } else {
-                d.0.as_str()
+                diaphragm.0.as_str()
             };
-            r.extend([word("DIAPH"), text(d)]);
+            record.extend([word("DIAPH"), text(diaphragm)]);
         }
-        if let Some(j) = masses.get(&n.id) {
-            for (key, v) in [
-                ("MASSUXUY", j.ux),
-                ("MASSUZ", j.uz),
-                ("MASSRX", j.rx),
-                ("MASSRY", j.ry),
-                ("MASSRZ", j.rz),
+        if let Some(mass) = masses.get(&node.id) {
+            for (key, value) in [
+                ("MASSUXUY", mass.ux),
+                ("MASSUZ", mass.uz),
+                ("MASSRX", mass.rx),
+                ("MASSRY", mass.ry),
+                ("MASSRZ", mass.rz),
             ] {
-                if v != 0.0 {
-                    r.extend([word(key), number(v)]);
+                if value != 0.0 {
+                    record.extend([word(key), number(value)]);
                 }
             }
         }
-        if r.len() > 2 {
-            out.record("POINTASSIGN", r);
+        if record.len() > 2 {
+            out.record("POINTASSIGN", record);
         }
     }
+}
 
+/// Write a frame assignment, followed by its cracking and joint offset records.
+fn line_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
     out.section("LINE ASSIGNS");
-    for (k, f) in m.frames.iter().enumerate() {
-        if pl.skip_frames.contains(&k) {
+    let resolved_areas: HashMap<Id, f64> = osab_mesh::section::resolve(model)
+        .ok()
+        .map(|m| m.sections.iter().map(|s| (s.id.clone(), s.A)).collect())
+        .unwrap_or_default();
+    for (index, frame) in model.frames.iter().enumerate() {
+        if placed_objects.skip_frames.contains(&index) {
             continue;
         }
-        let Some(p) = out.labels.frames[k].clone() else {
+        let Some(placed) = out.labels.frames[index].clone() else {
             continue;
         };
-        let label = out.quoted(&p.label);
-        let section = if f.section.0.is_empty() {
+        let label = out.quoted(&placed.label);
+        let section = if frame.section.0.is_empty() {
             text("None")
         } else {
-            out.quoted(&f.section.0)
+            out.quoted(&frame.section.0)
         };
-        let mut r = vec![label, text(out.story(p.story)), word("SECTION"), section];
-        if f.angle != 0.0 {
-            r.extend([word("ANG"), number(f.angle)]);
+        let mut record = vec![
+            label,
+            text(out.story(placed.story)),
+            word("SECTION"),
+            section,
+        ];
+        if frame.angle != 0.0 {
+            record.extend([word("ANG"), number(frame.angle)]);
         }
-        let words: Vec<String> = f
+        let words: Vec<String> = frame
             .releases
             .i
             .iter()
-            .map(|x| format!("{}I", release_word(*x)))
+            .map(|release| format!("{}I", release_word(*release)))
             .chain(
-                f.releases
+                frame
+                    .releases
                     .j
                     .iter()
-                    .map(|x| format!("{}J", release_word(*x))),
+                    .map(|release| format!("{}J", release_word(*release))),
             )
             .collect();
         if !words.is_empty() {
-            r.extend([word("RELEASE"), text(&words.join(" "))]);
+            record.extend([word("RELEASE"), text(&words.join(" "))]);
         }
-        match f.end_offsets {
+        match frame.end_offsets {
             Some(EndOffsets::Auto(_)) => {}
-            Some(EndOffsets::Lengths { i, j }) => {
-                r.extend([word("LENGTHOFFI"), number(i), word("LENGTHOFFJ"), number(j)])
-            }
-            None => r.extend([
+            Some(EndOffsets::Lengths {
+                i: start_offset,
+                j: end_offset,
+            }) => record.extend([
+                word("LENGTHOFFI"),
+                number(start_offset),
+                word("LENGTHOFFJ"),
+                number(end_offset),
+            ]),
+            None => record.extend([
                 word("LENGTHOFFI"),
                 number(0.0),
                 word("LENGTHOFFJ"),
                 number(0.0),
             ]),
         }
-        if f.rigid_zone != 0.0 {
-            r.extend([word("RIGIDZONE"), number(f.rigid_zone)]);
+        if frame.rigid_zone != 0.0 {
+            record.extend([word("RIGIDZONE"), number(frame.rigid_zone)]);
         }
-        // Output stations; none given: the program's default.
-        match f.output_stations {
-            Some(OutputStations::MaxSpacing(d)) => r.extend([word("MAXSTASPC"), number(d)]),
-            Some(OutputStations::MinNumber(n)) => r.extend([word("MINNUMSTA"), number(n as f64)]),
+        // Output stations (the prepared model gives every frame with a section its own or OSAB's default).
+        match frame.output_stations {
+            Some(OutputStations::MaxSpacing(spacing)) => {
+                record.extend([word("MAXSTASPC"), number(spacing)])
+            }
+            Some(OutputStations::MinNumber(count)) => {
+                record.extend([word("MINNUMSTA"), number(count as f64)])
+            }
             None => {}
         }
-        if let Some(s) = &f.line_spring {
-            r.extend([word("SPRINGPROP"), out.quoted(&s.0)]);
+        if let Some(spring) = &frame.line_spring {
+            record.extend([word("SPRINGPROP"), out.quoted(&spring.0)]);
         }
-        let mods = f.modifiers.as_array();
-        if mods != [1.0; 8] {
-            for (key, v) in LINE_MODIFIER_KEYS.iter().zip(mods) {
-                r.extend([word(key), number(v)]);
+        let modifiers = frame.modifiers.as_array();
+        if modifiers != [1.0; 8] {
+            for (key, value) in LINE_MODIFIER_KEYS.iter().zip(modifiers) {
+                record.extend([word(key), number(value)]);
             }
         }
         // The insertion point as the program writes it: `CARDINALPT` (10, the centroid: none), the mirrors,
         // `TRANSFORMSTIFF`; the joint offsets on a record of their own, `OFFSETSYS LOCAL` for local ones.
-        let ins = f.insertion.unwrap_or_default();
-        if ins.point != 10 {
-            r.extend([word("CARDINALPT"), number(f64::from(ins.point))]);
+        let insertion = frame.insertion.unwrap_or_default();
+        if insertion.point != 10 {
+            record.extend([word("CARDINALPT"), number(f64::from(insertion.point))]);
         }
-        if ins.mirror2 {
-            r.extend([word("MIRROR2"), text("Yes")]);
+        if insertion.mirror2 {
+            record.extend([word("MIRROR2"), text("Yes")]);
         }
-        if ins.mirror3 {
-            r.extend([word("MIRROR3"), text("Yes")]);
+        if insertion.mirror3 {
+            record.extend([word("MIRROR3"), text("Yes")]);
         }
-        if ins.transform {
-            r.extend([word("TRANSFORMSTIFF"), text("Yes")]);
+        if insertion.transform {
+            record.extend([word("TRANSFORMSTIFF"), text("Yes")]);
         }
-        if let Some(p) = &f.pier {
-            r.extend([word("PIER"), out.quoted(&p.0)]);
+        if let Some(pier) = &frame.pier {
+            record.extend([word("PIER"), out.quoted(&pier.0)]);
         }
-        if let Some(s) = &f.spandrel {
-            r.extend([word("SPANDREL"), out.quoted(&s.0)]);
+        if let Some(spandrel) = &frame.spandrel {
+            record.extend([word("SPANDREL"), out.quoted(&spandrel.0)]);
         }
-        if f.in_mesh == Some(false) {
-            r.extend([word("FLOORMESH"), text("No")]);
+        if frame.in_mesh == Some(false) {
+            record.extend([word("FLOORMESH"), text("No")]);
         }
-        out.record("LINEASSIGN", r);
-        // Cracked cases crack the beams marked so (a record of its own, as the program writes it).
-        if m.cracking.is_some()
-            && f.cracking != Some(false)
-            && !f.section.0.is_empty()
-            && m.is_beam(f)
-        {
-            let r = vec![
-                out.quoted(&p.label),
-                text(out.story(p.story)),
-                word("CONSIDERFLOORCRACKING"),
-                text("Yes"),
-            ];
-            out.record("LINEASSIGN", r);
-        }
-        if ins.offset_i != [0.0; 3] || ins.offset_j != [0.0; 3] {
-            let mut o = vec![out.quoted(&p.label), text(out.story(p.story))];
-            for (keys, v) in [
-                (["OFFSETXI", "OFFSETYI", "OFFSETZI"], ins.offset_i),
-                (["OFFSETXJ", "OFFSETYJ", "OFFSETZJ"], ins.offset_j),
-            ] {
-                for (key, x) in keys.iter().zip(v) {
-                    if x != 0.0 {
-                        o.extend([word(key), number(x)]);
+        if !model.is_beam(frame) {
+            if let Some(sec) = model.sections.iter().find(|s| s.id == frame.section) {
+                if let Some(area) = sec.reinforcement.as_ref().and_then(|rf| rf.area) {
+                    let gross_a = resolved_areas
+                        .get(&sec.id)
+                        .copied()
+                        .filter(|&a| a > 0.0)
+                        .unwrap_or(sec.A);
+                    if gross_a > 0.0 && area >= 0.0 && area.is_finite() {
+                        record.extend([word("REBARRATIOUSER"), number(area / gross_a)]);
                     }
                 }
             }
-            if !ins.global {
-                o.extend([word("OFFSETSYS"), word("LOCAL")]);
+        }
+        out.record("LINEASSIGN", record);
+        // Cracked cases crack the beams marked so (a record of its own, as the program writes it).
+        if model.cracking.is_some()
+            && frame.cracking == Some(true)
+            && !frame.section.0.is_empty()
+            && model.is_beam(frame)
+        {
+            let record = vec![
+                out.quoted(&placed.label),
+                text(out.story(placed.story)),
+                word("CONSIDERFLOORCRACKING"),
+                text("Yes"),
+            ];
+            out.record("LINEASSIGN", record);
+        }
+        if insertion.offset_i != [0.0; 3] || insertion.offset_j != [0.0; 3] {
+            let mut offsets = vec![out.quoted(&placed.label), text(out.story(placed.story))];
+            for (keys, values) in [
+                (["OFFSETXI", "OFFSETYI", "OFFSETZI"], insertion.offset_i),
+                (["OFFSETXJ", "OFFSETYJ", "OFFSETZJ"], insertion.offset_j),
+            ] {
+                for (key, value) in keys.iter().zip(values) {
+                    if value != 0.0 {
+                        offsets.extend([word(key), number(value)]);
+                    }
+                }
             }
-            out.record("LINEASSIGN", o);
+            if !insertion.global {
+                offsets.extend([word("OFFSETSYS"), word("LOCAL")]);
+            }
+            out.record("LINEASSIGN", offsets);
         }
     }
+}
 
+/// Write opening markers and the assignments of the other placed areas.
+fn area_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
     out.section("AREA ASSIGNS");
-    for (k, a) in m.areas.iter().enumerate() {
-        if pl.skip_areas.contains(&k) {
+    for (index, area) in model.areas.iter().enumerate() {
+        if placed_objects.skip_areas.contains(&index) {
             continue;
         }
-        let Some(p) = out.labels.areas[k].clone() else {
+        let Some(placed) = out.labels.areas[index].clone() else {
             continue;
         };
-        let label = out.quoted(&p.label);
-        if a.opening {
+        let label = out.quoted(&placed.label);
+        if area.opening {
             // An opening: `OPENING "Yes"` and nothing else (the program's own record).
             out.record(
                 "AREAASSIGN",
                 vec![
                     label,
-                    text(out.story(p.story)),
+                    text(out.story(placed.story)),
                     word("OPENING"),
                     text("Yes"),
                 ],
             );
             continue;
         }
-        let section = if a.section.0.is_empty() {
+        let section = if area.section.0.is_empty() {
             text("None")
         } else {
-            out.quoted(&a.section.0)
+            out.quoted(&area.section.0)
         };
-        let mut r = vec![label, text(out.story(p.story)), word("SECTION"), section];
-        if let Some(d) = &a.diaphragm {
-            r.extend([word("DIAPH"), text(&d.0)]);
+        let mut record = vec![
+            label,
+            text(out.story(placed.story)),
+            word("SECTION"),
+            section,
+        ];
+        if let Some(diaphragm) = &area.diaphragm {
+            record.extend([word("DIAPH"), text(&diaphragm.0)]);
         }
-        if let Some(pier) = &a.pier {
-            r.extend([word("PIER"), out.quoted(&pier.0)]);
+        if let Some(pier) = &area.pier {
+            record.extend([word("PIER"), out.quoted(&pier.0)]);
         }
-        if let Some(s) = &a.spandrel {
-            r.extend([word("SPANDREL"), out.quoted(&s.0)]);
+        if let Some(spandrel) = &area.spandrel {
+            record.extend([word("SPANDREL"), out.quoted(&spandrel.0)]);
         }
-        if let Some(s) = &a.area_spring {
-            r.extend([word("SPRINGPROP"), out.quoted(&s.0)]);
+        if let Some(spring) = &area.area_spring {
+            record.extend([word("SPRINGPROP"), out.quoted(&spring.0)]);
         }
         // Floors: the model's settings (`DEFAULT`) or one element (`NOAUTOMESH`). Walls (labelled W): the model's
         // wall mesh size is the program's Auto Rectangular wall mesh (`AUTOMESH` without counts, as its text writes
         // b54's walls), one element is `AUTOMESH` 1 by 1; the program's `DEFAULT` meshes walls otherwise.
-        let wall = p.label.starts_with('W');
-        match (&a.mesh, wall) {
-            (Some(AreaMesh::Word(_)), false) => r.extend([word("OBJMESHTYPE"), text("NOAUTOMESH")]),
-            (Some(AreaMesh::Word(_)), true) => r.extend([
+        let wall = placed.label.starts_with('W');
+        match (&area.mesh, wall) {
+            (Some(AreaMesh::Word(_)), false) => {
+                record.extend([word("OBJMESHTYPE"), text("NOAUTOMESH")])
+            }
+            (Some(AreaMesh::Word(_)), true) => record.extend([
                 word("OBJMESHTYPE"),
                 text("AUTOMESH"),
                 word("MESHVERT"),
@@ -563,64 +754,216 @@ pub(super) fn assigns(out: &mut Out) {
                 word("MESHHORIZ"),
                 number(1.0),
             ]),
-            (_, false) => r.extend([word("OBJMESHTYPE"), text("DEFAULT")]),
-            (_, true) => r.extend([word("OBJMESHTYPE"), text("AUTOMESH")]),
+            (_, false) => record.extend([word("OBJMESHTYPE"), text("DEFAULT")]),
+            (_, true) => record.extend([word("OBJMESHTYPE"), text("AUTOMESH")]),
         }
-        if let Some(add) = a.edge_restraints {
-            r.extend([word("ADDRESTRAINT"), text(if add { "Yes" } else { "No" })]);
+        if let Some(add_restraints) = area.edge_restraints {
+            record.extend([
+                word("ADDRESTRAINT"),
+                text(if add_restraints { "Yes" } else { "No" }),
+            ]);
         }
-        if let Some(ins) = &a.insertion {
-            let point = match ins.point {
+        if let Some(insertion) = &area.insertion {
+            let point = match insertion.point {
                 AreaCardinal::Top => "TOP",
                 AreaCardinal::Middle => "MIDDLE",
                 AreaCardinal::Bottom => "BOTTOM",
             };
-            r.extend([word("CARDINALPOINT"), text(point)]);
-            r.extend([
+            record.extend([word("CARDINALPOINT"), text(point)]);
+            record.extend([
                 word("TRANSFORMSTIFFNESSFOROFFSETS"),
-                text(if ins.transform { "Yes" } else { "No" }),
+                text(if insertion.transform { "Yes" } else { "No" }),
             ]);
         }
-        if a.angle != 0.0 {
-            r.extend([word("ANG"), number(a.angle)]);
+        if area.angle != 0.0 {
+            record.extend([word("ANG"), number(area.angle)]);
         }
-        let mods = a.modifiers.as_array();
-        if mods != [1.0; 10] {
-            for (key, v) in AREA_MODIFIER_KEYS.iter().zip(mods) {
-                r.extend([word(key), number(v)]);
+        let modifiers = area.modifiers.as_array();
+        if modifiers != [1.0; 10] {
+            for (key, value) in AREA_MODIFIER_KEYS.iter().zip(modifiers) {
+                record.extend([word(key), number(value)]);
             }
         }
-        out.record("AREAASSIGN", r);
+        if let Some(v) = area.creep_reinforcement.as_ref().and_then(|cr| cr.vertical) {
+            record.extend([word("REBARRATIOUSER"), number(v)]);
+        }
+        out.record("AREAASSIGN", record);
+        if let Some(um) = &area.user_mesh {
+            let hdr = vec![
+                out.quoted(&placed.label),
+                text(out.story(placed.story)),
+                word("NUMPOINTS"),
+                number(um.joints.len() as f64),
+                word("NUMQUADS"),
+                number(um.elements.len() as f64),
+            ];
+            out.record("AREAUSERMESH", hdr);
+            for (idx, p) in um.joints.iter().enumerate() {
+                let rec = vec![
+                    out.quoted(&placed.label),
+                    text(out.story(placed.story)),
+                    word("POINT"),
+                    number((idx + 1) as f64),
+                    number(p[0]),
+                    number(p[1]),
+                    number(p[2]),
+                ];
+                out.record("AREAUSERMESH", rec);
+            }
+            for (idx, el) in um.elements.iter().enumerate() {
+                if el.len() < 3 {
+                    continue;
+                }
+                let a = (el[0] + 1) as f64;
+                let b = (el[1] + 1) as f64;
+                let c = (el[2] + 1) as f64;
+                let d = (*el.get(3).unwrap_or(&el[0]) + 1) as f64;
+                let rec = vec![
+                    out.quoted(&placed.label),
+                    text(out.story(placed.story)),
+                    word("QUAD"),
+                    number((idx + 1) as f64),
+                    number(a),
+                    number(b),
+                    number(c),
+                    number(d),
+                ];
+                out.record("AREAUSERMESH", rec);
+            }
+        }
         // Cracked cases crack the floors marked so.
-        let floor = m
-            .area_section(&a.section)
-            .is_some_and(|s| s.property_type != Some(osab_solver::model::AreaPropertyType::Wall));
-        if m.cracking.is_some() && a.cracking != Some(false) && floor {
-            let r = vec![
-                out.quoted(&p.label),
-                text(out.story(p.story)),
+        let floor = model.area_section(&area.section).is_some_and(|section| {
+            section.property_type != Some(osab_solver::model::AreaPropertyType::Wall)
+        });
+        if model.cracking.is_some() && area.cracking == Some(true) && floor {
+            let record = vec![
+                out.quoted(&placed.label),
+                text(out.story(placed.story)),
                 word("CONSIDERFLOORCRACKING"),
                 text("Yes"),
             ];
-            out.record("AREAASSIGN", r);
+            out.record("AREAASSIGN", record);
+        }
+        let horz_ratio = area.hinges.iter().find_map(|h| {
+            model
+                .hinge_property(&h.property)
+                .filter(|p| {
+                    p.behaviour == osab_solver::model::HingeBehaviour::Capacity
+                        && p.capacity.is_none()
+                })
+                .and_then(|p| p.horizontal)
+        });
+        if let Some(wr) = &area.wall_reinforcement {
+            if let (Some(vert), Some(steel)) = (wr.vertical, &wr.steel) {
+                let label = out.quoted(&placed.label);
+                let story = text(out.story(placed.story));
+                let steel_tok = out.quoted(&steel.0);
+                let mut rec = vec![
+                    label,
+                    story,
+                    word("WALLHINGEREINFTYPE"),
+                    text("UNIFORMREBARPERCENT"),
+                    word("VERTREBARRATIO"),
+                    number(vert),
+                ];
+                if let Some(h) = horz_ratio {
+                    rec.extend([word("HORZREBARRATIO"), number(h)]);
+                }
+                rec.extend([word("REBARMATFLEXURE"), steel_tok]);
+                out.record("AREAWALLHINGEREINF", rec);
+            }
+        } else if let Some(h) = horz_ratio {
+            let label = out.quoted(&placed.label);
+            let story = text(out.story(placed.story));
+            out.record(
+                "AREAWALLHINGEREINF",
+                vec![label, story, word("HORZREBARRATIO"), number(h)],
+            );
         }
     }
-    // Links: the property and the angle of local 2 and 3 about 1.
-    if pl.links.iter().any(Option::is_some) {
-        out.section("LINK ASSIGNS");
+}
+
+/// Fiber wall hinge assignments (`AREA HINGE ASSIGNMENTS`).
+fn area_hinge_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    let any = model.areas.iter().any(|a| {
+        a.wall_reinforcement.is_some()
+            || a.hinges.iter().any(|h| {
+                model
+                    .hinge_property(&h.property)
+                    .is_some_and(|p| p.effective_kind() == osab_solver::model::HingeKind::FiberWall)
+            })
+    });
+    if !any {
+        return;
     }
-    for (k, l) in m.links.iter().enumerate() {
-        let Some(name) = pl.links.get(k).cloned().flatten() else {
+    out.section("AREA HINGE ASSIGNMENTS");
+    for (index, area) in model.areas.iter().enumerate() {
+        if placed_objects.skip_areas.contains(&index) {
+            continue;
+        }
+        let Some(placed) = out.labels.areas[index].clone() else {
             continue;
         };
-        let mut r = vec![out.quoted(&name)];
-        if let Some(p) = &l.property {
-            r.extend([word("PROPERTY"), out.quoted(&p.0)]);
+        if let Some(h) = area.hinges.iter().find(|h| {
+            model
+                .hinge_property(&h.property)
+                .is_some_and(|p| p.effective_kind() == osab_solver::model::HingeKind::FiberWall)
+        }) {
+            let label = out.quoted(&placed.label);
+            let story = text(out.story(placed.story));
+            let prop = out.quoted(&h.property.0);
+            out.record(
+                "HINGEAREAASSIGN",
+                vec![
+                    label,
+                    story,
+                    word("HINGEPROP"),
+                    prop,
+                    word("SAVEINDIVFIBER"),
+                    text("No"),
+                ],
+            );
+            continue;
         }
-        if l.angle != 0.0 {
-            r.extend([word("ANG"), number(l.angle)]);
+        if area.wall_reinforcement.is_none() {
+            continue;
         }
-        out.record("LINKASSIGN", r);
+        let label = out.quoted(&placed.label);
+        let story = text(out.story(placed.story));
+        out.record(
+            "HINGEAREAASSIGN",
+            vec![
+                label,
+                story,
+                word("AUTOHINGETYPE"),
+                text("ASCE41-13"),
+                word("TABLEITEM"),
+                text("Concrete Shear Wall - Flexural"),
+                word("WALLPM3OPTION"),
+                text("Fiber"),
+                word("WALLACCEPTANCE"),
+                text("Fiber Strain"),
+            ],
+        );
     }
-    out.placed = Some(pl);
+}
+
+/// Links: the property and the angle of local 2 and 3 about 1.
+fn link_assignments(out: &mut Out, model: &Model, placed_objects: &Placed) {
+    if placed_objects.links.iter().any(Option::is_some) {
+        out.section("LINK ASSIGNS");
+    }
+    for (index, link) in model.links.iter().enumerate() {
+        let Some(name) = placed_objects.links.get(index).cloned().flatten() else {
+            continue;
+        };
+        let mut record = vec![out.quoted(&name)];
+        if let Some(property) = &link.property {
+            record.extend([word("PROPERTY"), out.quoted(&property.0)]);
+        }
+        if link.angle != 0.0 {
+            record.extend([word("ANG"), number(link.angle)]);
+        }
+        out.record("LINKASSIGN", record);
+    }
 }

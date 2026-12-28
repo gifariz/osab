@@ -28,6 +28,8 @@ export interface ViewOptions {
   grid: boolean;
   /** The analysis mesh drawn on the areas. */
   mesh: boolean;
+  /** The stored meshes (Edit > Store Mesh) drawn on their areas. */
+  userMesh: boolean;
   /** The 3D view in parallel projection (no perspective). */
   parallel: boolean;
   joint: { labels: boolean; ids: boolean; masses: boolean };
@@ -50,12 +52,12 @@ export const OBJECT_ITEMS = {
 } as const satisfies { [K in ObjectKind]: readonly (keyof ViewOptions[K])[] };
 
 /** Switches that are not per object kind, in dialog order. */
-export const GENERAL_ITEMS = ["jointsInvisible", "shrink", "fill", "extrudeFrames", "extrudeAreas", "supports", "diaphragms", "grid", "mesh"] as const;
+export const GENERAL_ITEMS = ["jointsInvisible", "shrink", "fill", "extrudeFrames", "extrudeAreas", "supports", "diaphragms", "grid", "mesh", "userMesh"] as const;
 export type GeneralItem = (typeof GENERAL_ITEMS)[number];
 
 /**
  * A new view: colours by object type, every object type drawn with the joints' dots left out, no texts or
- * assignment symbols, areas filled, supports on, the grid off.
+ * assignment symbols, areas filled, supports on, the grid and the meshes off.
  */
 export function defaultViewOptions(): ViewOptions {
   return {
@@ -70,6 +72,7 @@ export function defaultViewOptions(): ViewOptions {
     diaphragms: false,
     grid: false,
     mesh: false,
+    userMesh: false,
     parallel: false,
     joint: off(OBJECT_ITEMS.joint),
     frame: off(OBJECT_ITEMS.frame),

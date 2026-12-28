@@ -1,0 +1,41 @@
+{
+  "source": "Statics: the floor's load 10 kN/m2 x 16 m2 reaches the supports whatever ties the floor to the wall.",
+  "values": [
+    {
+      "case": "Q",
+      "kind": "reaction_sum",
+      "nodes": [
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "dof": "fz",
+      "value": 160.0
+    },
+    {
+      "case": "Q",
+      "kind": "reaction_sum",
+      "nodes": [
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "dof": "fx",
+      "value": 0.0
+    },
+    {
+      "case": "Q",
+      "kind": "reaction_sum",
+      "nodes": [
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "dof": "fy",
+      "value": 0.0
+    }
+  ]
+}

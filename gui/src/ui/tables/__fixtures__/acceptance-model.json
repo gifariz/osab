@@ -1,0 +1,91 @@
+{
+  "version": 5,
+  "title": "Acceptance fixture model",
+  "dimension": "3D",
+  "units": { "force": "kN", "length": "m" },
+  "materials": [
+    { "id": "S", "E": 200000000, "nu": 0.3, "weight": 78.5 },
+    {
+      "id": "C30", "E": 30000000, "nu": 0.2, "weight": 24,
+      "nonlinear": {
+        "points": [[-0.006, -18000], [-0.002, -30000], [-0.0014, -28187.92], [-0.0008, -20689.66], [-0.0002, -6000], [0, 0], [0.0001137, 3411.0], [0.0012507, 0]],
+        "hysteresis": "concrete",
+        "energy_factor": 0,
+        "limits": { "IO": { "compression": -0.002, "tension": 0.001 } }
+      }
+    },
+    {
+      "id": "R400", "E": 200000000, "nu": 0.3, "weight": 0,
+      "nonlinear": {
+        "points": [[-0.005, -407105.26], [-0.002, -400000], [0, 0], [0.002, 400000], [0.005, 407105.26]],
+        "hysteresis": "kinematic",
+        "limits": { "IO": { "compression": -0.005, "tension": 0.01 } }
+      }
+    }
+  ],
+  "sections": [{ "id": "R", "A": 0.05, "I22": 0.0001, "I33": 0.0001, "J": 0.0001 }],
+  "area_sections": [{
+    "id": "W250", "type": "shell-thin", "thickness": 0.25, "material": "C30", "property_type": "wall",
+    "wall_reinforcement": { "vertical": 0.01, "concrete": "C30", "steel": "R400", "fibers": { "concrete": 3, "steel": 2 }, "bars_out_of_concrete": true }
+  }],
+  "hinge_properties": [{
+    "id": "H1", "type": "moment-rotation", "direction": "M3",
+    "relative": { "moment": false, "rotation": false },
+    "points": [[0.0, 20.0], [0.02, 25.0]], "beyond_last": "extrapolate", "hysteresis": "kinematic",
+    "limits": { "IO": 0.002 }
+  }],
+  "link_properties": [{
+    "id": "LP1",
+    "stiffness": { "U1": 10000 },
+    "nonlinear": {
+      "U1": {
+        "law": "plastic",
+        "points": [[-0.05, -25.0], [-0.002, -20.0], [0.0, 0.0], [0.002, 20.0], [0.05, 25.0]],
+        "beyond_last": "extrapolate",
+        "hysteresis": "kinematic",
+        "limits": { "IO": 0.005 }
+      }
+    }
+  }],
+  "stories": [{ "id": "BASE", "z": 0.0 }, { "id": "S1", "z": 3.0 }],
+  "nodes": [
+    { "id": "1", "x": 0, "y": 0, "z": 0 },
+    { "id": "2", "x": 0, "y": 0, "z": 3 },
+    { "id": "3", "x": 4, "y": 0, "z": 0 },
+    { "id": "4", "x": 4, "y": 0, "z": 3 },
+    { "id": "5", "x": 6, "y": 0, "z": 0 },
+    { "id": "6", "x": 6, "y": 0, "z": 3 },
+    { "id": "7", "x": -4, "y": 0, "z": 3 }
+  ],
+  "supports": [
+    { "node": "1", "fix": "fixed" },
+    { "node": "2", "fix": ["uy", "uz", "rx", "rz"] },
+    { "node": "3", "fix": "fixed" },
+    { "node": "5", "fix": "fixed" },
+    { "node": "7", "fix": "fixed" }
+  ],
+  "frames": [{ "id": "C1", "type": "frame", "nodes": ["1", "2"], "material": "S", "section": "R", "hinges": [{ "at": 0.1, "property": "H1" }] }],
+  "links": [{ "id": "L1", "type": "linear", "nodes": ["2", "7"], "property": "LP1" }],
+  "areas": [{ "id": "W1", "nodes": ["3", "5", "6", "4"], "section": "W250" }],
+  "mesh": "off",
+  "drilling_stiffness": "off",
+  "spectrum_functions": [{ "id": "SP", "damping": 0.05, "points": [[0.0, 1.0], [2.0, 1.0]] }],
+  "time_functions": [{ "id": "TF", "points": [[0.0, 0.0], [0.05, 50.0], [0.1, 50.0], [0.15, 0.0]] }],
+  "ground_motions": [{ "id": "GM1", "h1": "TF", "unit": 1.0, "scale": 1.0 }],
+  "history_cases": [{
+    "id": "TH1", "type": "direct", "nonlinear": true,
+    "loads": [{ "motion": "GM1" }],
+    "steps": { "count": 10, "dt": 0.01 }
+  }],
+  "load_combinations": [{ "id": "MEAN_SET", "type": "mean", "of": "peaks", "items": [{ "case": "TH1", "scale": 1.0 }] }],
+  "record_sets": [{
+    "id": "RS1", "motions": ["GM1"], "target": { "function": "SP", "scale": 1.0 }, "periods": [0.2, 2.0], "mean": "MEAN_SET"
+  }],
+  "limit_states": [{ "id": "IO" }],
+  "acceptance": {
+    "checks": [
+      { "id": "CHK_COMP", "quantity": "components", "over": "MEAN_SET", "statistic": "mean", "limit_state": "IO" },
+      { "id": "CHK_DRIFT", "quantity": "story_drift", "over": "MEAN_SET", "statistic": "max", "limit": 0.003 }
+    ]
+  }
+}

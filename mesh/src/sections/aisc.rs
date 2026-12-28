@@ -1,8 +1,8 @@
 //! The steel section list: the AISC Shapes Database v16.0 (American Institute of Steel Construction), as
-//! `aisc16.json` (SI units; written by checks/aisc_list.py from the Excel file aisc.org publishes).
+//! `aisc16.json` (SI units).
 //!
 //! A list section takes A, Ix (I33), Iy (I22) and J from the table (a double angle's J is twice its single
-//! angle's: the table gives none) and the rest from its dimensions (docs/phases/SECTION_SHAPES_PLAN.md):
+//! angle's: the table gives none) and the rest from its dimensions:
 //! - I-shapes (W, M, S, HP): As2 = d tw, As3 = 5/3 bf tf.
 //! - Channels (C, MC): As2 = d tw, As3 = 2 bf tf; the centroid x from the back of the web.
 //! - Tees (WT, MT, ST): As2 = d tw, As3 = 5/6 bf tf; the centroid y below the top of the flange.

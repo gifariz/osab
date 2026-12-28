@@ -23,6 +23,9 @@ impl Model {
                 e.nodes.swap(0, 1);
                 e.angle = -e.angle;
                 e.releases = e.releases.swapped();
+                for h in &mut e.hinges {
+                    h.at = 1.0 - h.at;
+                }
                 if let Some(EndOffsets::Lengths { i, j }) = e.end_offsets {
                     e.end_offsets = Some(EndOffsets::Lengths { i: j, j: i });
                 }
@@ -71,8 +74,12 @@ impl Model {
                 a.nodes.rotate_left(first);
             }
         }
-        for case in &mut m.load_cases {
-            for ml in &mut case.frame_loads {
+        let (plain, stages) = Model::split_cases(&mut m.load_cases);
+        // The patterns' loads too: an analysis has them in its cases by now, an export writes them as they are.
+        let sets = (plain.into_iter().chain(stages).map(|c| &mut c.frame_loads))
+            .chain(m.load_patterns.iter_mut().map(|p| &mut p.frame_loads));
+        for loads in sets {
+            for ml in loads {
                 let Some(&len) = lengths.get(ml.frame()) else {
                     continue;
                 };

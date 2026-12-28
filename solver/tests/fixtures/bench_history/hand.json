@@ -1,0 +1,829 @@
+{
+  "source": "Closed-form Newmark average-acceleration integration (generate_hand.py)",
+  "fixtures": {
+    "free_decay": "model.json",
+    "plastic_link": "plastic_link.json"
+  },
+  "values": [
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": -0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -0.0009766447306512468,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -0.04699830854444053,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -1.1427728933722743,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.0046560216704225775,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.094830053729656,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.4012117004887128,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": -0.013227657330776181,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": -0.0673749150320963,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": 0.44900814934172173,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": -0.010501273239992,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 0.07657923242954415,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 0.28194697302034877,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": 0.012562227655562423,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": -0.04537376469644049,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": -0.3637688796671812,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": 0.010809240329784692,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": 0.00803308762119714,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "rayleigh",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": -0.3399761890854939,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": -0.0,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -0.0009737332284284486,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -0.046799548717425525,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -1.1332930675420427,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.004626941312716606,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.09391065193529854,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.1,
+      "value": -0.3832081610732261,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": -0.013029832419689604,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": -0.06513101835659467,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.2,
+      "value": 0.45506207473111493,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": -0.01008255513359436,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 0.07402066093405778,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 0.25510458937937575,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": 0.011450437881713798,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": -0.04195032329553691,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 1.0,
+      "value": -0.3225544896084811,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "disp",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": 0.00882981697624795,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "velocity",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": 0.006282370087662841,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "acceleration",
+      "case": "modal_damping",
+      "node": "top",
+      "dof": "ux",
+      "time": 2.0,
+      "value": -0.278858400813528,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "free_decay_damping_ratio",
+      "case": "rayleigh",
+      "value": 0.051425495064757736,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "damping_coefficient",
+      "case": "rayleigh",
+      "value": 11.457915758607474,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "free_decay_damping_ratio",
+      "case": "modal_damping",
+      "value": 0.07,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-11
+      }
+    },
+    {
+      "fixture": "free_decay",
+      "kind": "damping_coefficient",
+      "case": "modal_damping",
+      "value": 15.59642939931903,
+      "tolerance": {
+        "relative": 1e-08,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": 0.0,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.0,
+      "value": -0.0,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.05,
+      "value": -0.0008115103438778035,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -0.047017199134273366,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.05,
+      "value": -1.8070877137698953,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.15,
+      "value": -0.017703224587139493,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.15,
+      "value": -0.3039568439491653,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.15,
+      "value": -2.684965416173968,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.25,
+      "value": -0.05785581012521536,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.25,
+      "value": -0.4447044325252845,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.25,
+      "value": 0.5684624092452961,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.35,
+      "value": -0.09040130354846958,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.35,
+      "value": -0.11642559179585965,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.35,
+      "value": 5.911493861397998,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "link_deformation",
+      "case": "cyclic",
+      "element": "link1",
+      "dof": "U1",
+      "time": 0.5,
+      "value": -0.02983188721389028,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-10
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "velocity",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 0.9050058696511346,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    },
+    {
+      "fixture": "plastic_link",
+      "kind": "acceleration",
+      "case": "cyclic",
+      "node": "top",
+      "dof": "ux",
+      "time": 0.5,
+      "value": 5.45271054962368,
+      "tolerance": {
+        "relative": 1e-07,
+        "absolute": 1e-09
+      }
+    }
+  ]
+}
